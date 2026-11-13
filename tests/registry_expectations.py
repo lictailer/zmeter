@@ -38,6 +38,7 @@ PHASE2_DRIVER_IDS = (
     "arduino_steppers",
     "nema11_stepper",
     "andor",
+    "breakout_4x8",
 )
 
 # Registered after the phase 2 group by ``build_default_registry``.
@@ -49,8 +50,14 @@ DECLARATIVE_DRIVER_IDS = ("sim_device",)
 
 DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS + DECLARATIVE_DRIVER_IDS
 
-# The drivers the shipped ``device_config.xlsx`` Guide lists. The workbook is
-# frozen (v2 phase 2, decision 11): a driver registered later needs no Guide or
-# Devices row, because the Excel path is replaced by the JSON device config and
-# deleted in phase 2 call 5. Do not add IDs here.
-WORKBOOK_DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS
+# The drivers the shipped ``device_config.xlsx`` Guide lists, frozen in v2
+# phase 2 (decision 11). A driver registered after the freeze (``breakout_4x8``,
+# ``sim_device`` and every later one) needs no Guide or Devices row, because the
+# JSON device config replaces the workbook, which is deleted in phase 2 call 5.
+# This tuple never changes; do not add IDs here.
+WORKBOOK_DRIVER_IDS = (
+    "mock_device", "ni6423", "nidaq", "pem100", "sp150", "hp34401a", "keithley24xx",
+    "sr860", "sr830", "demo_device", "bbd30x", "k10cr1", "four9", "montana2", "opticool",
+    "attodry", "tlpm", "mc2000b", "spectraphysicsx3_laser", "auto_focus", "auto_position",
+    "arduino_steppers", "nema11_stepper", "andor", "mfli",
+)
