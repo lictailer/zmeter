@@ -56,6 +56,7 @@ The checked-in root `device_config.xlsx` workbook supplies the ordered device ro
 | `devices/andor/` | Lazy `andor` driver (pylablib): Andor SDK2 camera with optional Shamrock spectrograph; `spectrum` and `image` array getters, nm centre wavelength, bounded non-retried snaps, ported from the Mfork |
 | `devices/auto_focus/`, `devices/auto_position/` | Routed focus search and fixed-reference map registration; separate worker/panels, settings contracts and optional/required run bundles |
 | `devices/arduino_steppers/` | Standalone three-motor serial controller and maintained Arduino sketch; routed Z is selected by autofocus |
+| `devices/breakout_4x8/` | 4x8 relay breakout box (Arduino Nano, protocol-3 sketch), saved relay configurations and the `config` scan channel |
 | `devices/attodry/`, `devices/mc2000b/`, `devices/spectraphysicsx3_laser/` | Lazy startup-only cryostat, chopper and laser integrations; device-local requirements and commissioning procedures |
 | `devices/<device>/` | Device-specific widget/logic/hardware integrations, including driver-owned scan/monitor admission, and optional UI/dependencies |
 | `tests/` | Hardware-independent core regression tests (left out of release ZIPs by `.gitattributes`) |
@@ -73,7 +74,7 @@ packaging workflow and the maintained contract in
 
 ## Device integration inventory
 
-Source subpackages under `devices/` currently include `mockDevice`, `demoDevice`, `andor`, `nidaq`, `ni6423`, `keithley24xx`, `hp34401a`, `sr830`, `sr860`, `mfli`, `opticool`, `montana2`, `four9`, `tlpm`, `pem100`, `sp150`, `k10cr1`, `BBD30X`, `attodry`, `mc2000b`, `spectraphysicsx3_laser`, `arduino_steppers`, `auto_focus`, `auto_position`, and `ANC300`. Presence does not establish hardware readiness; see `documents/device_status.md` and device-local READMEs. Legacy autofocus XZ and superseded prototypes live only under `archive/legacy-autofocus/`. `BBD30X` retains its documented optional Kinesis lifecycle limitations.
+Source subpackages under `devices/` currently include `mockDevice`, `demoDevice`, `andor`, `nidaq`, `ni6423`, `keithley24xx`, `hp34401a`, `sr830`, `sr860`, `mfli`, `opticool`, `montana2`, `four9`, `tlpm`, `pem100`, `sp150`, `k10cr1`, `BBD30X`, `attodry`, `mc2000b`, `spectraphysicsx3_laser`, `arduino_steppers`, `breakout_4x8`, `auto_focus`, `auto_position`, and `ANC300`. Presence does not establish hardware readiness; see `documents/device_status.md` and device-local READMEs. Legacy autofocus XZ and superseded prototypes live only under `archive/legacy-autofocus/`. `BBD30X` retains its documented optional Kinesis lifecycle limitations.
 
 The Phase 2 startup-only registry entries are `four9`, `montana2`, `opticool`,
 `attodry`, `tlpm`, `mc2000b`, `spectraphysicsx3_laser`, `auto_focus`,
