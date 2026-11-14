@@ -3,13 +3,19 @@
 ZMeter device for the electronic breakout box from
 [dsyff/sm](https://github.com/dsyff/sm) (commit `ba3aaba`, 2026-11-06): four
 measurement pins M1..M4, eight device contacts D1..D8, one latching relay per
-crosspoint (32 relays). The box needs the **protocol-3** sketch in
-`arduino/breakout_box_4x8/`, derived from sm's protocol-2 sketch with the
-author's permission. Protocol 3 keeps every protocol-2 command and adds full
-32-relay masks, so any combination of relays can be closed.
+crosspoint (32 relays).
 
-ZMeter connects only to a board that answers `EBB4X8 3`. The sm MATLAB driver
-requires `EBB4X8 2` and refuses a board running this sketch.
+ZMeter works with two firmware versions and picks the behaviour from the
+board's `I` reply:
+
+| Board replies | Firmware | What ZMeter can do |
+| --- | --- | --- |
+| `EBB4X8 2` | sm's protocol-2 sketch, unchanged | At most **one contact per measurement pin**. Configurations are switched with one `A` command. A configuration with two contacts on one pin is refused before anything is sent. |
+| `EBB4X8 3` | the sketch in `arduino/breakout_box_4x8/` (derived from sm's with the author's permission) | Any combination of the 32 relays, switched with one `W` command. |
+
+Any other reply (for example a protocol-1 board) is refused and the port is
+closed. The sm MATLAB driver requires `EBB4X8 2`, so keeping protocol 2 lets
+both sm and ZMeter use the box.
 
 ## Hardware summary
 
@@ -34,7 +40,7 @@ Full names are `<registered label>_<channel>`, e.g. `breakout_4x8_M1`.
 | Channel | Set | Get |
 | --- | --- | --- |
 | `M1`..`M4` | sm's rule: the value must be an integer (within 1e-9). Literal 0 floats the row; other values wrap modulo 8 onto 1..8 (9 -> 1, 16 -> 8, -1 -> 7, -8 -> 8). The new contact closes, then the row's other contacts open. | 0 (open), 1..8, or NaN when the row is unknown or has several closed contacts |
-| `config` | Number of a saved configuration. Switches all 32 relays in one command. Unknown or non-integer numbers are rejected before anything is sent. | Number of the saved configuration equal to the current state; 0 when known but matching none; NaN when any row is unknown |
+| `config` | Number of a saved configuration. Switches all 32 relays in one command. Unknown or non-integer numbers are rejected before anything is sent; on protocol 2, so is a configuration with several contacts on one pin. | Number of the saved configuration equal to the current state; 0 when known but matching none; NaN when any row is unknown |
 | `mask` | (read only) | All 32 relays as one integer, bit `8*(m-1)+(d-1)` = Mm-Dd closed; NaN when any row is unknown |
 
 A sweep crossing 0 on an `M` channel floats that row, as in sm.
@@ -60,6 +66,11 @@ stop, force stop, scan end, errors and application exit send no relay command.
 Only an explicit set, Apply, config switch or **Float all...** changes relays.
 
 ## Panel
+
+On a protocol-2 board the information line says "one contact per pin", and
+clicking an open cell in the live matrix or the config editor moves that
+pin to the clicked contact (the pin's other contact opens); clicking the closed
+cell opens it.
 
 - **Connection:** COM port, Connect, Disconnect, Read state, Read power.
 - **Current connections:** a live 4 x 8 matrix. Filled = closed, empty = open,
@@ -108,7 +119,12 @@ One JSON file holds the nicknames and any number of configurations:
 - Scan data stores only the configuration number (and `mask` if you read it).
   Keep the configuration file with the data.
 
-## Firmware protocol 3
+## Firmware protocols
+
+Protocol 2 is sm's: `I` -> `EBB4X8 2`, and `P`, `G`, `M<r><c>`, `A<dddd>`, `F`
+as in the table below (no `R`, no `W`, no `*` in `G`). On protocol 2 ZMeter
+reads the state with `G` and switches configurations with `A`; `mask` is
+computed from `G`. Protocol 3 adds the rest:
 
 | Request | Reply | Meaning |
 | --- | --- | --- |
@@ -128,8 +144,10 @@ Boot sends no coil pulse and marks every row unknown. The firmware has no
 
 ### Uploading (user-executed)
 
-Disconnect the sample first. With the Arduino IDE (board "Arduino Nano",
-processor "ATmega328P"; use "ATmega328P (Old Bootloader)" only if upload fails),
+Only needed for protocol 3 (any relay combination); a board that answers
+`EBB4X8 2` works as it is. Disconnect the sample first. With the Arduino IDE
+(board "Arduino Nano", processor "ATmega328P"; use "ATmega328P (Old
+Bootloader)" only if upload fails),
 open `arduino/breakout_box_4x8/breakout_box_4x8.ino` and upload. Or, from the
 zmeter folder:
 
@@ -165,12 +183,15 @@ compiler is installed; the Arduino build is still required.
 
 Sample disconnected, excitation off.
 
-1. Note what the board replies to `I`, then upload the protocol-3 sketch (above).
+1. Note what the board replies to `I`. Upload the protocol-3 sketch (above)
+   only if you need several contacts on one pin.
 2. Enable the `breakout_4x8` row (connect_on_start off), start ZMeter, Connect.
-   Expect `EBB4X8 3`, coil supply ADC near 509, matrix all `?`.
+   Expect `EBB4X8 2` (with "one contact per pin") or `EBB4X8 3`, coil supply
+   ADC near 509, matrix all `?`.
 3. Manually set `M1` to 1, then 9 and -1: expect D1, D1, D7 on row M1, other rows `?`.
-4. In the matrix, close M1-D1, M1-D3 and three more relays, read the summary,
-   Apply; check the matrix and the `mask` getter.
+4. In the matrix, close M1-D1, M1-D3 and three more relays (on protocol 2,
+   M1-D3 replaces M1-D1), read the summary, Apply; check the matrix and the
+   `mask` getter.
 5. Save it as config 1 with some nicknames, add a different config 2, Save,
    restart ZMeter and check both reload.
 6. Set `config` to 2 then 1; check the matrix and that get `config` matches.

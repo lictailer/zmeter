@@ -30,6 +30,16 @@ def relay_name(row, column):
     return f"M{row}-D{column}"
 
 
+def toggle_relay(mask, row, column, one_per_row=False):
+    """Toggle relay (row, column) in mask. With one_per_row (protocol 2), closing
+    a relay opens the row's other relays, so each pin keeps at most one contact."""
+    bit = relay_bit(row, column)
+    if not one_per_row or mask & bit:
+        return mask ^ bit
+    row_bits = 0xFF << (COLUMNS * (row - 1))
+    return (mask & ~row_bits) | bit
+
+
 def known_mask(state):
     """Mask with unknown rows taken as open (the starting point for staging)."""
     return state_mask(tuple(0 if row is None else row for row in state))
@@ -296,8 +306,12 @@ class Breakout4x8(QtWidgets.QWidget):
         self.status_label.setText("Breakout box error: " + message)
         self.log("error", message)
 
+    def _one_per_row(self):
+        return bool(getattr(self.logic.hardware, "one_contact_per_row", False))
+
     def _power_changed(self, value):
-        self.info_label.setText(f"{self.logic.hardware.identity or 'Disconnected'}; coil supply ADC {value} "
+        limit = "; one contact per pin" if self._one_per_row() else ""
+        self.info_label.setText(f"{self.logic.hardware.identity or 'Disconnected'}{limit}; coil supply ADC {value} "
                                 "(450..575 accepted, about 512 nominal)")
 
     # Live matrix -------------------------------------------------------------
@@ -315,7 +329,7 @@ class Breakout4x8(QtWidgets.QWidget):
 
     def _live_clicked(self, row, column):
         base = self.staged if self.staged is not None else known_mask(self.logic.state)
-        staged = base ^ relay_bit(row, column)
+        staged = toggle_relay(base, row, column, self._one_per_row())
         self.staged = None if staged == state_mask(self.logic.state) else staged
         self._refresh_live()
 
@@ -439,7 +453,7 @@ class Breakout4x8(QtWidgets.QWidget):
         if number is None:
             return
         config = self.working.get(number)
-        self.working.set_mask(number, config.mask ^ relay_bit(row, column))
+        self.working.set_mask(number, toggle_relay(config.mask, row, column, self._one_per_row()))
         self._mark_dirty()
         self._show_selected()
 
