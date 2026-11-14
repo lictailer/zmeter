@@ -22,7 +22,8 @@ APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 class FakeBox:
-    """Emulates protocol-3 firmware replies; relay rows start unknown, as after a reset."""
+    """Emulates protocol-3 firmware replies (protocol 2 when ``identity`` is
+    ``EBB4X8 2``: no R or W); relay rows start unknown, as after a reset."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -77,6 +78,8 @@ class FakeBox:
             reply = f"P{self.adc}"
         elif command == "G":
             reply = self.summary()
+        elif command[0] in "RW" and self.identity == "EBB4X8 2":
+            reply = "E1"
         elif command == "R":
             reply = self.mask_reply()
         elif command == "F":
@@ -103,8 +106,9 @@ class FakeBox:
         self.response = (reply + "\n").encode()
 
 
-def hardware():
+def hardware(identity="EBB4X8 3"):
     box = FakeBox()
+    box.identity = identity
 
     def factory(**kwargs):
         box.kwargs = kwargs
@@ -163,14 +167,45 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(box.commands, ["I", "R"])
 
     def test_wrong_protocol_closes_port_after_identity(self):
-        for identity in ("EBB4X8 2", "EBB4X8 1", "junk"):
+        for identity in ("EBB4X8 1", "EBB4X8 4", "junk"):
             controller, box = hardware()
             box.identity = identity
-            with self.assertRaisesRegex(BreakoutError, "protocol-3 sketch"):
+            with self.assertRaisesRegex(BreakoutError, "upload a newer sketch"):
                 controller.connect("FAKE", threading.Event())
             self.assertEqual(box.commands, ["I"])
             self.assertTrue(box.closed)
             self.assertFalse(controller.connected)
+
+    def test_protocol_2_reads_with_g_and_switches_with_a(self):
+        controller, box = hardware("EBB4X8 2")
+        controller.connect("FAKE")
+        self.assertEqual(box.commands, ["I", "G"])
+        self.assertEqual(controller.protocol, 2)
+        self.assertTrue(controller.one_contact_per_row)
+        self.assertEqual(controller.state, (None,) * 4)
+        self.assertEqual(controller.write_mask(0x10022001), 0x10022001)
+        self.assertEqual(box.commands[-1], "A1625")
+        self.assertEqual(controller.state, (1, 1 << 5, 1 << 1, 1 << 4))
+        controller.write_mask(relay_bit(3, 8))     # Other rows float.
+        self.assertEqual(box.commands[-1], "A0080")
+        self.assertEqual(controller.read_state(), (0, 0, 1 << 7, 0))
+        self.assertEqual(box.commands[-1], "G")
+        before = len(box.commands)
+        with self.assertRaisesRegex(ValueError, "M1 would have several contacts.*protocol 2"):
+            controller.write_mask(0x10022081)
+        self.assertEqual(len(box.commands), before)
+        self.assertEqual(controller.set_row(1, 9), 1)
+        self.assertEqual(box.commands[-1], "M11")
+        controller.disconnect()
+        self.assertIsNone(controller.protocol)
+        self.assertFalse(controller.one_contact_per_row)
+
+    def test_protocol_2_rejects_multi_contact_summary(self):
+        controller, box = hardware("EBB4X8 2")
+        box.rows, box.known = [0x81, 0, 0, 0], [True] * 4
+        with self.assertRaises(BreakoutError):
+            controller.connect("FAKE")
+        self.assertFalse(controller.connected)
 
     def test_rows_masks_and_grouped_set(self):
         controller, box = hardware()
@@ -323,6 +358,24 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(len(box.commands), before)
         self.assertTrue(logic.terminate_dev())
 
+    def test_protocol_2_config_channel(self):
+        controller, box = hardware("EBB4X8 2")
+        logic = BreakoutLogic(controller)
+        logic.connect("FAKE")
+        logic.publish_book(book_with_configs(), "configs.json")
+        self.assertTrue(math.isnan(logic.get_mask()))
+        self.assertEqual(logic.set_config(1), 1)
+        self.assertEqual(box.commands[-1], "A1625")
+        self.assertEqual(logic.get_config(), 1)
+        self.assertEqual(logic.get_mask(), 0x10022001)
+        self.assertEqual(logic.get_M2(), 6)
+        before = len(box.commands)
+        with self.assertRaisesRegex(ValueError, "protocol 2"):
+            logic.set_config(2)                    # Two contacts on M1.
+        self.assertEqual(len(box.commands), before)
+        self.assertEqual(logic.get_config(), 1)
+        self.assertTrue(logic.terminate_dev())
+
     def test_config_channel_uses_published_table_only(self):
         logic, box = self.logic()
         book = logic.book
@@ -411,6 +464,27 @@ class PanelTests(unittest.TestCase):
         panel.live_matrix.cells[2, 3].click()
         self.assertEqual(panel.live_matrix.kinds[2, 3], "to_open")
         self.assertIn("Then open: M2-D3", panel.summary_label.text())
+        self.assertTrue(panel.terminate_dev())
+
+    def test_protocol_2_panel_keeps_one_contact_per_row(self):
+        self.controller, self.box = hardware("EBB4X8 2")
+        panel = self.panel()
+        self.connect(panel)
+        panel.live_matrix.cells[1, 1].click()
+        panel.live_matrix.cells[1, 8].click()     # Replaces D1 on M1.
+        panel.live_matrix.cells[3, 2].click()
+        self.assertEqual(panel.staged, relay_bit(1, 8) | relay_bit(3, 2))
+        panel.apply_button.click()
+        wait_for(lambda: not panel.logic.isRunning())
+        APP.processEvents()
+        self.assertEqual(self.box.commands[-1], "A8020")
+        self.assertEqual(panel.live_matrix.kinds[1, 8], "closed")
+        panel.live_matrix.cells[1, 8].click()     # Clicking the closed contact opens it.
+        self.assertEqual(panel.staged, relay_bit(3, 2))
+        panel.new_config()
+        panel.editor_matrix.cells[2, 1].click()
+        panel.editor_matrix.cells[2, 4].click()
+        self.assertEqual(panel.working.get(panel.selected_number()).mask, relay_bit(2, 4))
         self.assertTrue(panel.terminate_dev())
 
     def test_configs_save_reload_and_switch(self):

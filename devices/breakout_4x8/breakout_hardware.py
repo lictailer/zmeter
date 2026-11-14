@@ -1,4 +1,9 @@
-"""Serialized serial transport for the 4x8 breakout box, firmware protocol 3.
+"""Serialized serial transport for the 4x8 breakout box, firmware protocol 2 or 3.
+
+Protocol 2 (sm's sketch, ``EBB4X8 2``) holds at most one contact per
+measurement pin; state is read with ``G`` and whole-box changes use ``A``.
+Protocol 3 (``EBB4X8 3``) holds any of the 32 relays; state is read with ``R``
+and whole-box changes use ``W``. Both close new contacts before opening old ones.
 
 Construction never opens a port. One request, one LF-terminated reply. The
 transport never sends a relay command on its own: connecting only asks for the
@@ -17,7 +22,7 @@ import time
 
 from .breakout_configs import COLUMNS, FULL_MASK, ROWS, check_mask
 
-PROTOCOL = "EBB4X8 3"
+PROTOCOLS = {"EBB4X8 2": 2, "EBB4X8 3": 3}
 BAUD_RATE = 500000
 FIRMWARE_ERRORS = {
     "E1": "malformed or unknown command",
@@ -95,6 +100,7 @@ class BreakoutHardware:
         self.serial = None
         self.address = ""
         self.identity = ""
+        self.protocol = None
         self.state = UNKNOWN_STATE
         self._uncertain = False
         self._lock = threading.RLock()
@@ -120,7 +126,7 @@ class BreakoutHardware:
             try:
                 self.serial = factory(port=address, baudrate=BAUD_RATE, timeout=0.05, write_timeout=1)
                 self.address = address
-                # Opening the port may reset the Nano; protocol 3 keeps every contact.
+                # Opening the port may reset the Nano; protocols 2 and 3 keep every contact.
                 if stop is not None and stop.wait(self.startup_delay_s):
                     checkpoint(stop)
                 elif stop is None:
@@ -128,11 +134,12 @@ class BreakoutHardware:
                 self.serial.reset_input_buffer()
                 self._uncertain = False
                 identity = self._exchange("I")
-                if identity != PROTOCOL:
+                if identity not in PROTOCOLS:
                     raise BreakoutError(
-                        f"Board replied {identity!r}, expected {PROTOCOL!r}. Upload the protocol-3 sketch "
-                        "from devices/breakout_4x8/arduino first (sample disconnected).")
+                        f"Board replied {identity!r}, expected 'EBB4X8 2' or 'EBB4X8 3'. A protocol-1 board "
+                        "floats every row when its port opens; upload a newer sketch first (sample disconnected).")
                 self.identity = identity
+                self.protocol = PROTOCOLS[identity]
                 self.read_state()
             except Exception:
                 self.disconnect()
@@ -144,6 +151,7 @@ class BreakoutHardware:
             port, self.serial = self.serial, None
             self.state = UNKNOWN_STATE
             self.identity = ""
+            self.protocol = None
             if port is not None:
                 port.close()  # No relay command on disconnect.
 
@@ -217,9 +225,20 @@ class BreakoutHardware:
         self.state = tuple(rows)
 
     # Commands -----------------------------------------------------------
+    @property
+    def one_contact_per_row(self):
+        """True for a protocol-2 board: each measurement pin holds at most one contact."""
+        return self.protocol == 2
+
     def read_state(self):
         with self._lock:
-            self.state = self._parse_mask("R", self._exchange("R"))
+            if self.protocol == 2:
+                summary = self._parse_summary("G", self._exchange("G"))
+                if "*" in summary:
+                    self._protocol_error("G", "S" + summary)
+                self.state = tuple(None if c == "?" else (0 if c == "0" else 1 << (int(c) - 1)) for c in summary)
+            else:
+                self.state = self._parse_mask("R", self._exchange("R"))
             return self.state
 
     def read_power(self):
@@ -255,9 +274,23 @@ class BreakoutHardware:
             return tuple(destinations)
 
     def write_mask(self, mask, stop=None):
-        """Switch all 32 relays to ``mask``: new contacts close before old ones open."""
+        """Switch all 32 relays to ``mask``: new contacts close before old ones open.
+
+        On a protocol-2 board the mask may hold at most one contact per row and
+        is sent as one ``A`` command; anything else is refused before sending.
+        """
         with self._lock:
             mask = check_mask(mask)
+            if self.protocol == 2:
+                rows = mask_state(mask)
+                crowded = [f"M{row + 1}" for row, value in enumerate(rows) if value & (value - 1)]
+                if crowded:
+                    raise ValueError(f"{', '.join(crowded)} would have several contacts; the board runs "
+                                     "protocol 2 (one contact per measurement pin). Upload protocol 3 for that.")
+                checkpoint(stop)
+                command = "A" + "".join(str(value.bit_length()) for value in rows)
+                self._merge_summary(command, self._exchange(command), dict(enumerate(rows)))
+                return mask
             checkpoint(stop)
             command = f"W{mask:08X}"
             state = self._parse_mask(command, self._exchange(command))
@@ -277,6 +310,6 @@ class BreakoutHardware:
 
 
 __all__ = [
-    "BAUD_RATE", "BreakoutError", "BreakoutHardware", "BreakoutStopped", "FULL_MASK", "PROTOCOL",
+    "BAUD_RATE", "BreakoutError", "BreakoutHardware", "BreakoutStopped", "FULL_MASK", "PROTOCOLS",
     "UNKNOWN_STATE", "canonical_destination", "mask_state", "row_destination", "state_mask",
 ]
