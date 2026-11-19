@@ -1,5 +1,6 @@
 """Worker, scan trigger and explicit persistence for reference-map positioning."""
 from dataclasses import asdict, replace
+from datetime import datetime
 import json
 from pathlib import Path
 import threading
@@ -9,7 +10,8 @@ from PyQt6 import QtCore
 
 from core.measurement_io import RouterIO, finite
 from core.measurement_records import RunRecord, new_run_key
-from .position_engine import PositionSettings, PositionStopped, ReferenceMap, checkpoint, register_maps
+from .position_engine import (PositionSettings, PositionStopped, ReferenceMap, RegistrationRejected,
+                              checkpoint, register_maps)
 from .position_hardware import MapReader
 
 
@@ -21,6 +23,7 @@ class AutoPositionLogic(QtCore.QThread):
     sig_reference = QtCore.pyqtSignal(object)
     sig_result = QtCore.pyqtSignal(object)
     sig_settings = QtCore.pyqtSignal(object)
+    sig_last_run = QtCore.pyqtSignal(object)  # dict describing the last positioning run
 
     def __init__(self, reader_factory=MapReader):
         super().__init__()
@@ -31,6 +34,12 @@ class AutoPositionLogic(QtCore.QThread):
         self.applied = False
         self.last_outcome, self.last_error, self.last_output_directory = "idle", None, None
         self.last_run_key = None
+        # Hot patch: fallback target and a plain summary of the last positioning run.
+        self.last_good_point = None   # Last successfully corrected point for the current reference.
+        self.commanded_point = None   # Point commanded by the last positioning run (corrected or fallback).
+        self.fallback = None          # Details when the last positioning run fell back.
+        self.last_run = None
+        self._panel_thread = None
         self.stop_event = threading.Event()
         self._operation_lock, self._job_lock = threading.Lock(), threading.Lock()
         self._job = None
@@ -76,6 +85,8 @@ class AutoPositionLogic(QtCore.QThread):
             "reference_id": self.reference.reference_id if self.reference else None,
             "reference_point": list(self.reference.point) if self.reference else None,
             "registration": asdict(self.result) if self.result else None,
+            "fallback": self.fallback,
+            "commanded_point": list(self.commanded_point) if self.commanded_point is not None else None,
             "point_commands_completed": self.applied,
             "last_completed_output_commands": self.reader.last_commands if self.reader else {},
             "completed_pixels": self.reader.completed_points if self.reader else 0,
@@ -83,7 +94,8 @@ class AutoPositionLogic(QtCore.QThread):
         }
         record.json("run.json", data)
         if image is not None:
-            point = self.result.point if self.result else self.settings.point
+            point = (self.commanded_point if self.commanded_point is not None
+                     else self.result.point if self.result else self.settings.point)
             g = self.settings.map
             record.map("map.png", image, g.xs, g.ys, point,
                        title=f"{kind}: {status}; point {'commanded' if self.applied else 'not applied'}",
@@ -100,6 +112,8 @@ class AutoPositionLogic(QtCore.QThread):
                 self.check_ready()
             checkpoint(self.stop_event)
             self.result, self.reader, self.applied = None, None, False
+            if kind == "position":
+                self.commanded_point, self.fallback = None, None
             self.last_outcome, self.last_error = "running", None
             self.last_output_directory = None
             if kind == "position":
@@ -123,27 +137,52 @@ class AutoPositionLogic(QtCore.QThread):
                 self.reader.move(reference.point, self.stop_event)
                 self.applied = True
                 self.reference = reference
+                self.last_good_point = None  # New reference: fall back to its own point.
                 self.sig_reference.emit(reference)
             else:
-                self.result = register_maps(self.reference, image, self.settings.registration, self.stop_event)
-                self._persist(record, kind, "ready_to_move")
+                rejection = None
+                try:
+                    self.result = register_maps(self.reference, image, self.settings.registration, self.stop_event)
+                except PositionStopped:
+                    raise
+                except Exception as exc:  # Any failed match: use the last good point instead.
+                    rejection = exc
+                if rejection is None:
+                    target, target_title = self.result.point, "New map + corrected point"
+                    self._persist(record, kind, "ready_to_move")
+                else:
+                    source = "last_good_point" if self.last_good_point is not None else "reference_point"
+                    target = self.last_good_point if self.last_good_point is not None else self.reference.point
+                    target_title = "New map + fallback point (" + source.replace("_", " ") + ")"
+                    self.fallback = {"reason": str(rejection), "target": list(target), "target_source": source,
+                                     "measured": getattr(rejection, "measured", None) if isinstance(rejection, RegistrationRejected) else None}
+                    self._persist(record, kind, "fallback_ready_to_move", str(rejection))
                 checkpoint(self.stop_event)
-                self.reader.move(self.result.point, self.stop_event)
+                self.reader.move(target, self.stop_event)
                 self.applied = True
-                self.sig_result.emit(self.result)
+                self.commanded_point = tuple(target)
+                if rejection is None:
+                    self.last_good_point = tuple(target)
+                    self.sig_result.emit(self.result)
                 def comparison(figure):
                     for ax, values, point, title in zip(figure.subplots(1, 2),
-                            (self.reference.image, image), (self.reference.point, self.result.point),
-                            ("Reference + original point", "New map + corrected point")):
+                            (self.reference.image, image), (self.reference.point, target),
+                            ("Reference + original point", target_title)):
                         g = self.settings.map
                         ax.pcolormesh(g.xs, g.ys, values, shading="nearest")
                         ax.plot(*point, "r+", markersize=10)
                         ax.set(title=title, xlabel=f"X ({g.x_unit})", ylabel=f"Y ({g.y_unit})")
                 record.figure("comparison.png", comparison)
-            self.last_outcome = "complete"
-            self._persist(record, kind, "complete")
-            self.sig_status.emit(f"{'Reference acquired' if kind == 'reference' else 'Auto-position done'}; saved: {record.path}")
-            return 1.0
+            fell_back = kind == "position" and self.fallback is not None
+            self.last_outcome = "fallback" if fell_back else "complete"
+            if fell_back:
+                self.last_error = self.fallback["reason"]
+            self._persist(record, kind, self.last_outcome, self.last_error)
+            if kind == "position":
+                self._report_position_run(self.last_outcome, self.last_error)
+            else:
+                self.sig_status.emit(f"Reference acquired; saved: {record.path}")
+            return 0.0 if fell_back else 1.0
         except Exception as exc:
             self.last_outcome = "stopped" if isinstance(exc, PositionStopped) else "error"
             self.last_error = str(exc)
@@ -153,29 +192,79 @@ class AutoPositionLogic(QtCore.QThread):
                 except Exception as save_error:
                     self.last_error += f"; saving also failed: {save_error}"
                     self.sig_error.emit(self.last_error)
+            if kind == "position":
+                self._report_position_run(self.last_outcome, self.last_error)
+                exc._auto_position_reported = True
             raise
         finally:
             self._operation_lock.release()
             self.sig_busy.emit(False)
 
+    def _report_position_run(self, outcome, message):
+        """Publish a plain summary of this positioning run (scan or panel triggered)."""
+        result = self.result if outcome == "complete" else None
+        measured = (self.fallback or {}).get("measured") or {}
+        summary = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "trigger": "panel" if threading.current_thread() is self._panel_thread else "scan",
+            "outcome": outcome,
+            "message": message,
+            "run_key": self.last_run_key,
+            "shift_x": result.shift_x if result else measured.get("shift_x"),
+            "shift_y": result.shift_y if result else measured.get("shift_y"),
+            "correlation": result.correlation if result else measured.get("correlation"),
+            "point": self.commanded_point if outcome in ("complete", "fallback") else None,
+            "last_commands": dict(self.reader.last_commands) if self.reader is not None else {},
+            "fallback_source": (self.fallback or {}).get("target_source"),
+            "units": (self.settings.map.x_unit, self.settings.map.y_unit),
+            "folder": self.last_output_directory,
+        }
+        self.last_run = summary
+        self.sig_last_run.emit(summary)
+        if outcome == "complete":
+            self.sig_status.emit(f"Auto-position OK; moved to corrected point; saved: {self.last_output_directory}")
+        elif outcome == "fallback":
+            self.sig_status.emit(f"Auto-position FALLBACK ({message}); moved to the "
+                                 f"{summary['fallback_source'].replace('_', ' ')}; saved: {self.last_output_directory}")
+        elif outcome == "stopped":
+            self.sig_status.emit(f"Auto-position STOPPED: {message}")
+        else:
+            self.sig_error.emit(f"{message} (the scan stops)")
+
     def acquire_reference(self):
         return self._run_map("reference")
 
     def set_position(self, trigger):
-        """One finite numeric trigger runs map registration and final positioning."""
+        """One finite numeric trigger scans the map and moves the spot.
+
+        Match accepted: move to the corrected point, return 1.
+        Match rejected: move to the last good point (or the reference point if
+        no run has succeeded yet for this reference), return 0. The scan goes on.
+        Stop or a device/saving error: raise, so the scan stops.
+        """
         finite(trigger, "Auto-position trigger")
         return self._run_map("position")
 
-    def _value(self, name):
-        if self.result is None or not self.applied or self.last_outcome != "complete":
-            raise RuntimeError("No successfully applied auto-position result")
-        return getattr(self.result, name)
+    def _nan(self, value):
+        return float("nan") if value is None else value
 
-    def get_x(self): return self._value("point")[0]
-    def get_y(self): return self._value("point")[1]
-    def get_shift_x(self): return self._value("shift_x")
-    def get_shift_y(self): return self._value("shift_y")
-    def get_correlation(self): return self._value("correlation")
+    def _complete_result(self):
+        return self.result if self.result is not None and self.last_outcome == "complete" else None
+
+    # Getters never raise, so using them in a scan cannot stop the scan.
+    # x/y: point commanded by the last positioning run (corrected or fallback).
+    def get_x(self): return self._nan(self.commanded_point[0] if self.commanded_point is not None else None)
+    def get_y(self): return self._nan(self.commanded_point[1] if self.commanded_point is not None else None)
+    # shift/correlation: only for an accepted match; NaN after a fallback/error.
+    def get_shift_x(self): return self._nan(getattr(self._complete_result(), "shift_x", None))
+    def get_shift_y(self): return self._nan(getattr(self._complete_result(), "shift_y", None))
+    def get_correlation(self): return self._nan(getattr(self._complete_result(), "correlation", None))
+
+    def get_status(self):
+        """1 = OK, 0 = fallback to last good point, -1 = error/stopped, NaN = no run yet."""
+        if self.last_run is None:
+            return float("nan")
+        return {"complete": 1.0, "fallback": 0.0}.get(self.last_run["outcome"], -1.0)
 
     def get_run_key(self):
         """Latest positioning attempt's key, not the reference acquisition's key."""
@@ -191,6 +280,7 @@ class AutoPositionLogic(QtCore.QThread):
             self.settings = replace(self.settings, map=reference.geometry, point=reference.point,
                                     directory=self.settings.directory.strip() or str(path.parent))
             self.reference, self.result, self.applied = reference, None, False
+            self.last_good_point = None
         self.sig_settings.emit(self.settings)
         self.sig_reference.emit(reference)
         self.sig_status.emit("Reference loaded without motion; review channels, units, registration bounds and results directory")
@@ -219,6 +309,7 @@ class AutoPositionLogic(QtCore.QThread):
             record.json("run.json", {"status": "reference_point_edited", "motion": False, "settings": self.settings.to_dict()})
             self.reference = reference
             self.result, self.applied = None, False
+            self.last_good_point = None
         self.sig_reference.emit(reference)
         self.sig_status.emit(f"Reference point saved without motion: {record.path}")
 
@@ -227,6 +318,7 @@ class AutoPositionLogic(QtCore.QThread):
             raise RuntimeError("Wait for the active operation before releasing the reference")
         try:
             self.reference, self.result, self.applied = None, None, False
+            self.last_good_point = None
         finally:
             self._operation_lock.release()
         self.sig_reference.emit(None)
@@ -243,14 +335,19 @@ class AutoPositionLogic(QtCore.QThread):
             return True
 
     def run(self):
+        self._panel_thread = threading.current_thread()
         try:
             operation, args = self._job
             operation(*args)
-        except PositionStopped as exc:
-            self.sig_status.emit(str(exc))
         except Exception as exc:
-            self.sig_error.emit(str(exc))
+            if getattr(exc, "_auto_position_reported", False):
+                pass  # Already shown in the Last run box and log.
+            elif isinstance(exc, PositionStopped):
+                self.sig_status.emit(str(exc))
+            else:
+                self.sig_error.emit(str(exc))
         finally:
+            self._panel_thread = None
             with self._job_lock:
                 self._job = None
             self.sig_busy.emit(False)
