@@ -75,7 +75,17 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(restored.point, ref.point)
         for bad in (replace(settings.map, x=settings.map.y), replace(settings.map, x_min=1, x_max=0)):
             with self.assertRaises(ValueError): bad.validate()
-        with self.assertRaises(ValueError): replace(settings.registration, max_shift_x=0.1).validate(settings.map)
+        for percent in (0, 50, float("nan")):
+            with self.assertRaises(ValueError): replace(settings.registration, max_shift_percent=percent).validate(settings.map)
+        self.assertEqual(settings.registration.max_shift_percent, 25)
+        self.assertAlmostEqual(settings.registration.max_shift(settings.map, "x"), 0.025)
+        # Setups saved before the hot patch carry absolute limits; they load with the 25% default.
+        legacy = settings.to_dict()
+        legacy["registration"].pop("max_shift_percent")
+        legacy["registration"].update(max_shift_x=0.02, max_shift_y=0.02, method="phase")
+        loaded = PositionSettings.from_dict(json.loads(json.dumps(legacy)))
+        self.assertEqual(loaded.registration.max_shift_percent, 25)
+        self.assertEqual(loaded.registration.method, "phase")
         with self.assertRaises(ValueError): settings.map.point((1, 0))
         with self.assertRaises(ValueError): ReferenceMap.from_dict({"schema_version": 99})
 
@@ -197,20 +207,92 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(router.writes, [])
             self.assertEqual(path.read_text(), "existing data")
 
-    def test_registration_failure_does_not_move_to_a_corrected_point(self):
+    def test_rejected_match_falls_back_to_reference_point_then_last_good_point(self):
         with tempfile.TemporaryDirectory() as directory:
             logic, router = self.make_logic(directory)
+            runs = []
+            logic.sig_last_run.connect(runs.append)
+            for name in ("get_x", "get_y", "get_shift_x", "get_correlation", "get_status"):
+                self.assertTrue(np.isnan(getattr(logic, name)()))
             logic.acquire_reference()
-            router.template = np.ones_like(router.template)
-            router.shift = (0, 0)
-            with self.assertRaisesRegex(ValueError, "flat"): logic.set_position(1)
-            self.assertFalse(logic.applied)
-            self.assertEqual(router.values[logic.settings.map.x], logic.settings.map.x_max)
-            with self.assertRaises(RuntimeError): logic.get_x()
+            good_template = router.template.copy()
+            g = logic.settings.map
+            # 1) No success yet for this reference: a flat map falls back to the reference point.
+            router.template = np.ones_like(good_template)
+            self.assertEqual(logic.set_position(1), 0)
+            self.assertEqual((router.values[g.x], router.values[g.y]), (0, 0))
+            self.assertEqual(logic.get_status(), 0)
+            self.assertEqual((logic.get_x(), logic.get_y()), (0, 0))
+            self.assertTrue(np.isnan(logic.get_shift_x()))
             data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
-            self.assertEqual(data["status"], "error")
+            self.assertEqual(data["status"], "fallback")
+            self.assertIn("flat", data["error"])
+            self.assertEqual(data["fallback"]["target_source"], "reference_point")
+            self.assertTrue(data["point_commands_completed"])
             self.assertEqual(data["run_key"], logic.get_run_key())
-            self.assertFalse(data["point_commands_completed"])
+            self.assertTrue((Path(logic.last_output_directory) / "comparison.png").is_file())
+            self.assertEqual(runs[-1]["outcome"], "fallback")
+            self.assertEqual(runs[-1]["trigger"], "scan")
+            # 2) A good run moves to the corrected point and becomes the last good point.
+            router.template, router.shift = good_template, (2, -3)
+            self.assertEqual(logic.set_position(1), 1)
+            good = (logic.get_x(), logic.get_y())
+            self.assertAlmostEqual(good[0], -0.006, delta=0.0002)
+            self.assertEqual(logic.get_status(), 1)
+            self.assertEqual(runs[-1]["outcome"], "complete")
+            # 3) A shift beyond 25% of the map is rejected: move to the last good point, not the map corner.
+            router.shift = (0, 15)
+            self.assertEqual(logic.set_position(1), 0)
+            self.assertEqual((router.values[g.x], router.values[g.y]), good)
+            self.assertEqual(logic.get_status(), 0)
+            data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
+            self.assertEqual(data["fallback"]["target_source"], "last_good_point")
+            self.assertIn("larger than the limit", data["error"])
+            self.assertIsNotNone(data["fallback"]["measured"]["shift_x"])
+            self.assertEqual(runs[-1]["fallback_source"], "last_good_point")
+            self.assertIsNotNone(runs[-1]["shift_x"])
+            # 4) A new reference resets the fallback target to its own point.
+            router.shift = (0, 0)
+            logic.acquire_reference()
+            self.assertIsNone(logic.last_good_point)
+
+    def test_scan_continues_after_fallback_and_stops_on_device_error(self):
+        from core.scan_logic import ScanLogic
+        with tempfile.TemporaryDirectory() as directory:
+            position, router = self.make_logic(directory)
+            position.acquire_reference()
+            router.template = np.ones_like(router.template)  # Every match is rejected.
+            events = []
+            class Window:
+                equips = {key: object() for key in ("auto_position", "measurement")}
+                artificial_channel_logic = SimpleNamespace(
+                    artificial_channels=(), has_artificial_channel=lambda channel: False,
+                    consume_skip_read_for_scan=lambda: False)
+                def write_info(self, value, channel):
+                    if channel == "auto_position_position":
+                        position.set_position(value)
+                    else:
+                        events.append((channel, value))
+                def read_info(self, channel):
+                    return {"auto_position_status": position.get_status,
+                            "auto_position_x": position.get_x}[channel]()
+            def level(channel, values, getters=()):
+                return {"setters": {"setter0": {"channel": channel}}, "getters": list(getters),
+                        "setting_array": np.array([values]), "settle_time": 0, "start_wait_time": 0,
+                        "manual_set_before": [], "manual_set_after": []}
+            scan = ScanLogic(main_window=Window())
+            scan.initialize_scan_data({"levels": {
+                "level1": level("auto_position_position", [1, 1]),
+                "level0": level("measurement_bias", [1, 2], ["auto_position_status", "auto_position_x"])}})
+            scan.looping(scan.max_level)
+            self.assertEqual(len(events), 4)  # Both outer points measured despite two fallbacks.
+            np.testing.assert_array_equal(scan.level_data_arrays[0].reshape(2, -1)[0], [0, 0, 0, 0])
+            # A device error during the map still stops the scan.
+            def broken(*_): raise RuntimeError("input offline")
+            router.on_read = broken
+            with self.assertRaisesRegex(RuntimeError, "input offline"): position.set_position(1)
+            self.assertEqual(position.get_status(), -1)
+            self.assertEqual(position.last_run["outcome"], "error")
 
     def test_stop_keeps_partial_map_and_last_commands_without_return(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -274,6 +356,21 @@ class PositionWorkflowTests(unittest.TestCase):
             settings = panel.read_settings()
             panel.load_controls(settings)
             self.assertEqual(panel.read_settings(), settings)
+            self.assertTrue(panel.method_help.text())
+        form = panel.position_form
+        self.assertFalse(panel.advanced.isChecked())
+        self.assertFalse(form.isRowVisible(panel.preprocessing))
+        self.assertFalse(form.isRowVisible(panel.fields["registration.upsample"]))
+        self.assertTrue(form.isRowVisible(panel.fields["registration.max_shift_percent"]))
+        panel.advanced.setChecked(True)
+        self.assertTrue(form.isRowVisible(panel.preprocessing))
+        self.assertIn("0.025 V in X", panel.shift_hint.text())
+        panel._last_run_changed({"time": "t", "trigger": "scan", "outcome": "fallback", "message": "Shift X <big>",
+                                 "shift_x": 0.03, "shift_y": 0.0, "correlation": 0.9, "point": (0.001, 0.002),
+                                 "fallback_source": "last_good_point", "units": ("V", "V"), "folder": "f", "last_commands": {}})
+        self.assertIn("FALLBACK", panel.last_run_label.text())
+        self.assertIn("last good point", panel.last_run_label.text())
+        self.assertIn("&lt;big&gt;", panel.last_run_label.text())
         self.assertFalse(panel.logic.connected)
         self.assertEqual(router.writes, [])
         refs = panel.find_catalog_references(removed_device_labels=("nidaq",))
@@ -520,7 +617,8 @@ class PositionWorkflowTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "disk full"): logic.set_position(1)
             self.assertTrue(logic.applied)  # Never pretend the physical command was undone.
             self.assertEqual(logic.last_outcome, "error")
-            with self.assertRaises(RuntimeError): logic.get_x()
+            self.assertEqual(logic.get_status(), -1)
+            self.assertTrue(np.isnan(logic.get_shift_x()))
 
     def test_worker_is_responsive_during_map_and_reference_signal_changes(self):
         with tempfile.TemporaryDirectory() as directory:
