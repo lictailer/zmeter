@@ -156,8 +156,8 @@ return `None` or `False` to the scan.
   the same limit check, checks the cancel flag, and emits progress. An
   interrupted ramp returns `Result.cancelled` with the last written value.
 - `force_stop()` bypasses the queue: it sets the cancel flag, calls
-  `stop_hardware()` directly on the caller's thread, drops queued panel and
-  polling work, and reports where each ramping parameter actually stopped.
+  `stop_hardware()` directly on the caller's thread, drops every queued
+  operation, and reports where each ramping parameter actually stopped.
   **Driver requirement:** `stop_hardware()` must be safe to call while another
   driver call is in progress.
 - Polling follows `poll`, runs at the lowest priority, has at most one pending
@@ -191,8 +191,8 @@ Made precise by the Runner core (phase 1, PR 4, `zcore/runner.py`):
   device limit"; wrong types return "invalid value". A `Trigger` accepts any
   finite number. `set_many` checks every value first and writes nothing if
   one is refused; it uses `write_many` when the device has it.
-- Until ramps run in the Runner (PR 5), a write to a parameter that declares
-  a ramp is refused; it is never written in one step.
+- A write to a parameter that declares a ramp is never written in one step
+  (PR 5 adds the ramp; PR 4 refused such writes).
 - Scan admission is `begin_scan()` and `end_scan()`, both idempotent. While a
   scan holds the device, panel writes, actions, connect and disconnect are
   refused (queued ones are cancelled), panel reads stay allowed, and `reset()`
@@ -209,6 +209,54 @@ Made precise by the Runner core (phase 1, PR 4, `zcore/runner.py`):
   threads, before the caller's future completes. A subscriber must return
   quickly and must not wait on the Runner; the Qt layer re-emits events
   through queued signals.
+
+Made precise by ramps, stops and polling (phase 1, PR 5, `zcore/runner.py`):
+
+- A ramp reads the start value, checks the target, then writes equal steps of
+  at most `rate * interval` (an `int` parameter skips repeated values). Each
+  step passes the limit check and publishes `Progress`. The declared rate is
+  an upper bound: a step waits for the rest of its interval after the write,
+  so slow I/O makes the ramp slower and never the steps larger. No readback
+  is compared per step (the v1 SR860 ramp stopped on readback rounding). A
+  ramp rate given by name is read at the start and must be a positive
+  number. The deadline of a running ramp moves to one timeout after each
+  step, so a long ramp is bounded per step, not as a whole; a step that times
+  out ends the ramp, and no later step is written.
+- `cancel()` stops a ramp or a stable wait at its next step, without calling
+  `stop_hardware()` and without safe values (a panel's ramp Stop). A stopped
+  ramp returns `Result.cancelled` with the last written value; the device
+  state stays known. A disconnect also stops a running ramp before it runs.
+- `force_stop()` drops every queued operation, from every source, because a
+  write queued before the stop must not undo it. A read in progress is
+  answered `Result.cancelled` at once (its late result is discarded);
+  `stop_hardware()` is called only while the device is connected or
+  connecting. After waiting with a bound for the operation in progress, it
+  queues the safe state at stop priority: the safe values, then a read of
+  every parameter. Until that read succeeds the device is "state unknown".
+  It returns a `StopReport` (hardware result, interrupted ramps with their
+  last written value, whether the device quiesced in time, and the future of
+  the safe state). It blocks, so it is never called on the GUI thread.
+- Polling is scheduled by the watchdog thread, only while connected. A poll
+  that cannot start by its deadline is dropped without a log line, and a
+  poll that keeps failing with the same reason is logged once. `begin_scan()`
+  pauses polling and `end_scan()` resumes it; both publish `ScanAdmission`.
+  `pause_polling()` and `resume_polling()` nest, and cannot lift the scan's
+  own pause.
+- Safe values are written in declaration order through the limit and ramp
+  path. On disconnect and shutdown a failed safe value is logged as an error
+  and the disconnect still happens; after a force stop it fails the safe
+  state and leaves the device "state unknown".
+- A `MultiParameter` read is cached per source: each component is served
+  once from one hardware read, within `multi_cache_age_s` (default 1 s).
+  Reading a served component again, or any write, action or lifecycle step,
+  reads the hardware again. Sources never share a read, so a scan never gets
+  a value read before its own step.
+- `wait_stable(name)` runs on the caller's thread and reads through the
+  queue, so the device stays free between readings. Every reading must lie
+  within the tolerance of a target (by default the last value written
+  through this Runner), or, without one, within the tolerance of each other,
+  for `duration_s`. It ends with `Result.timeout` after `timeout_s` (not a
+  device fault) or `Result.cancelled` on `cancel()` or `force_stop()`.
 
 Device lifecycle, the same for every device. The author writes only the
 hardware calls.

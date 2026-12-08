@@ -495,12 +495,13 @@ class LimitTests(RunnerTestCase):
                 self.assertIs(type(result.value), kind if kind is not Path else type(Path("x")))
                 self.assertEqual(self.driver.calls[-1], (f"set_{name}", expected))
 
-    def test_ramped_parameter_is_never_written_directly(self):
+    def test_ramp_target_is_checked_before_any_step(self):
+        # Ramps themselves are tested in test_zcore_runner_ramps.py.
         self.connect()
-        result = self.runner.set("ramped", 0.5, source=Source.PANEL)
+        result = self.runner.set("ramped", 2.0, source=Source.PANEL)
         self.assertIs(result.status, Status.FAILED)
-        self.assertIn("does not ramp yet", result.reason)
-        self.assertEqual(self.driver_calls("set_ramped"), [])
+        self.assertIn("outside device limit", result.reason)
+        self.assertEqual(self.driver.calls, [])
 
     def test_check_write_reasons(self):
         bias = FakeDevice.spec().parameters["bias"]
@@ -770,7 +771,7 @@ class SetManyTests(RunnerTestCase):
         result = self.runner.set_many({"bias": 1.0, "ping": 1.0}, source=Source.SCAN)
         self.assertIn("not a settable parameter", result.reason)
         result = self.runner.set_many({"ramped": 0.1}, source=Source.SCAN)
-        self.assertIn("does not ramp yet", result.reason)
+        self.assertIn("set_many does not ramp", result.reason)
         self.assertEqual(self.driver.calls, [])
 
     def test_sequential_without_write_many(self):
