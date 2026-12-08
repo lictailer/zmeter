@@ -142,6 +142,7 @@ class Kind(str, Enum):
     CONNECT = "connect"
     DISCONNECT = "disconnect"
     SAFE = "safe"  # write the declared safe values, then read everything again
+    ARRAY_INFO = "array_info"  # current shape and axis values of an ArrayParameter
 
 
 def _check_timeout(timeout):
@@ -216,6 +217,14 @@ class Operation:
         return cls(Kind.DISCONNECT, source=source, timeout=timeout)
 
     @classmethod
+    def array_info(cls, name, *, source, timeout=None):
+        """Read the current shape and axis values of the array ``name``:
+        ``{"shape": (n, ...), "axis_values": <reference result or None>}``.
+        A fixed shape is returned without a driver call."""
+        _check_name(name)
+        return cls(Kind.ARRAY_INFO, name, source=source, timeout=timeout)
+
+    @classmethod
     def safe_state(cls, *, source, timeout=None):
         """Write every declared safe value, then read every parameter again.
         ``force_stop()`` queues this after stopping the hardware."""
@@ -234,6 +243,8 @@ class Operation:
             return f"connect to {self.value!r}"
         if self.kind is Kind.SAFE:
             return "apply safe values"
+        if self.kind is Kind.ARRAY_INFO:
+            return f"array info {self.name}"
         return "disconnect"
 
 
@@ -877,7 +888,7 @@ class Runner:
             return None
         if operation.kind is Kind.CALL and operation.name in ("reset", "self_test"):
             return f"refused: {operation.name}() is not allowed during a scan"
-        if operation.source is Source.PANEL and operation.kind is not Kind.GET:
+        if operation.source is Source.PANEL and operation.kind not in (Kind.GET, Kind.ARRAY_INFO):
             return "refused: a scan is using the device"
         return None
 
@@ -1163,8 +1174,9 @@ class Runner:
             Kind.CONNECT: self._do_connect,
             Kind.DISCONNECT: self._do_disconnect,
             Kind.SAFE: self._do_safe,
+            Kind.ARRAY_INFO: self._do_array_info,
         }[operation.kind]
-        if operation.kind is not Kind.GET:
+        if operation.kind not in (Kind.GET, Kind.ARRAY_INFO):
             # A write, an action or a lifecycle step can change what the
             # instrument reads: a cached MultiParameter read is stale now.
             self._multi_cache.clear()
@@ -1243,6 +1255,21 @@ class Runner:
         if operation.source is Source.POLL:
             self._poll_errors.pop(operation.name, None)
         return _Outcome(Result.ok(value), events, unknown=False)
+
+    def _do_array_info(self, job):
+        operation = job.operation
+        refusal = self._not_connected(operation)
+        if refusal:
+            return refusal
+        array = self._spec.arrays.get(operation.name)
+        if array is None:
+            return _Outcome(Result.failed(f"{operation.name!r} is not an array of {self.name}"), [])
+        try:
+            shape = array.shape if isinstance(array.shape, tuple) else tuple(self._invoke(array.shape))
+            axis_values = None if array.axis_values is None else self._invoke(array.axis_values)
+        except Exception as exc:
+            return self._failure(operation, exc)
+        return _Outcome(Result.ok({"shape": shape, "axis_values": axis_values}), [])
 
     def _refresh(self, source):
         """Read every readable parameter and multi-parameter once (not arrays).
