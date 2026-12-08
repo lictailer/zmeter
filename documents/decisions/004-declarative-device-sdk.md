@@ -267,7 +267,7 @@ hardware calls.
 | Disconnect | drains the queue, cancels ramps, writes safe values, `device.disconnect()`, state disconnected | `disconnect()` |
 | Reset, self-test | standard actions, refused during a scan; after reset every parameter is read again | optional `reset()`, `self_test()` |
 | Scan prepare and restore | pauses polling and closes panel writes; reopens and resumes afterwards | nothing |
-| Force stop | cancel flag, `stop_hardware()` without queueing, safe values | `stop_hardware()` |
+| Force stop | cancel flag, `stop_hardware()` without queueing, safe values (`force_stop()`); scan Stop uses `halt()`: no safe values, scan writes latched | `stop_hardware()` |
 | Timeout or error | state unknown until the next successful read, shown in the panel | nothing |
 | Terminate | safe values, disconnect, thread stopped with a bound | nothing |
 
@@ -391,11 +391,53 @@ Made precise by the bridge (phase 1, PR 7, `zui/bridge/`):
   the address, submits the connect and returns `None`; like every asynchronous
   start-up driver, the manager then keeps the device "pending", so setup
   capture does not list it until the manager records a connection.
-- `force_stop` raises when `stop_hardware()` fails or the operation in
-  progress does not end within the quiesce bound (5 s), so the manager reports
-  an uncertain stop; the safe state then runs on the Runner. `terminate_dev`
-  shuts the Runner down (safe values, disconnect) with a 10 s bound and raises
-  if it is not met. `is_busy` is the Runner's busy flag (a poll counts).
+- `force_stop` (the old core's force stop: scan Stop, restart, application
+  shutdown) calls `Runner.halt()` and raises only when `stop_hardware()`
+  fails; see the review changes below. `terminate_dev` shuts the Runner down
+  (safe values, disconnect) and raises if it does not stop within 10 s, or
+  later while a safe-value ramp is still making progress. `is_busy` is the
+  Runner's busy flag (a poll counts).
+
+Changed after the phase 1 review (follow-up PR to #57-#62):
+
+- **Scan Stop halts and keeps the outputs.** The old core calls every
+  device's force stop on a scan Stop, on a restart and at application
+  shutdown, from the GUI thread, before it sets the scan's stop flag. For a
+  declarative device that is `Runner.halt()`: it stops a ramp or stable wait
+  at its next step, drops queued writes, ramps and actions (reads stay), calls
+  `stop_hardware()`, and returns at once without waiting for the call in
+  progress and without writing safe values, as an old device's force stop
+  preserves the last confirmed state (`device_contract.md`). Safe values are
+  written on disconnect and terminate, and by `Runner.force_stop()`, which
+  stays the panel's emergency stop (long action or trigger Stop).
+- **Stop is latched for the scan.** After `halt()` or `force_stop()` the
+  Runner refuses writes and actions from the scan source until the scan
+  engine's next `begin_scan()` or `end_scan()`; reads stay allowed and the
+  operator's panel writes are not affected. A scan thread that has not seen
+  its stop flag yet therefore cannot move the device again.
+- A scan write that `halt()` cancelled part way (a ramp) returns to the scan
+  like an old device's aborted ramp instead of raising, so a user Stop is not
+  recorded as a scan error. A write refused by the latch still raises (no
+  data point at a value that was never written); the window is the few
+  milliseconds between the halt and the stop flag.
+- `cancel()` also stops a ramp that is still waiting in the queue: a job keeps
+  the cancel generation of the moment it was queued.
+- Safe values being written (disconnect, terminate, safe state after a force
+  stop) ignore `cancel()` and `halt()`; only `force_stop()` and their own
+  deadline stop them. A disconnect whose safe values failed still disconnects
+  and returns `failed`. After a failed safe state the device stays "state
+  unknown" until each failed parameter has been read again; an unrelated read,
+  a poll or a cached MultiParameter component no longer clears it.
+- A device read outside its limits can be ramped back: the steps between the
+  read value and the nearer limit are allowed because they only move toward
+  the allowed range (logged as a warning); every other step is still checked.
+  The safe state uses the same path.
+- `shutdown()` keeps waiting past its bound while a disconnect is still
+  ramping safe values and making progress; a stalled step still ends at its
+  deadline.
+- `BridgeWidget.route_commands_in_background` is True: the router calls a
+  declarative device off the GUI thread, because every facade call only waits
+  on the Runner.
 
 ### 8. Virtual channels reuse the same value types
 

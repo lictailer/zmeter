@@ -34,6 +34,7 @@ import numpy as np
 
 from core.array_getters import ArrayGetter
 from zcore.devices import Device
+from zcore.results import Status
 from zcore.runner import Operation, Priority, Source
 
 SHAPE_PREFIX = "array_shape_"
@@ -74,7 +75,14 @@ class LogicFacade:
         return self._run(Operation.get(name, source=Source.SCAN))
 
     def _write(self, name, value):
-        self._run(Operation.set(name, value, source=Source.SCAN))
+        operation = Operation.set(name, value, source=Source.SCAN)
+        result = self.runner.submit(operation, Priority.SCAN).result()
+        if result.status is Status.CANCELLED and self.runner.halted:
+            # A scan Stop halted this write (a ramp stops where it is), as an
+            # old device's force stop ends its ramp early: not a scan error.
+            return
+        if not result.is_ok:
+            raise DeviceOperationError(self.runner.name, operation.describe(), result)
 
     def _array_info(self, name):
         return self._run(Operation.array_info(name, source=Source.SCAN))

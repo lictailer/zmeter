@@ -14,7 +14,7 @@ import time
 import unittest
 
 from zcore.devices import ArrayParameter, Device, MultiParameter, Parameter, Ramp, Stable
-from zcore.events import ERROR, EventBus, LogEntry, Progress, ScanAdmission, ValueChanged
+from zcore.events import ERROR, EventBus, LogEntry, Progress, ScanAdmission, StateChanged, ValueChanged
 from zcore.results import Status
 from zcore.runner import DeviceState, Operation, Runner, Source, StopReport
 
@@ -287,14 +287,32 @@ class RampTests(Case):
         self.assertTrue(result.reason.startswith("outside device limit"))
         self.assertEqual(self.driver.calls, [])
 
-    def test_start_outside_the_limit_is_refused_at_the_first_step(self):
+    def test_start_outside_the_limit_ramps_back_in(self):
         self.connect()
-        self.driver.values["bias"] = 20.0  # instrument left outside the device limit
-        result = self.runner.set("bias", 9.0, source=Source.PANEL)
-        self.assertIs(result.status, Status.FAILED)
-        self.assertIn("ramp step 1", result.reason)
-        self.assertIn("nothing written", result.reason)
-        self.assertEqual(self.written("bias"), [])
+        self.driver.values["bias"] = 10.5  # instrument left outside the device limit
+        result = self.runner.set("bias", 9.5, source=Source.PANEL)
+        self.assertTrue(result.is_ok, result)
+        written = self.written("bias")
+        self.assertEqual(written[-1], 9.5)
+        previous = 10.5
+        for value in written:  # in steps, only toward the allowed range
+            self.assertLess(value, previous)
+            self.assertLessEqual(previous - value, 0.1 + 1e-9)
+            previous = value
+        self.assertTrue(any("outside its device limits" in e.message for e in self.recorder.of(LogEntry)))
+
+    def test_start_outside_the_limit_never_moves_further_out(self):
+        self.connect()
+        self.driver.values["bias"] = 10.5
+        result = self.runner.set("bias", 10.0, source=Source.PANEL)  # the limit itself
+        self.assertTrue(result.is_ok, result)
+        self.assertTrue(all(10.0 <= v < 10.5 for v in self.written("bias")))
+
+    def test_safe_state_brings_a_device_outside_its_limits_back(self):
+        self.connect()
+        self.driver.values["bias"] = 10.3
+        self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
+        self.assertEqual(self.driver.values["bias"], 0.0)
 
     def test_int_ramp_has_no_repeated_steps(self):
         self.connect()
@@ -502,6 +520,100 @@ class ForceStopTests(Case):
             runner.shutdown(WAIT_S)
 
 
+class CancelQueuedTests(Case):
+    def test_cancel_stops_a_ramp_still_waiting_in_the_queue(self):
+        self.connect()
+        self.driver.hold["get_level"] = threading.Event()
+        self.driver.entered["get_level"] = threading.Event()
+        reading = self.runner.submit(Operation.get("level", source=Source.PANEL))
+        self.assertTrue(self.driver.entered["get_level"].wait(WAIT_S))
+        ramp = self.runner.submit(Operation.set("bias", 2.0, source=Source.PANEL))
+        self.runner.cancel("stopped from the panel")
+        self.driver.hold["get_level"].set()
+        reading.result(WAIT_S)
+        result = ramp.result(WAIT_S)
+        self.assertIs(result.status, Status.CANCELLED)
+        self.assertEqual(self.written("bias"), [])
+
+
+class HaltTests(Case):
+    """``halt()``: the old core's force stop (scan Stop) for declarative
+    devices. Outputs stay; scan writes are refused until the next scan
+    boundary."""
+
+    def test_halt_refuses_scan_writes_until_the_next_scan_boundary(self):
+        self.connect()
+        self.assertTrue(self.runner.begin_scan(WAIT_S))
+        self.assertTrue(self.runner.set("enabled", False, source=Source.SCAN).is_ok)
+        self.assertTrue(self.runner.halt().is_ok)
+        self.assertTrue(self.runner.halted)
+        refused = self.runner.set("enabled", True, source=Source.SCAN)
+        self.assertIs(refused.status, Status.FAILED)
+        self.assertIn("scan was stopped", refused.reason)
+        self.assertTrue(self.runner.get("level", source=Source.SCAN).is_ok)  # reads stay allowed
+        self.assertEqual(self.written("enabled"), [False])
+        self.runner.end_scan()
+        self.assertFalse(self.runner.halted)
+        self.assertTrue(self.runner.set("enabled", True, source=Source.SCAN).is_ok)
+
+    def test_force_stop_latches_too(self):
+        self.connect()
+        self.runner.force_stop(timeout_s=WAIT_S).safe.result(WAIT_S)
+        refused = self.runner.set("enabled", True, source=Source.SCAN)
+        self.assertIs(refused.status, Status.FAILED)
+        self.assertTrue(self.runner.set("enabled", True, source=Source.PANEL).is_ok)  # the operator may
+        self.assertTrue(self.runner.begin_scan(WAIT_S))
+        self.assertTrue(self.runner.set("enabled", False, source=Source.SCAN).is_ok)
+
+    def test_halt_stops_a_ramp_and_keeps_the_outputs(self):
+        self.connect()
+        self.driver.values["enabled"] = True
+        future = self.runner.submit(Operation.set("bias", 4.0, source=Source.SCAN))
+        self.recorder.wait_count(lambda e: isinstance(e, Progress), 3)
+        started = time.monotonic()
+        self.assertTrue(self.runner.halt().is_ok)
+        self.assertLess(time.monotonic() - started, 0.5)  # does not wait for the device
+        result = future.result(WAIT_S)
+        self.assertIs(result.status, Status.CANCELLED)
+        self.assertEqual(self.driver.stop_calls, 1)
+        stopped_at = self.driver.values["bias"]
+        self.assertLess(stopped_at, 4.0)
+        time.sleep(0.05)
+        self.assertEqual(self.driver.values["bias"], stopped_at)  # no safe ramp to 0
+        self.assertTrue(self.driver.values["enabled"])  # no safe value written
+        self.assertEqual(self.written("enabled"), [])
+
+    def test_halt_drops_queued_writes_but_not_reads(self):
+        self.connect()
+        self.driver.hold["get_level"] = threading.Event()
+        self.driver.entered["get_level"] = threading.Event()
+        blocker = self.runner.submit(Operation.get("level", source=Source.PANEL))
+        self.assertTrue(self.driver.entered["get_level"].wait(WAIT_S))
+        write = self.runner.submit(Operation.set("enabled", False, source=Source.PANEL))
+        read = self.runner.submit(Operation.get("rate", source=Source.PANEL))
+        self.runner.halt()
+        self.assertIs(write.result(WAIT_S).status, Status.CANCELLED)
+        self.driver.hold["get_level"].set()
+        self.assertTrue(read.result(WAIT_S).is_ok)
+        blocker.result(WAIT_S)
+        self.assertEqual(self.written("enabled"), [])
+
+    def test_halt_reports_a_stop_hardware_failure(self):
+        self.connect()
+
+        def broken():
+            raise RuntimeError("no response")
+
+        self.device.stop_hardware = broken
+        result = self.runner.halt()
+        self.assertIs(result.status, Status.FAILED)
+        self.assertIn("no response", result.reason)
+
+    def test_halt_while_disconnected_touches_nothing(self):
+        self.assertTrue(self.runner.halt().is_ok)
+        self.assertEqual(self.driver.calls, [])
+
+
 class PollingTests(Case):
     def poll_reads(self):
         return len(self.driver.calls_of("get_level"))
@@ -588,8 +700,11 @@ class SafeStateTests(Case):
     def test_a_failed_safe_value_is_logged_and_the_disconnect_still_happens(self):
         self.connect()
         self.driver.fail["set_enabled"] = OSError("refused")
-        self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
+        result = self.runner.disconnect(source=Source.PANEL)
+        self.assertIs(result.status, Status.FAILED)
+        self.assertIn("disconnected, but safe values not applied: enabled", result.reason)
         self.assertTrue(self.driver.calls_of("disconnect"))
+        self.assertIs(self.runner.state, DeviceState.DISCONNECTED)
         messages = [e.message for e in self.recorder.of(LogEntry) if e.level == ERROR]
         self.assertTrue(any("Safe value not applied: enabled" in m for m in messages), messages)
 
@@ -615,6 +730,33 @@ class SafeStateTests(Case):
         self.assertIs(result.status, Status.FAILED)
         self.assertIn("enabled", result.reason)
         self.assertIs(self.runner.state, DeviceState.UNKNOWN)
+
+    def test_only_a_read_of_the_failed_parameter_clears_the_unknown_state(self):
+        self.connect()
+        self.driver.fail["set_enabled"] = OSError("refused")
+        self.runner.force_stop(timeout_s=WAIT_S).safe.result(WAIT_S)
+        self.assertTrue(self.runner.get("level", source=Source.PANEL).is_ok)  # unrelated read
+        self.assertIs(self.runner.state, DeviceState.UNKNOWN)
+        self.assertIn("enabled", self.recorder.of(StateChanged)[-1].reason)
+        self.assertTrue(self.runner.get("enabled", source=Source.PANEL).is_ok)
+        self.assertIs(self.runner.state, DeviceState.IDLE)
+
+    def test_cancel_does_not_stop_the_safe_values_of_a_disconnect(self):
+        self.connect()
+        self.driver.values["bias"] = 1.0
+        thread, box = self.in_background(lambda: self.runner.disconnect(source=Source.PANEL))
+        self.recorder.wait_count(lambda e: isinstance(e, Progress) and e.name == "bias", 2)
+        self.runner.cancel("stopped from the panel")
+        thread.join(WAIT_S)
+        self.assertTrue(box["result"].is_ok, box["result"])
+        self.assertEqual(self.driver.values["bias"], 0.0)
+
+    def test_shutdown_waits_for_a_long_safe_ramp(self):
+        self.connect()
+        self.driver.values["bias"] = 3.0  # 30 steps of 10 ms: longer than the bound
+        self.assertTrue(self.runner.shutdown(timeout_s=0.05))
+        self.assertEqual(self.driver.values["bias"], 0.0)
+        self.assertTrue(self.driver.calls_of("disconnect"))
 
 
 class MultiCacheTests(Case):

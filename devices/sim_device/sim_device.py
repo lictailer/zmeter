@@ -6,7 +6,7 @@ simulated instrument, so a scan with the same seed records the same data:
 * control and readout ``channel_A``, ``channel_B``;
 * ramped control ``ramp_channel_A``, ``ramp_channel_B`` (10 V/s in 0.1 V
   steps, like the mock's 0.01 V every 1 ms). The Runner ramps them, so a
-  ramp is stopped by Stop or force stop. They read the noise-free setpoint,
+  ramp is stopped by the panel's Stop or a scan Stop. They read the noise-free setpoint,
   which makes them readout channels too (the mock's are write-only);
 * readout ``random_channel``;
 * arrays ``spectrum`` (64 pixels with a wavelength axis) and ``frame``
@@ -18,7 +18,7 @@ rejection is not exposed: the declared limits (-10 to 10 V) already refuse an
 out-of-range value before the simulator sees it. The extras show the
 rest of the SDK: a ``Choice`` (``gain``), a ``MultiParameter`` (``X``, ``Y``),
 a polled cryostat ``temperature`` with ``Stable``, a safe value
-(``output_enabled`` turns off on disconnect and force stop) and an unlimited
+(``output_enabled`` turns off on disconnect and terminate) and an unlimited
 parameter (``offset``). The extras never touch the simulator's random
 numbers.
 """
@@ -92,7 +92,7 @@ class SimDevice(Device):
     )
     output_enabled = Parameter(
         bool, get="get_output_enabled", set="set_output_enabled", safe=False,
-        group="Amplifier", doc="X and Y read 0 while off. Turned off on disconnect and force stop.",
+        group="Amplifier", doc="X and Y read 0 while off. Turned off on disconnect and terminate.",
     )
     offset = Parameter(
         float, unit="V", get="get_offset", set="set_offset",

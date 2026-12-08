@@ -72,7 +72,7 @@ class SimDevice(Device):
 | `Choice(options)` | A fixed set of labelled states, used as a `Parameter` dtype; the options are its limit | `gain` |
 | `Ramp(rate, interval)` | A write that the Runner steps at no more than `rate` per second | `ramp_channel_A` |
 | `Stable(tolerance, duration_s, timeout_s)` | A readout that must stay within a tolerance before it counts as settled (`Runner.wait_stable`) | `temperature` |
-| `safe=` (a `Parameter` field) | The value written on disconnect, terminate, and force stop | `output_enabled` |
+| `safe=` (a `Parameter` field) | The value written on disconnect, terminate, and the panel's emergency stop (`Runner.force_stop()`); a scan Stop keeps the outputs | `output_enabled` |
 | `Trigger(call)` | A control channel where writing any finite value runs one call; the value is only recorded | none |
 | `ArrayParameter(axes, shape, ...)` | A whole array per read (spectrum, image), at most two axes, with its own timeout | `spectrum`, `frame` |
 | `MultiParameter(components, get=...)` | Several readouts from one hardware read | `outputs` (`X`, `Y`) |
@@ -115,8 +115,11 @@ none of the following:
   at once; queued work runs in priority order (stop, scan, panel, poll);
 - every write is checked against the device limit and the declared type before
   the driver is called, for every source, the panel included;
-- ramps are stepped by the Runner; a panel's ramp Stop cancels the ramp, and
-  force stop also calls `stop_hardware()` and then writes the safe values;
+- ramps are stepped by the Runner; a panel's ramp Stop cancels the ramp. A
+  scan Stop halts: it stops ramps and motion (`stop_hardware()`), keeps the
+  outputs, and refuses further scan writes until the next scan starts or
+  ends. The panel's emergency stop (`Runner.force_stop()`) also writes the
+  safe values;
 - every call has a deadline (the parameter's `timeout`, otherwise the Runner
   default of 10 s). A call that
   overruns returns a timeout and the device shows "state unknown" until the

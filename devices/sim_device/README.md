@@ -25,7 +25,7 @@ Its registry ID is `sim_device`. It is registered through `zui.bridge.registrati
 | `fail_after` | panel, int 0 to 1 000 000 | The Nth next channel or array operation fails once; 0 = off |
 | `random_failure` | panel, float 0 to 1 | Probability that a channel or array operation fails; 0 = off |
 | `gain` | `Choice` x1 / x10 / x100, snapshot | Scales `X` and `Y` |
-| `output_enabled` | bool, `safe=False` | `X` and `Y` read 0 while off; turned off on disconnect, terminate and force stop |
+| `output_enabled` | bool, `safe=False` | `X` and `Y` read 0 while off; turned off on disconnect and terminate (a scan Stop keeps it) |
 | `offset` | float V, `unlimited(...)` | Added to `X`; the Runner logs the unlimited warning at connect |
 | `outputs` (`X`, `Y`) | `MultiParameter`, scan readouts | `X = gain * A + offset`, `Y = gain * B` from the setpoints |
 | `temperature` | scan readout, snapshot, `poll=1.0`, `Stable(0.05 K, 0.5 s, 30 s)` | Approaches `temperature_setpoint` with a 1 s time constant (starts at 295 K) |
@@ -42,7 +42,7 @@ The extras (amplifier, cryostat, setpoints) draw no random numbers and do not co
 
 ## Differences from mockDevice
 
-- Ramps are run by the Runner, not by the simulator: Stop in the panel cancels a ramp, force stop cancels it and applies safe values.
+- Ramps are run by the Runner, not by the simulator: Stop in the panel cancels a ramp; a scan Stop halts it where it is and keeps the outputs.
 - Limits (-10 to 10 V) are always enforced by the Runner, not only when range rejection is on.
 - Setters return `None` through the bridge facade (ADR 004); the mock's returned the written value.
 - No runtime add or remove from the Main Window (`runtime_mutation_allowed` is False, like every real device).
