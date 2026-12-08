@@ -115,7 +115,18 @@ python -B -m unittest -v tests.test_zui_bridge
 
 - Hardware: none; offscreen Qt, the test-only declarative device `tests/fixtures/declarative_bridge_device.py` with a fake driver, registered only in temporary registries.
 - Proves ([ADR 004](decisions/004-declarative-device-sdk.md), decision 7): the generated facade has real `get_`/`set_` functions for exactly the scan readouts, snapshot parameters, MultiParameter components, arrays and scan controls, with the signatures discovery expects, plus `ARRAY_GETTERS` (as `core.array_getters.ArrayGetter`) and `SNAPSHOT_GETTERS`; the real `MainWindow` discovery and channel catalog list exactly the declared channels; every non-ok status (failed, timeout, cancelled, unknown) raises `DeviceOperationError` naming it, and a limit rejection never reaches the driver; `describe_array_getter` reads fixed and driver-reported shapes and axis values through the Runner; the registration imports no device module, its `connect` returns literal `True` or raises, its address type must match the device; through the real `DeviceManager`: start-up connect is submitted and returns pending, stop/start scan boundaries, force stop, and application shutdown (safe values, disconnect); `stop_scan` fails when a panel call does not end in time; a force stop from a manager worker interrupts a ramp written by the scan; setup capture reads `SNAPSHOT_GETTERS` through the facade.
-- Does not prove: a registered declarative device in the default registry (PR 8, `sim_device`), scans through the engine (PR 9), or anything on Windows.
+- Does not prove: a registered declarative device in the default registry (PR 8, `sim_device`), scans through the engine (see the parity tests below), or anything on Windows.
+
+### Parity tests (mockDevice and sim_device)
+
+```powershell
+python -B -m unittest -v tests.test_sim_device_parity tests.test_example_declarative_device tests.test_array_getters tests.test_scan_artificial_skip tests.test_mainwindow_catalog_refresh tests.test_shift_compensation_mainwindow
+```
+
+- Hardware: none; offscreen Qt, the in-process simulator of both devices, and the test-only `tests/fixtures/example_declarative_device.py` with a fake driver, registered only in a temporary registry.
+- Proves (phase 1 acceptance): with the same simulator seed, 1D scans through the real scan engine and `MainWindow` (channel_A swept; channel_A, channel_B, random_channel, spectrum and frame read) record identical data on `mock_device` and `sim_device`; array readouts and their axis metadata are identical; the router catalog of `sim_device` is the mock's plus the PR 8 extras; setup capture reads `sim_device`'s `gain` and `temperature`; the array engine tests, the artificial-channel pair scan, profile-device discovery and the Shift Compensation `MainWindow` tests pass on both devices (`tests/simulated_devices.py` builds either logic); the 30-line example device runs in a 1D scan and shows its parameters and action in its `AutoPanel`. Runtime add/remove stays mock-only, because declarative registrations refuse it.
+- Not compared: command logs, because Runner ramps issue a different number of simulator commands than the simulator's own ramp. The Runner reads every parameter on connect, so the tests reseed both simulators before comparing.
+- Overhead report (not a test of timing): `ZMETER_MEASURE_OVERHEAD=1 python -B -m unittest -v tests.test_sim_device_parity.ScanOverheadMeasurement` prints the per-point time of a 100-point 1D scan on both devices.
 
 ### Registry and workbook expectations
 

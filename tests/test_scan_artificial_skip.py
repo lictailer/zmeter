@@ -1,11 +1,13 @@
 import io
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 
 import numpy as np
 
 from core.artificial_channel_logic import ArtificialChannelLogic
 from core.scan_logic import ScanLogic
+from tests.simulated_devices import DRIVERS, connected_logic
 
 
 class FakeArtificialChannelLogic:
@@ -27,6 +29,9 @@ class FakeArtificialChannelLogic:
 
 
 class FakeMainWindow:
+    """Counts writes and reads; no device is involved, so these scans need
+    no simulated device."""
+
     def __init__(self, rejected_values=()):
         self.equips = {"mock": object()}
         self.artificial_channel_logic = FakeArtificialChannelLogic(rejected_values)
@@ -42,33 +47,40 @@ class FakeMainWindow:
 
 
 class CoupledArtificialMainWindow:
-    def __init__(self):
+    """Artificial channels n and E over channel_A of one simulated device and
+    channel_B of another (``tests/simulated_devices.py``)."""
+
+    def __init__(self, test, driver):
+        logic_1, _simulator = connected_logic(test, driver)
+        logic_2, _simulator = connected_logic(test, driver)
         self.equips = {
-            "mock_device_1": object(),
-            "mock_device_2": object(),
+            "device_1": SimpleNamespace(logic=logic_1),
+            "device_2": SimpleNamespace(logic=logic_2),
         }
-        self.values = {
-            "mock_device_1_channel_A": 0.0,
-            "mock_device_2_channel_B": 0.0,
+        self.channels = {
+            "device_1_channel_A": (logic_1, "channel_A"),
+            "device_2_channel_B": (logic_2, "channel_B"),
         }
         self.artificial_channel_logic = ArtificialChannelLogic(
             write_channel=self.write_info,
             read_channel=self.read_info,
-            original_channel_x_name="mock_device_1_channel_A",
-            original_channel_y_name="mock_device_2_channel_B",
+            original_channel_x_name="device_1_channel_A",
+            original_channel_y_name="device_2_channel_B",
             artificial_channel_x_name="n",
             artificial_channel_y_name="E",
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
-            resolve_device_label=lambda _channel: "shared_mock",
+            resolve_device_label=lambda _channel: "shared_device",
         )
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
     def write_info(self, value, channel):
-        self.values[channel] = value
+        logic, name = self.channels[channel]
+        getattr(logic, f"set_{name}")(value)
 
     def read_info(self, channel):
-        return self.values[channel]
+        logic, name = self.channels[channel]
+        return getattr(logic, f"get_{name}")()
 
 
 def make_scan_config(outer_channel):
@@ -103,8 +115,8 @@ def make_coupled_scan_config():
             "level0": {
                 "setters": {"setter0": {"channel": "artificial_channel_n"}},
                 "getters": [
-                    "mock_device_1_channel_A",
-                    "mock_device_2_channel_B",
+                    "device_1_channel_A",
+                    "device_2_channel_B",
                     "artificial_channel_n",
                 ],
                 "setting_array": np.array([targets]),
@@ -155,7 +167,13 @@ class ScanArtificialSkipTests(unittest.TestCase):
         self.assertEqual(len(main_window.reads), 4)
 
     def test_nested_artificial_pair_measures_both_halves_without_mislabeling(self):
-        main_window = CoupledArtificialMainWindow()
+        # The original channels are real simulated devices, run on the legacy
+        # mock and on sim_device (phase 1 parity).
+        for driver in DRIVERS:
+            with self.subTest(driver=driver):
+                self._check_nested_artificial_pair(CoupledArtificialMainWindow(self, driver))
+
+    def _check_nested_artificial_pair(self, main_window):
         logic = ScanLogic(main_window=main_window)
         config = make_coupled_scan_config()
         logic.initialize_scan_data(config)
@@ -188,13 +206,16 @@ class ScanArtificialSkipTests(unittest.TestCase):
 
                 if not finite_mask[e_index, n_index]:
                     continue
+                # The simulated readings add about 1 mV of noise.
                 self.assertAlmostEqual(
                     channel_a[e_index, n_index] + channel_b[e_index, n_index],
                     n_value,
+                    delta=0.01,
                 )
                 self.assertAlmostEqual(
                     channel_a[e_index, n_index] - channel_b[e_index, n_index],
                     e_value,
+                    delta=0.01,
                 )
                 self.assertAlmostEqual(
                     artificial_n[e_index, n_index],

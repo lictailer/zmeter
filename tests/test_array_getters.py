@@ -1,6 +1,7 @@
 """Array getters: spec, fixed-level sync, engine block reads, plots, Scan UI.
 
-No hardware: arrays come from the mock device logic or from fakes.
+No hardware: arrays come from the mock device logic, sim_device (the same
+simulator through the bridge) or fakes.
 """
 
 import copy
@@ -32,6 +33,7 @@ from core.channel_check import level_problems
 from core.channel_value_record import ChannelValueRecord
 from core.scan_logic import ScanLogic
 from devices.mockDevice.mock_device_logic import MockDeviceLogic
+from tests.simulated_devices import connected_logic
 
 
 # --------------------------------------------------------------- helpers
@@ -260,13 +262,12 @@ class _NoArtificial:
         return None
 
 
-class MockArrayMainWindow:
-    """Routes ``mock_*`` channels to a real MockDeviceLogic (simulator)."""
+class DeviceArrayMainWindow:
+    """Routes ``dev_*`` channels to a connected device logic."""
 
-    def __init__(self, skip_values=()):
-        self.logic = MockDeviceLogic()
-        self.logic.connect_device("SIM")
-        self.equips = {"mock": SimpleNamespace(logic=self.logic)}
+    def __init__(self, logic, skip_values=()):
+        self.logic = logic
+        self.equips = {"dev": SimpleNamespace(logic=self.logic)}
         self.artificial_channel_logic = _NoArtificial(skip_values)
         self.reads = []
         self.on_read = None
@@ -274,31 +275,40 @@ class MockArrayMainWindow:
     def write_info(self, value, channel):
         if value in self.artificial_channel_logic.skip_values:
             self.artificial_channel_logic.skip = True
-        getattr(self.logic, f"set_{channel[len('mock_'):]}")(value)
+        getattr(self.logic, f"set_{channel[len('dev_'):]}")(value)
 
     def read_info(self, channel):
         self.reads.append(channel)
         if self.on_read is not None:
             self.on_read(channel)
-        return getattr(self.logic, f"get_{channel[len('mock_'):]}")()
+        return getattr(self.logic, f"get_{channel[len('dev_'):]}")()
 
 
-def mock_catalog(main_window):
+def device_catalog(main_window):
     return ArrayCatalog(
-        lambda channel: (main_window.logic, channel[len("mock_"):])
-        if channel.startswith("mock_")
+        lambda channel: (main_window.logic, channel[len("dev_"):])
+        if channel.startswith("dev_")
         else None
     )
 
 
 def engine_config(main_window, getters, outer_points=(0.0, 1.0, 2.0)):
-    levels = {"level0": user_level(getters, len(outer_points), "mock_channel_A")}
+    levels = {"level0": user_level(getters, len(outer_points), "dev_channel_A")}
     levels["level0"]["setting_array"] = np.array([list(outer_points)])
-    synced = al.sync_fixed_levels(levels, mock_catalog(main_window)).levels
+    synced = al.sync_fixed_levels(levels, device_catalog(main_window)).levels
     return {"levels": copy.deepcopy(synced)}
 
 
 class ArrayEngineTests(unittest.TestCase):
+    """Runs on mock_device; ``SimDeviceArrayEngineTests`` repeats it on
+    sim_device (phase 1 parity)."""
+
+    DRIVER = "mock_device"
+
+    def make_window(self, skip_values=()):
+        logic, self.simulator = connected_logic(self, self.DRIVER)
+        return DeviceArrayMainWindow(logic, skip_values)
+
     def run_scan(self, main_window, config):
         logic = ScanLogic(main_window=main_window)
         emitted = []
@@ -310,8 +320,8 @@ class ArrayEngineTests(unittest.TestCase):
         return logic, emitted, errors
 
     def test_one_dimensional_spectrum_scan(self):
-        window = MockArrayMainWindow()
-        config = engine_config(window, ["mock_spectrum", "mock_channel_A"])
+        window = self.make_window()
+        config = engine_config(window, ["dev_spectrum", "dev_channel_A"])
         logic, emitted, errors = self.run_scan(window, config)
         self.assertEqual(errors, [])
         self.assertEqual(logic.fixed_level_count, 1)
@@ -323,7 +333,7 @@ class ArrayEngineTests(unittest.TestCase):
         peaks = [int(np.argmax(data[0, i])) for i in range(3)]
         self.assertEqual(peaks, [32, 34, 36])
         # One read per outer point, never per pixel.
-        self.assertEqual(window.reads.count("mock_spectrum"), 3)
+        self.assertEqual(window.reads.count("dev_spectrum"), 3)
         # Progress counts user levels only: the remaining-time estimate stays right.
         self.assertEqual(logic.total_points, 3)
         self.assertEqual(logic.completed_points, 3)
@@ -334,9 +344,9 @@ class ArrayEngineTests(unittest.TestCase):
         self.assertEqual(block["source_level"], 0)
 
     def test_two_dimensional_frame_scan_with_average(self):
-        window = MockArrayMainWindow()
-        config = engine_config(window, ["mock_frame"], outer_points=(0.0, 1.0))
-        config["levels"]["level2"]["getters"] = ["level0_average_mock_frame"]
+        window = self.make_window()
+        config = engine_config(window, ["dev_frame"], outer_points=(0.0, 1.0))
+        config["levels"]["level2"]["getters"] = ["level0_average_dev_frame"]
         logic, emitted, errors = self.run_scan(window, config)
         self.assertEqual(errors, [])
         self.assertEqual(logic.fixed_level_count, 2)
@@ -347,17 +357,17 @@ class ArrayEngineTests(unittest.TestCase):
         np.testing.assert_allclose(averages, expected)
 
     def test_wrong_shape_stops_the_scan_with_an_error(self):
-        window = MockArrayMainWindow()
-        config = engine_config(window, ["mock_spectrum"])
-        window.logic.hardware.simulator.SPECTRUM_PIXELS = 10
+        window = self.make_window()
+        config = engine_config(window, ["dev_spectrum"])
+        self.simulator.SPECTRUM_PIXELS = 10
         _logic, _emitted, errors = self.run_scan(window, config)
         self.assertEqual(len(errors), 1)
         self.assertIn("array_read", errors[0])
         self.assertIn("expected (64,)", errors[0])
 
     def test_stop_during_a_block_stores_nothing(self):
-        window = MockArrayMainWindow()
-        config = engine_config(window, ["mock_spectrum"])
+        window = self.make_window()
+        config = engine_config(window, ["dev_spectrum"])
         logic = ScanLogic(main_window=window)
         logic.initialize_scan_data(config)
 
@@ -373,8 +383,8 @@ class ArrayEngineTests(unittest.TestCase):
         self.assertTrue(np.isnan(data[2]).all())
 
     def test_artificial_skip_leaves_the_slice_nan(self):
-        window = MockArrayMainWindow(skip_values={1.0})
-        config = engine_config(window, ["mock_spectrum"])
+        window = self.make_window(skip_values={1.0})
+        config = engine_config(window, ["dev_spectrum"])
         window.artificial_channel_logic.artificial_channels = ()
         logic, _emitted, errors = self.run_scan(window, config)
         self.assertEqual(errors, [])
@@ -384,17 +394,21 @@ class ArrayEngineTests(unittest.TestCase):
         self.assertFalse(np.isnan(data[2]).any())
 
     def test_scalar_scan_point_count_is_unchanged(self):
-        window = MockArrayMainWindow()
+        window = self.make_window()
         config = {
             "levels": {
-                "level0": user_level(["mock_channel_A"], 4, "mock_channel_A"),
-                "level1": user_level(["none"], 3, "mock_channel_B"),
+                "level0": user_level(["dev_channel_A"], 4, "dev_channel_A"),
+                "level1": user_level(["none"], 3, "dev_channel_B"),
             }
         }
         logic, _emitted, _errors = self.run_scan(window, config)
         self.assertEqual(logic.fixed_level_count, 0)
         self.assertEqual(logic.total_points, 4 * 3 + 3)
         self.assertEqual(logic.completed_points, logic.total_points)
+
+
+class SimDeviceArrayEngineTests(ArrayEngineTests):
+    DRIVER = "sim_device"
 
 
 # --------------------------------------------------------------- Scan UI
