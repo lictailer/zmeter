@@ -17,7 +17,7 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6 import QtCore, QtWidgets, uic
 
-from core.device_log import append_device_log, configure_device_log
+from zui.device_log import append_device_log, configure_device_log
 
 from .andor_logic import AndorCameraLogic, parse_address
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtWidgets, uic
 
-from core.device_log import append_device_log, configure_device_log
+from zui.device_log import append_device_log, configure_device_log
 
 from .four9_hardware import MAX_TEMPERATURE_K, MIN_TEMPERATURE_K
 from .four9_logic import Four9Logic

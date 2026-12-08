@@ -1,6 +1,6 @@
 from PyQt6 import QtWidgets, uic
 
-from .device_log import append_device_log, configure_device_log
+from zui.device_log import append_device_log, configure_device_log
 
 
 class ScanRangeWindow(QtWidgets.QWidget):

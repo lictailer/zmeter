@@ -6,8 +6,9 @@ from typing import Callable
 
 from PyQt6 import QtCore, QtWidgets, uic
 
+from zui.device_log import append_device_log, configure_device_log
+
 from .artificial_channel_logic import ArtificialChannelLogic
-from .device_log import append_device_log, configure_device_log
 from .nested_menu import NestedMenu
 
 

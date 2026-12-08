@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
+from zui.device_log import append_device_log, configure_device_log
+
 from .device_catalog import (
     DeviceCatalogBusyError,
     DeviceCatalogError,
@@ -37,7 +39,6 @@ from .scanlist import (
 from .artificial_channel_logic import ArtificialChannelLogic
 from .artificial_channel_2d_main import ArtificialChannel2D
 from .device_command_router import DeviceCommandRouter
-from .device_log import append_device_log, configure_device_log
 from .scan_range_main import ScanRangeWindow
 from .setup_capture.controller import SetupCaptureController
 from .setup_capture.widgets import SetupCaptureDialog

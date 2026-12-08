@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PyQt6 import QtCore, QtWidgets
 
-from core.device_log import append_device_log, configure_device_log
+from zui.device_log import append_device_log, configure_device_log
 
 from .attodry_logic import AttoDryLogic, StabilitySettings
 
