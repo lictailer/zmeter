@@ -72,6 +72,16 @@ class Progress:
     fraction: float
 
 
+@dataclass(frozen=True)
+class ScanAdmission:
+    """A scan took the device (``in_scan=True``) or released it (``False``).
+    While a scan holds the device, panel writes and actions are refused, so a
+    panel disables its write controls."""
+
+    device: str
+    in_scan: bool
+
+
 Handler = Callable[[Any], None]
 
 
