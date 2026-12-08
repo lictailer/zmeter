@@ -25,9 +25,26 @@ Callers get a ``Future`` of ``Result`` from ``submit``; ``get``, ``set``,
 from the Runner's own thread (an action that reads a parameter) runs inline
 instead of deadlocking on its own queue.
 
-Not in this module yet (phase 1, PR 5): ramps (a write to a parameter that
-declares a ramp is refused, never jumped), ``force_stop``, polling, safe
-values, the MultiParameter read cache and ``wait_stable``.
+Behaviors that make the Runner safe for real instruments (phase 1, PR 5):
+
+* a write to a parameter that declares a ``Ramp`` is stepped on the worker in
+  equal steps of at most ``rate * interval``; every step passes the limit
+  check, checks for cancellation and publishes ``Progress``. The declared rate
+  is an upper bound: slow I/O makes the ramp slower, never the steps larger.
+  No readback is compared per step. A ramp that is stopped returns
+  ``Result.cancelled`` with the last written value;
+* ``cancel()`` stops a ramp or a stable wait in progress at its next step;
+  ``force_stop()`` also calls ``stop_hardware()`` on the caller's thread
+  without queueing, drops every queued operation, and then applies the
+  declared safe values;
+* parameters that declare ``poll`` are read at the lowest priority, at most
+  one pending poll per parameter, paused (nested) by ``pause_polling()`` and
+  while a scan holds the device;
+* safe values are written, through the same limit and ramp path, on
+  disconnect, on shutdown and after a force stop;
+* one hardware read of a ``MultiParameter`` serves each component once per
+  source, within ``multi_cache_age_s``;
+* ``wait_stable()`` honours ``Stable`` and is cancellable.
 
 Qt-free and hardware-free, like the rest of ``zcore``.
 """
@@ -41,14 +58,24 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from pathlib import Path
 from typing import Any
 
 from .devices import ArrayParameter, Choice, Device, MultiParameter, Parameter, Trigger, Unlimited
 from .devices.device import STANDARD_ACTIONS
-from .events import ERROR, INFO, WARNING, EventBus, LogEntry, StateChanged, ValueChanged
+from .events import (
+    ERROR,
+    INFO,
+    WARNING,
+    EventBus,
+    LogEntry,
+    Progress,
+    ScanAdmission,
+    StateChanged,
+    ValueChanged,
+)
 from .results import Result
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -57,6 +84,11 @@ DEFAULT_TIMEOUT_S = 10.0
 CONNECT_GRACE_S = 2.0
 # How long begin_scan() and shutdown() wait by default.
 DEFAULT_QUIESCE_S = 5.0
+# How long one hardware read of a MultiParameter may serve its components.
+DEFAULT_MULTI_CACHE_AGE_S = 1.0
+# Bounds of the sampling interval of wait_stable().
+STABLE_SAMPLE_MIN_S = 0.05
+STABLE_SAMPLE_MAX_S = 0.5
 
 LIMIT_REJECTION = "outside device limit"
 
@@ -109,6 +141,7 @@ class Kind(str, Enum):
     CALL = "call"
     CONNECT = "connect"
     DISCONNECT = "disconnect"
+    SAFE = "safe"  # write the declared safe values, then read everything again
 
 
 def _check_timeout(timeout):
@@ -182,6 +215,12 @@ class Operation:
     def disconnect(cls, *, source, timeout=None):
         return cls(Kind.DISCONNECT, source=source, timeout=timeout)
 
+    @classmethod
+    def safe_state(cls, *, source, timeout=None):
+        """Write every declared safe value, then read every parameter again.
+        ``force_stop()`` queues this after stopping the hardware."""
+        return cls(Kind.SAFE, source=source, timeout=timeout)
+
     def describe(self) -> str:
         if self.kind is Kind.GET:
             return f"get {self.name}"
@@ -193,6 +232,8 @@ class Operation:
             return f"{self.name}({', '.join(repr(arg) for arg in self.args)})"
         if self.kind is Kind.CONNECT:
             return f"connect to {self.value!r}"
+        if self.kind is Kind.SAFE:
+            return "apply safe values"
         return "disconnect"
 
 
@@ -206,6 +247,27 @@ class ResultFuture(Future):
 
     def cancel(self):
         return False
+
+
+@dataclass(frozen=True)
+class StopReport:
+    """What ``Runner.force_stop()`` did.
+
+    * ``hardware``: the result of ``stop_hardware()`` (ok when the device has
+      none to call);
+    * ``stopped``: ``{parameter: value}`` for each ramp that was interrupted,
+      with the last value written (the start value if no step was written);
+    * ``quiesced``: False if the operation running at the stop did not end
+      within the bound (a driver call is stuck);
+    * ``safe``: the future of the queued safe-state operation (safe values,
+      then a read of every parameter), or None when the device is not
+      connected.
+    """
+
+    hardware: Result
+    stopped: dict = field(default_factory=dict)
+    quiesced: bool = True
+    safe: "ResultFuture | None" = None
 
 
 def _is_number(value) -> bool:
@@ -279,7 +341,17 @@ _CONNECTED = "connected"
 
 
 class _Job:
-    __slots__ = ("operation", "priority", "seq", "timeout_s", "deadline", "future", "state", "inline")
+    __slots__ = (
+        "operation",
+        "priority",
+        "seq",
+        "timeout_s",
+        "deadline",
+        "future",
+        "state",
+        "inline",
+        "cancel_gen",
+    )
 
     def __init__(self, operation, priority, seq, timeout_s, deadline, inline=False):
         self.operation = operation
@@ -290,6 +362,18 @@ class _Job:
         self.future = ResultFuture()
         self.state = _QUEUED
         self.inline = inline
+        self.cancel_gen = None  # the Runner's cancel generation when the job started
+
+
+class _MultiCache:
+    """One hardware read of a MultiParameter, for one source."""
+
+    __slots__ = ("time", "values", "consumed")
+
+    def __init__(self, values, consumed):
+        self.time = time.monotonic()
+        self.values = values
+        self.consumed = set(consumed)
 
 
 @dataclass
@@ -311,15 +395,26 @@ class Runner:
     ``Runner(device, name="sim_device_0", bus=bus)`` starts the worker at
     once. ``name`` labels the events (by default the device class name).
     ``default_timeout_s`` bounds an operation whose parameter declares no
-    timeout. Call ``shutdown()`` when done.
+    timeout. ``multi_cache_age_s`` bounds how long one MultiParameter read
+    serves its components. Call ``shutdown()`` when done.
     """
 
-    def __init__(self, device, *, name=None, bus=None, default_timeout_s=DEFAULT_TIMEOUT_S):
+    def __init__(
+        self,
+        device,
+        *,
+        name=None,
+        bus=None,
+        default_timeout_s=DEFAULT_TIMEOUT_S,
+        multi_cache_age_s=DEFAULT_MULTI_CACHE_AGE_S,
+    ):
         if not isinstance(device, Device):
             raise TypeError(f"Runner needs a Device instance, got {device!r}")
         _check_timeout(default_timeout_s)
         if default_timeout_s is None:
             raise ValueError("default_timeout_s is required")
+        _check_timeout(multi_cache_age_s)
+        self.multi_cache_age_s = float(multi_cache_age_s or DEFAULT_MULTI_CACHE_AGE_S)
         self._device = device
         self._spec = type(device).spec()
         self.name = name or self._spec.name
@@ -348,6 +443,26 @@ class Runner:
         self._published = (DeviceState.DISCONNECTED, "")
         self._outbox = deque()
         self._flusher = None
+        # Cancellation: a running ramp or stable wait stops when the generation
+        # changes (cancel, force stop, disconnect) or its job has timed out.
+        self._cancel_gen = 0
+        self._cancel_reason = ""
+        self._cancel_cv = threading.Condition(self._lock)
+        self._stopped_ramps = {}  # ramps interrupted since the last force stop
+        # Polling (scheduled by the watchdog thread).
+        self._poll_pause = 0
+        self._poll_jobs = {}  # name -> last queued poll job
+        self._poll_errors = {}  # name -> last poll failure reported in the log
+        start = time.monotonic()
+        self._polls = [
+            (start + parameter.poll, name)
+            for name, parameter in self._spec.parameters.items()
+            if parameter.poll is not None
+        ]
+        heapq.heapify(self._polls)
+        # Worker-thread only: MultiParameter reads, last written values.
+        self._multi_cache = {}
+        self._written = {}
 
         self._thread = threading.Thread(
             target=self._work_loop, name=f"zmeter-runner-{self.name}", daemon=True
@@ -412,6 +527,11 @@ class Runner:
         with self._lock:
             return self._in_scan
 
+    @property
+    def polling_paused(self) -> bool:
+        with self._lock:
+            return self._poll_pause > 0
+
     # --- submitting work ---
 
     def submit(self, operation: Operation, priority: Priority | None = None) -> ResultFuture:
@@ -464,6 +584,72 @@ class Runner:
     def disconnect(self, *, source, timeout=None) -> Result:
         return self.submit(Operation.disconnect(source=source, timeout=timeout)).result()
 
+    def wait_stable(self, name, *, source, target=None, timeout=None) -> Result:
+        """Wait until the readout of ``name`` stays inside its ``Stable``
+        tolerance for ``Stable.duration_s``.
+
+        With a ``target`` (by default the last value written to ``name``
+        through this Runner) every reading must lie within the tolerance of
+        the target; without one, the readings must stay within the tolerance
+        of each other. The wait gives up after ``timeout`` (default
+        ``Stable.timeout_s``) with ``Result.timeout``, and ``cancel()`` or
+        ``force_stop()`` end it with ``Result.cancelled``; both carry no
+        device fault. A failed read ends it with that read's result.
+
+        Runs on the caller's thread and reads through the queue, so it never
+        holds the device between readings. Blocks: never call it from the GUI
+        thread.
+        """
+        parameter = self._spec.parameters.get(name)
+        if parameter is None or parameter.stable is None:
+            return Result.failed(f"{name!r} declares no Stable on {self.name}")
+        _check_timeout(timeout)
+        stable = parameter.stable
+        with self._lock:
+            gen = self._cancel_gen
+            if target is None:
+                target = self._written.get(name)
+        start = time.monotonic()
+        give_up = start + (timeout or stable.timeout_s)
+        interval = min(STABLE_SAMPLE_MAX_S, max(STABLE_SAMPLE_MIN_S, stable.duration_s / 10))
+        window_start = None
+        low = high = None
+        last = None
+        while True:
+            with self._lock:
+                if self._cancel_gen != gen:
+                    return Result.cancelled(
+                        value=last, reason=f"stable wait for {name} cancelled: {self._cancel_reason}"
+                    )
+            reading = self.get(name, source=source)
+            if not reading.is_ok:
+                return reading
+            last = reading.value
+            now = time.monotonic()
+            if target is not None:
+                inside = abs(last - target) <= stable.tolerance
+                if not inside:
+                    window_start = None
+                elif window_start is None:
+                    window_start = now
+            else:
+                if window_start is not None and max(high, last) - min(low, last) <= stable.tolerance:
+                    low, high = min(low, last), max(high, last)
+                else:
+                    window_start, low, high = now, last, last
+            if window_start is not None and now - window_start >= stable.duration_s:
+                return Result.ok(last)
+            if now >= give_up:
+                around = f"of {target!r}" if target is not None else "of each other"
+                return Result.timeout(
+                    f"{name} not stable within {stable.tolerance:g} {around} for "
+                    f"{stable.duration_s:g} s after {now - start:.3g} s (last reading {last!r})"
+                )
+            with self._lock:
+                self._cancel_cv.wait_for(
+                    lambda: self._cancel_gen != gen, min(interval, max(0.0, give_up - now))
+                )
+
     # --- scan admission and shutdown ---
 
     def begin_scan(self, timeout_s: float = DEFAULT_QUIESCE_S) -> bool:
@@ -475,9 +661,12 @@ class Runner:
         _check_timeout(timeout_s)
         until = time.monotonic() + timeout_s
         with self._lock:
-            self._in_scan = True
+            if not self._in_scan:
+                self._in_scan = True
+                self._poll_pause += 1
+                self._outbox.append(ScanAdmission(self.name, True))
             resolved = self._cancel_queued_locked(
-                lambda op: self._refusal_locked(op) is not None,
+                lambda op: self._refusal_locked(op) is not None or op.source is Source.POLL,
                 "cancelled: a scan started",
             )
             quiesced = True
@@ -491,10 +680,115 @@ class Runner:
         return quiesced
 
     def end_scan(self) -> None:
-        """The scan has released the device; panel writes are accepted again.
-        Calling it again is harmless."""
+        """The scan has released the device; panel writes are accepted again
+        and polling resumes (unless paused otherwise). Calling it again is
+        harmless."""
         with self._lock:
-            self._in_scan = False
+            if self._in_scan:
+                self._in_scan = False
+                self._poll_pause -= 1
+                self._outbox.append(ScanAdmission(self.name, False))
+                self._watch.notify_all()
+        self._flush()
+
+    # --- polling ---
+
+    def pause_polling(self) -> None:
+        """Stop polling until the matching ``resume_polling()``. Calls nest;
+        a scan holds one pause of its own. Queued polls are dropped."""
+        with self._lock:
+            self._poll_pause += 1
+            resolved = self._cancel_queued_locked(
+                lambda op: op.source is Source.POLL, "cancelled: polling paused"
+            )
+        self._resolve(resolved)
+
+    def resume_polling(self) -> None:
+        """Undo one ``pause_polling()``. An unmatched call is ignored."""
+        with self._lock:
+            floor = 1 if self._in_scan else 0
+            if self._poll_pause > floor:
+                self._poll_pause -= 1
+                self._watch.notify_all()
+
+    # --- stopping ---
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        """Stop a ramp or a stable wait in progress at its next step. Does not
+        call ``stop_hardware()``, drops nothing from the queue and writes no
+        safe values. Never blocks; safe to call from the GUI thread."""
+        with self._lock:
+            self._cancel_locked(reason)
+
+    def _cancel_locked(self, reason):
+        self._cancel_gen += 1
+        self._cancel_reason = reason
+        self._cancel_cv.notify_all()
+
+    def force_stop(self, timeout_s: float = DEFAULT_QUIESCE_S) -> StopReport:
+        """Stop the device now, bypassing the queue.
+
+        1. Cancel a ramp or stable wait in progress and drop every queued
+           operation (from every source). A read in progress is answered
+           ``Result.cancelled`` at once; its late result is discarded.
+        2. Call ``device.stop_hardware()`` on this thread, while another driver
+           call may still be in progress (ADR 004: drivers must allow this).
+        3. Wait up to ``timeout_s`` for the operation in progress to end.
+        4. If connected, queue the safe state at stop priority: the declared
+           safe values (through the limit and ramp path), then a read of every
+           parameter. Until that read succeeds the device is "state unknown".
+
+        Blocks for at most ``timeout_s`` (plus ``stop_hardware()`` itself), so
+        call it from a worker thread, never from the GUI thread.
+        """
+        _check_timeout(timeout_s)
+        if threading.get_ident() == self._thread.ident:
+            raise RuntimeError("Runner.force_stop() cannot be called from the Runner's own thread")
+        until = time.monotonic() + timeout_s
+        with self._lock:
+            self._stopped_ramps = {}
+            self._cancel_locked("force stop")
+            resolved = self._cancel_queued_locked(lambda op: True, "cancelled: force stop")
+            running = self._running
+            if running is not None and running.operation.kind is Kind.GET and running.state == _RUNNING:
+                running.state = _DONE
+                resolved.append((running, Result.cancelled(reason="cancelled: force stop")))
+            self._outbox.append(self._log(WARNING, "Force stop"))
+        self._resolve(resolved)
+
+        hardware = Result.ok()
+        with self._lock:
+            attached = self._link in (_CONNECTED, DeviceState.CONNECTING.value)
+        if self._spec.has_stop_hardware and attached:
+            try:
+                self._device.stop_hardware()
+            except Exception as exc:
+                reason = f"stop_hardware() failed: {type(exc).__name__}: {exc}"
+                hardware = Result.failed(reason)
+                with self._lock:
+                    self._outbox.append(self._log(ERROR, reason))
+        with self._lock:
+            quiesced = True
+            while self._running is not None and self._running is running:
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    quiesced = False
+                    break
+                self._finished.wait(remaining)
+            stopped = dict(self._stopped_ramps)
+            safe = None
+            if self._link == _CONNECTED and not self._closed:
+                if self._spec.has_stop_hardware and attached:
+                    self._unknown = True
+                    self._unknown_reason = "force stop: state not confirmed by a read yet"
+                operation = Operation.safe_state(source=Source.RUNNER)
+                job, _cancelled = self._enqueue_locked(
+                    operation, Priority.STOP, self._timeout_for(operation)
+                )
+                safe = job.future
+            self._note_state_locked()
+        self._flush()
+        return StopReport(hardware=hardware, stopped=stopped, quiesced=quiesced, safe=safe)
 
     def shutdown(self, timeout_s: float = DEFAULT_QUIESCE_S) -> bool:
         """Stop the Runner: refuse new operations, cancel queued ones,
@@ -552,7 +846,9 @@ class Runner:
         deadline = time.monotonic() + bound
         job = _Job(operation, priority, seq, timeout_s, deadline)
         if operation.kind is Kind.DISCONNECT:
-            # A disconnect drops everything still waiting and runs next.
+            # A disconnect stops a running ramp, drops everything still
+            # waiting and runs next.
+            self._cancel_locked("device disconnecting")
             cancelled = self._cancel_queued_locked(lambda op: True, "cancelled: device disconnecting")
             job.priority = priority = Priority.STOP
         heapq.heappush(self._queue, (priority, seq, job))
@@ -664,6 +960,7 @@ class Runner:
                         self._work.wait()
                 if job is not None:
                     job.state = _RUNNING
+                    job.cancel_gen = self._cancel_gen
                     self._running = job
                     if job.operation.kind is Kind.CONNECT and self._link != _CONNECTED:
                         self._link, self._link_reason = DeviceState.CONNECTING.value, ""
@@ -690,6 +987,7 @@ class Runner:
                 resolved.append((job, Result.failed(refusal)))
             else:
                 job.state = _RUNNING
+                job.cancel_gen = self._cancel_gen
         if resolved:
             self._resolve(resolved)
             return job.future
@@ -755,27 +1053,68 @@ class Runner:
                     return
                 now = time.monotonic()
                 resolved = self._expire_locked(now)
-                if not resolved:
-                    while self._deadlines and self._deadlines[0][2].state == _DONE:
+                queued = self._schedule_polls_locked(now)
+                if not resolved and not queued:
+                    while self._deadlines and (
+                        self._deadlines[0][2].state == _DONE
+                        or self._deadlines[0][0] != self._deadlines[0][2].deadline
+                    ):
                         heapq.heappop(self._deadlines)
-                    self._watch_wake_at = self._deadlines[0][0] if self._deadlines else None
+                    wake = [entry[0] for entry in self._deadlines[:1] + self._polls[:1]]
+                    self._watch_wake_at = min(wake) if wake else None
                     wait = None if self._watch_wake_at is None else max(0.0, self._watch_wake_at - now)
                     self._watch.wait(wait)
                     continue
             self._resolve(resolved)
+
+    def _schedule_polls_locked(self, now):
+        """Queue the polls that are due: only while connected and not paused,
+        and never a second one for a parameter whose poll is still waiting or
+        running. Returns True if a poll was queued (its events need a flush)."""
+        queued = False
+        while self._polls and self._polls[0][0] <= now:
+            due, name = heapq.heappop(self._polls)
+            interval = self._spec.parameters[name].poll
+            if self._link == _CONNECTED and not self._poll_pause and not self._closed:
+                previous = self._poll_jobs.get(name)
+                if previous is None or previous.state == _DONE:
+                    operation = Operation.get(name, source=Source.POLL)
+                    job, _cancelled = self._enqueue_locked(
+                        operation, Priority.POLL, self._timeout_for(operation)
+                    )
+                    self._poll_jobs[name] = job
+                    queued = True
+            following = due + interval
+            heapq.heappush(self._polls, (following if following > now else now + interval, name))
+        return queued
 
     def _not_started(self, job):
         message = (
             f"{job.operation.describe()} did not start within {job.timeout_s:g} s; "
             f"the device was busy with an earlier call"
         )
-        self._outbox.append(self._log(WARNING, message))
+        if job.operation.source is not Source.POLL:  # a skipped poll is not news
+            self._outbox.append(self._log(WARNING, message))
         return Result.timeout(message)
+
+    def _touch(self, job):
+        """A long operation (ramp, safe state) made progress: its deadline
+        moves to one timeout from now. A job that already timed out stays
+        timed out."""
+        if job.inline:
+            return
+        with self._lock:
+            if job.state != _RUNNING:
+                return
+            job.deadline = time.monotonic() + job.timeout_s
+            heapq.heappush(self._deadlines, (job.deadline, job.seq, job))
 
     def _expire_locked(self, now):
         resolved = []
         while self._deadlines and self._deadlines[0][0] <= now:
-            _deadline, _seq, job = heapq.heappop(self._deadlines)
+            deadline, _seq, job = heapq.heappop(self._deadlines)
+            if deadline != job.deadline:
+                continue  # superseded by _touch()
             if job.state == _QUEUED:
                 job.state = _DONE
                 self._pending -= 1
@@ -792,6 +1131,7 @@ class Runner:
                     self._unknown, self._unknown_reason = True, message
                 self._outbox.append(self._log(WARNING, message))
                 resolved.append((job, Result.timeout(message)))
+                self._cancel_cv.notify_all()  # a ramp waiting between steps stops now
         if resolved:
             self._note_state_locked()
         return resolved
@@ -822,7 +1162,12 @@ class Runner:
             Kind.CALL: self._do_call,
             Kind.CONNECT: self._do_connect,
             Kind.DISCONNECT: self._do_disconnect,
+            Kind.SAFE: self._do_safe,
         }[operation.kind]
+        if operation.kind is not Kind.GET:
+            # A write, an action or a lifecycle step can change what the
+            # instrument reads: a cached MultiParameter read is stale now.
+            self._multi_cache.clear()
         try:
             return handler(job)
         except Exception as exc:  # a bug in the Runner itself; still answer the caller
@@ -847,6 +1192,18 @@ class Runner:
         if kind == "array":
             value = self._invoke(declaration.get)
             return value, [ValueChanged(self.name, name, value, source.value)]
+        key = (declaration, source)
+        if kind == "component":
+            cached = self._multi_cache.get(key)
+            if (
+                cached is not None
+                and component not in cached.consumed
+                and time.monotonic() - cached.time <= self.multi_cache_age_s
+            ):
+                # The hardware read that filled the cache already published
+                # this value.
+                cached.consumed.add(component)
+                return cached.values[component], []
         raw = self._invoke(declaration.get)
         values = tuple(raw)
         if len(values) != len(declaration.components):
@@ -859,6 +1216,11 @@ class Runner:
                 raise ValueError(f"driver returned {value!r}, not a number")
         by_name = dict(zip(declaration.components, values))
         events = [ValueChanged(self.name, c, v, source.value) for c, v in by_name.items()]
+        # Each component is served once per source from this read; reading a
+        # served component again reads the hardware again. Sources do not
+        # share reads, so a scan never gets a value read before its own step.
+        consumed = (component,) if kind == "component" else declaration.components
+        self._multi_cache[key] = _MultiCache(by_name, consumed)
         return (by_name[component] if kind == "component" else by_name), events
 
     def _do_get(self, job):
@@ -871,7 +1233,15 @@ class Runner:
         try:
             value, events = self._read(operation.name, operation.source)
         except Exception as exc:
-            return self._failure(operation, exc)
+            outcome = self._failure(operation, exc)
+            if operation.source is Source.POLL:
+                # A poll that keeps failing is reported once, not every interval.
+                if self._poll_errors.get(operation.name) == outcome.result.reason:
+                    outcome.events = []
+                self._poll_errors[operation.name] = outcome.result.reason
+            return outcome
+        if operation.source is Source.POLL:
+            self._poll_errors.pop(operation.name, None)
         return _Outcome(Result.ok(value), events, unknown=False)
 
     def _refresh(self, source):
@@ -917,21 +1287,158 @@ class Runner:
             except Exception as exc:
                 return self._failure(operation, exc)
             return _Outcome(Result.ok(value), [ValueChanged(self.name, name, value, operation.source.value)])
-        if target.ramp is not None:
-            return self._rejection(
-                operation,
-                "this Runner does not ramp yet; a direct write to a ramped parameter is refused",
-            )
         ok, checked = check_write(target, value)
         if not ok:
             return self._rejection(operation, checked)
+        if target.ramp is not None:
+            return self._ramp(job, name, target, checked, operation.source)
         try:
             self._invoke(target.set, checked)
             if isinstance(target.dtype, Choice) and target.dtype.settle_s:
                 time.sleep(target.dtype.settle_s)
         except Exception as exc:
             return self._failure(operation, exc)
+        self._written[name] = checked
         return _Outcome(Result.ok(checked), [ValueChanged(self.name, name, checked, operation.source.value)])
+
+    # --- ramps (worker thread) ---
+
+    def _stop_reason(self, job):
+        """Why a ramp or a wait inside ``job`` must stop now, or None."""
+        with self._lock:
+            if job.state == _DONE:
+                return "it timed out"
+            if job.cancel_gen is not None and self._cancel_gen != job.cancel_gen:
+                return self._cancel_reason or "cancelled"
+        return None
+
+    def _ramp_rate(self, parameter):
+        rate = parameter.ramp.rate
+        if isinstance(rate, str):
+            rate = self._invoke(self._spec.parameters[rate].get)
+            if not (_is_number(rate) and math.isfinite(rate) and rate > 0):
+                raise ValueError(f"ramp rate {parameter.ramp.rate!r} read {rate!r}, not a positive number")
+        return float(rate)
+
+    @staticmethod
+    def _ramp_points(parameter, start, target, rate):
+        """The values a ramp writes: equal steps of at most ``rate *
+        interval`` from ``start`` (excluded) to ``target`` (included)."""
+        span = target - start
+        largest = rate * parameter.ramp.interval
+        count = max(1, math.ceil(abs(span) / largest - 1e-9))
+        points = []
+        for index in range(1, count + 1):
+            value = target if index == count else start + span * index / count
+            if parameter.dtype is int:
+                value = int(round(value))
+                if points and points[-1] == value:
+                    continue
+                if not points and value == start and index < count:
+                    continue
+            points.append(value)
+        return points
+
+    def _ramp(self, job, name, parameter, target, source):
+        """Step ``name`` from its read value to ``target``. Returns an
+        ``_Outcome``: ok with the target, cancelled with the last written
+        value, or failed (a refused step or a driver error, naming the last
+        written value)."""
+        operation = job.operation
+        try:
+            start = self._invoke(parameter.get)
+            if not (_is_number(start) and math.isfinite(start)):
+                raise ValueError(f"driver returned {start!r} as the start value, not a finite number")
+            rate = self._ramp_rate(parameter)
+        except Exception as exc:
+            return self._failure(operation, exc)
+        points = self._ramp_points(parameter, start, target, rate)
+        interval = parameter.ramp.interval
+        last = None
+        for index, point in enumerate(points, 1):
+            stop = self._stop_reason(job)
+            if stop is not None:
+                where = start if last is None else last
+                with self._lock:
+                    self._stopped_ramps[name] = where
+                message = f"Ramp of {name} stopped at {where!r} ({stop}); target was {target!r}"
+                events = [self._log(WARNING, message)]
+                if last is not None:
+                    events.insert(0, ValueChanged(self.name, name, last, source.value))
+                return _Outcome(Result.cancelled(value=last, reason=message), events)
+            ok, checked = check_write(parameter, point)
+            if not ok:
+                written = "nothing written" if last is None else f"last written {last!r}"
+                return self._rejection(operation, f"ramp step {index}: {checked} ({written})")
+            began = time.monotonic()
+            try:
+                self._invoke(parameter.set, checked)
+            except Exception as exc:
+                outcome = self._failure(operation, exc)
+                written = "nothing written" if last is None else f"last written {last!r}"
+                outcome.result = Result.failed(f"{outcome.result.reason} at ramp step {index} ({written})")
+                return outcome
+            last = checked
+            self._written[name] = checked
+            self._touch(job)
+            with self._lock:
+                self._outbox.append(Progress(self.name, name, checked, index / len(points)))
+            self._flush()
+            if index < len(points):
+                with self._lock:
+                    self._cancel_cv.wait_for(
+                        lambda: job.state == _DONE
+                        or (job.cancel_gen is not None and self._cancel_gen != job.cancel_gen),
+                        max(0.0, began + interval - time.monotonic()),
+                    )
+        return _Outcome(Result.ok(last), [ValueChanged(self.name, name, last, source.value)])
+
+    # --- safe values (worker thread) ---
+
+    def _apply_safe(self, job, source):
+        """Write every declared safe value, through the limit and ramp path.
+        Returns ``(events, problems)``; a problem is logged and does not stop
+        the other safe values."""
+        events, problems = [], []
+        for name, parameter in self._spec.parameters.items():
+            if parameter.safe is None:
+                continue
+            ok, checked = check_write(parameter, parameter.safe)
+            if not ok:  # cannot happen for a validated declaration
+                problems.append(f"{name}: {checked}")
+                continue
+            if parameter.ramp is not None:
+                outcome = self._ramp(job, name, parameter, checked, source)
+                events.extend(outcome.events)
+                if not outcome.result.is_ok:
+                    problems.append(f"{name}: {outcome.result.reason}")
+                continue
+            try:
+                self._invoke(parameter.set, checked)
+            except Exception as exc:
+                problems.append(f"{name}: {type(exc).__name__}: {exc}")
+                continue
+            self._written[name] = checked
+            events.append(ValueChanged(self.name, name, checked, source.value))
+            self._touch(job)
+        for problem in problems:
+            events.append(self._log(ERROR, f"Safe value not applied: {problem}"))
+        if any(p.safe is not None for p in self._spec.parameters.values()) and not problems:
+            events.append(self._log(INFO, "Safe values applied"))
+        return events, problems
+
+    def _do_safe(self, job):
+        operation = job.operation
+        refusal = self._not_connected(operation)
+        if refusal:
+            return refusal
+        events, problems = self._apply_safe(job, Source.RUNNER)
+        read_events, unknown, reason = self._refresh(Source.RUNNER)
+        events.extend(read_events)
+        if problems:
+            reason = "safe values not applied: " + "; ".join(problems)
+            return _Outcome(Result.failed(reason), events, unknown=True, unknown_reason=reason)
+        return _Outcome(Result.ok(), events, unknown=unknown, unknown_reason=reason)
 
     def _do_set_many(self, job):
         operation = job.operation
@@ -945,7 +1452,7 @@ class Runner:
                 problems.append(f"{name!r} is not a settable parameter of {self.name}")
                 continue
             if target.ramp is not None:
-                problems.append(f"{name}: this Runner does not ramp yet")
+                problems.append(f"{name}: set_many does not ramp; write a ramped parameter with set")
                 continue
             ok, result = check_write(target, value)
             if ok:
@@ -971,6 +1478,7 @@ class Runner:
                     time.sleep(settle)
             except Exception as exc:
                 return self._failure(operation, exc)
+            self._written.update(checked)
             events = [ValueChanged(self.name, n, v, source) for n, v in checked.items()]
             return _Outcome(Result.ok(dict(checked)), events)
         events, written = [], {}
@@ -987,6 +1495,7 @@ class Runner:
                 outcome.result = Result.failed(reason)
                 return outcome
             written[name] = value
+            self._written[name] = value
             events.append(ValueChanged(self.name, name, value, source))
         return _Outcome(Result.ok(written), events)
 
@@ -1049,19 +1558,26 @@ class Runner:
             link = self._link
         if link == DeviceState.DISCONNECTED.value:
             return _Outcome(Result.ok(), [])
+        events = []
+        if link == _CONNECTED:
+            # Leave the instrument safe before letting go of it. A failed safe
+            # value is logged; the disconnect still happens.
+            events, _problems = self._apply_safe(job, operation.source)
         try:
             self._device.disconnect()
         except Exception as exc:
             reason = f"{operation.describe()} failed: {type(exc).__name__}: {exc}"
+            events.append(self._log(ERROR, reason))
             return _Outcome(
                 Result.failed(reason),
-                [self._log(ERROR, reason)],
+                events,
                 link=DeviceState.ERROR.value,
                 link_reason=reason,
             )
+        events.append(self._log(INFO, "Disconnected"))
         return _Outcome(
             Result.ok(),
-            [self._log(INFO, "Disconnected")],
+            events,
             unknown=False,
             link=DeviceState.DISCONNECTED.value,
         )
