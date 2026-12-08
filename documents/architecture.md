@@ -60,7 +60,9 @@ application diagnostics continue to use stderr as the fallback.
 ## Layer responsibilities
 
 Device integrations are flat subpackages of `devices/`, imported as
-`devices.<package>`, and normally use three layers:
+`devices.<package>`. Old-style devices, which are every device except
+`sim_device`, use three layers; declarative devices are described under
+[v2 (transition)](#v2-transition) below:
 
 - **Widget/main:** operator controls and display; translates UI events into logic calls and receives logic signals.
 - **Logic:** scan-facing `get_*`/`set_*` API, operation coordination, signal emission, and worker-thread behavior where needed.
@@ -75,7 +77,9 @@ other.
 
 ## Thread boundaries
 
-The Qt GUI thread owns widgets, screen capture, plot presentation, dialogs, device construction, catalog commit acknowledgement, and final device-widget close/delete. Scan device preparation/restoration and immutable PPT/JSON/backup persistence run on one bounded per-scan boundary worker; completion is delivered back to the GUI thread. QPixmap objects are encoded to immutable PNG bytes before crossing that boundary, and timer-owning device widgets marshal lifecycle changes back to their owner thread. Runtime connection and termination callbacks execute on lifecycle workers and report back only after those workers stop. `ScanLogic` is a `QThread`; it performs scan traversal and delegates per-device reads/writes to `ThreadPoolExecutor` workers. The queue has its own worker, and each queued manual setter executes on a dedicated per-item `QThread` while the queue waits for its result. Individual devices may provide their own worker threads for long operations. Application shutdown first closes call admission, then waits for direct/queued/manual workers plus scan finalizers, and finally performs asynchronous ordered device teardown before shared runtimes are released; its deadline is cooperative for work already executing.
+The Qt GUI thread owns widgets, screen capture, plot presentation, dialogs, device construction, catalog commit acknowledgement, and final device-widget close/delete. Scan device preparation/restoration and immutable PPT/JSON/backup persistence run on one bounded per-scan boundary worker; completion is delivered back to the GUI thread. QPixmap objects are encoded to immutable PNG bytes before crossing that boundary, and timer-owning device widgets marshal lifecycle changes back to their owner thread. Runtime connection and termination callbacks execute on lifecycle workers and report back only after those workers stop. `ScanLogic` is a `QThread`; it performs scan traversal and delegates per-device reads/writes to `ThreadPoolExecutor` workers. The queue has its own worker, and each queued manual setter executes on a dedicated per-item `QThread` while the queue waits for its result. Old-style devices may provide their own worker threads for long operations. Application shutdown first closes call admission, then waits for direct/queued/manual workers plus scan finalizers, and finally performs asynchronous ordered device teardown before shared runtimes are released; its deadline is cooperative for work already executing.
+
+Each declarative device has one `zcore.runner.Runner` with two daemon threads. The worker thread (`zmeter-runner-<name>`; a registered device's Runner is named after its driver ID) makes every driver call of that device, one at a time, from a priority queue (stop, scan, panel, poll; FIFO within a priority). The watchdog thread (`zmeter-runner-<name>-watchdog`) answers calls that pass their deadline and queues due polls. Callers never touch the driver: calls through the logic facade wait for the Runner's result on the caller's thread (a scan I/O worker, a setup-capture thread, or, for a routed request, the GUI thread, because `BridgeWidget` does not set `route_commands_in_background`), panel calls submit and return at once, and Runner events reach the panel through `QtEventBridge`, which re-emits them on the GUI thread through one queued signal. `force_stop()` calls `stop_hardware()` on the caller's thread without queueing and blocks with a bound, so it runs on a `DeviceManager` lifecycle worker or, from the panel's Stop, on a daemon thread, never on the GUI thread. A driver call that never returns is not killed: the caller gets a timeout, the device shows "state unknown", and the worker stays in that call. `terminate_dev()` stops both threads with a bound and raises if the worker does not stop in time; the daemon thread is then left behind.
 
 Do not block the GUI thread with device I/O, polling loops, ramps, or long waits. Cross-thread UI updates must use signals/slots. Device code must document thread ownership and serialize access if the transport is not safe for concurrent calls.
 
@@ -107,9 +111,32 @@ Array getters (spectra, frames) are declared by devices in `ARRAY_GETTERS`; `Mai
 
 `Scan` stores emitted arrays in the active scan dictionary and updates only affected plots when emission metadata is present. On finish or error, `ScanLogic` emits a terminal result. `Scan` enters `finalizing`, captures required widget pixels on the GUI thread, then restores the captured devices and performs PPT, JSON, recovery, and backup I/O from an immutable snapshot on the boundary worker. Back on the GUI thread, `Scan` increments the serial and calls the main window's scan-finished hooks (`core/scan_hooks.py`; Slack is the first) before it marks the scan finalized, so a waiting queue sees the result handed over first; a scan stopped for restart calls none, and a failing hook only logs a warning. The activity reservation is released and queue/restart admission reopens only after that worker completes. A failed/canceled primary JSON save still attempts a platform-local recovery JSON; persisted schema and serial rules are unchanged. See [scan_engine.md](scan_engine.md) and [data_format.md](data_format.md).
 
-## Planned v2 packages
+## v2 (transition)
 
-New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. Nothing in these packages is on the active runtime path until a phase switches its default, except `zui/device_log.py`, the device-log helper the current panels share. See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
+New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. No phase has switched its default yet: these packages run only when a workbook enables a declarative device, except `zui/device_log.py`, the device-log helper the current panels share. See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
+
+### Device layer
+
+Phase 1 added the declarative device layer ([ADR 004](decisions/004-declarative-device-sdk.md)). Its only device is `sim_device`; the device contract is in [device_contract.md](device_contract.md#declarative-devices-v2).
+
+```text
+devices/<device>/        Device subclass (declarations) + driver_class (hardware calls)
+  -> zcore.runner.Runner         one per device instance: worker and watchdog threads,
+                                 limit checks, ramps, polling, safe values, lifecycle
+       -> zcore.events.EventBus  ValueChanged, StateChanged, LogEntry, Progress, ScanAdmission
+            -> zui.event_bridge.QtEventBridge -> zui.auto_panel.AutoPanel (GUI thread)
+  -> zui/bridge/ (transition)    logic facade, BridgeWidget, declarative_registration
+       -> DriverRegistry, DeviceManager, MainWindow discovery, router, setup capture, ScanLogic
+```
+
+- `zcore/devices/` is the SDK: declaration types and the `Device` base class. A declaration is checked when its class is created and described by an immutable `DeviceSpec`. A device class holds declarations and hardware calls only.
+- `zcore/runner.py` owns everything that touches the driver: ordering, deadlines, device-limit and type checks for every source, ramps, cancel and force stop, polling, safe values, scan admission, and the device state ("state unknown" after a timeout or failure until a successful read). Every call returns a `zcore.results.Result` (ok, timeout, cancelled, failed, or unknown); nothing is retried automatically.
+- `zcore/events.py` publishes Runner events to subscribers; a failing subscriber never affects the Runner.
+- `zui/auto_panel.py` builds the device panel from the `DeviceSpec` and submits calls without waiting.
+- `zui/bridge/` lets the old core use a declarative device unchanged: a generated logic class with `get_`/`set_` methods, `ARRAY_GETTERS`, and `SNAPSHOT_GETTERS`; `BridgeWidget`, an `AutoPanel` with the old-style lifecycle methods; and `declarative_registration`, which builds the registry entry and imports the device lazily. It is an ADR 003 transition interface, removed at the end of phase 5. It is the only part of `zui` that imports `core`.
+- `devices/sim_device/` is registered as `sim_device` and shares its simulator with `mockDevice` (also an ADR 003 transition interface).
+
+Device limits of declarative devices are enforced in the Runner; scan limits are unchanged. See [hardware_safety.md](hardware_safety.md#ranges-units-and-configuration).
 
 ## Extension and coupling rules
 
@@ -132,6 +159,8 @@ New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies
 | Scan UI, plots, save/load | `core/scan.py`, plot/level widgets | scan engine, data format |
 | Traversal, timing, grouped I/O | `core/scan_logic.py` | scan tests and safety |
 | Array getters, fixed levels | `core/array_getters.py`, `core/array_levels.py`, `core/scan_logic.py` (`read_array_block`) | scan engine, data format, device contract |
-| Device behavior | target device widget/logic/hardware | device README and contract |
+| Device behavior (old-style device) | target device widget/logic/hardware | device README and contract |
+| Declarative device: declaration, driver, registration | `devices/<device>/` (declaration and `driver_class`), its registration in `core/device_management/registrations.py`, `tests/registry_expectations.py` | device README, device contract (declarative section), safety, ADR 004 |
+| Declarative device SDK, Runner, panel, bridge | `zcore/devices/`, `zcore/runner.py`, `zcore/events.py`, `zui/auto_panel.py`, `zui/event_bridge.py`, `zui/bridge/` | ADR 004, safety, layering and zcore/zui tests |
 | Current module map/runtime path | `project_structure.md` | verify against code/tests |
 

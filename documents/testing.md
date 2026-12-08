@@ -75,7 +75,17 @@ python -B -m unittest tests.test_layering -v
 - Hardware: none; the test parses source files with `ast` and imports nothing.
 - Proves (rule numbers as in the docstring of `tests/test_layering.py`): (1) `zcore/` does not import `PyQt6`, `core`, `devices`, or `zui`, including relative imports that leave the package and `import_module("...")` / `__import__("...")` strings; (2) `core/`, `zcore/` and `zui/` import no optional vendor library (`openai`, `cv2`, `pylablib`, `zhinst`, `skimage`, `PyDAQmx`, `nidaqmx`, `clr`, `sshtunnel`) at module top level; (3) `core/device_management/registry.py` does not import or name `devices` (the mock registration lives in `registrations.py` with every other driver); (4) `zui/` never imports `devices`, and only `zui/bridge/` imports `core`; (5) a device package in which any non-test file imports `zcore.devices` (a declarative device) imports nothing from `core`, `zui`, `PyQt6`, or another device package (its `tests/` directory is exempt). Synthetic sources check that each rule fails when violated.
 
-### Declarative device SDK tests
+### All declarative device tests (v2 phase 1)
+
+```powershell
+python -B -m unittest discover -s tests -p "test_zcore_*.py" -v
+python -B -m unittest discover -s tests -p "test_zui_*.py" -v
+python -B -m unittest discover -s devices/sim_device/tests -p "test_*.py" -v
+python -B -m unittest -v tests.test_layering tests.test_device_log tests.test_sim_device_parity tests.test_example_declarative_device
+```
+
+- Hardware: none. The first line is Qt-free and imports no device package; the others use offscreen Qt, fake drivers, and the in-process simulator.
+- Runs, in one block, the SDK, Runner and event-bus tests, the AutoPanel and bridge tests, the `sim_device` tests, the layering rules, and the parity tests. What each suite proves is in its own section below ("Mock-device tests" for `sim_device`). Everything except the `sim_device` package tests is also part of the core regression discovery above.
 
 ```powershell
 python -B -m unittest -v tests.test_zcore_device_declarations tests.test_zcore_device_examples tests.test_zcore_results
