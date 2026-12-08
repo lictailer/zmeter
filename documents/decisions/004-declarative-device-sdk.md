@@ -300,7 +300,34 @@ hardware calls.
 | every device | address field, Connect / Disconnect, state line, device log |
 
 The AutoPanel needs the device-log helper, so `core/device_log.py` moves to
-`zui/device_log.py` without a re-export (phase 1, PR 6).
+`zui/device_log.py` without a re-export (phase 1, PR 6). `core` and the
+old-style device panels import it from there.
+
+Made precise by the Qt layer (phase 1, PR 6, `zui/event_bridge.py`,
+`zui/auto_panel.py`):
+
+- The bridge hands every event, and every `post(item)`, to the GUI thread
+  through one queued connection, also for events published on the GUI thread,
+  so the panel sees them in publication order. It unsubscribes on `close()`
+  and when it is deleted.
+- Every write is an explicit Set button (Ramp for a ramped parameter); editors
+  never write on change. A readable row also shows the last reported value in
+  a label. Editors are filled only from the Runner's own reads (after connect
+  and reset), so polling never overwrites what the user is typing.
+- Parameters are grouped by `group` (none: "Parameters", with the
+  multi-parameters), rows with an `order` first, then declaration order.
+  Arrays go to "Arrays"; triggers, actions and standard actions to "Actions".
+  An `unlimited` float gets a spin-box range of ±1e9.
+- A call that ends without success is logged from its future (through the
+  bridge), unless the Runner already logged the same reason.
+- A ramp's Stop calls `runner.cancel(reason)`; a long action's or long
+  trigger's Stop calls `runner.force_stop()` on a daemon thread. Stop and Read
+  buttons are never disabled; during a scan the address and Connect /
+  Disconnect are disabled with the other write controls.
+- Customization: `add(widget, group, writes=False)` (`writes=True` follows the
+  scan lock), `hide(name)` removes a row as if it were `hidden=True`
+  (`hide()` without a name is `QWidget.hide()`), `widget_for(name)` returns
+  the row widget; its parts have object names such as `<name>_set`.
 
 ### 7. Bridge to the old core
 

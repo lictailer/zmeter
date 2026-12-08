@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
-from core.device_log import append_device_log, configure_device_log
+from zui.device_log import append_device_log, configure_device_log
 
 
 class DeviceLogTests(unittest.TestCase):

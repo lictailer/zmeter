@@ -4,8 +4,8 @@ from pathlib import Path
 
 from PyQt6 import QtWidgets, uic
 
-from core.device_log import append_device_log, configure_device_log
 from core.shared_runtime.kinesis import KinesisRuntime
+from zui.device_log import append_device_log, configure_device_log
 
 from .BBD30X_logic import BBD30X_Logic
 

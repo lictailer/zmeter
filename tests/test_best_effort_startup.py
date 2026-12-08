@@ -341,7 +341,7 @@ class SystemLogTests(unittest.TestCase):
             ),
         )
         with tempfile.TemporaryDirectory() as directory:
-            with mock.patch("core.device_log.datetime") as timestamp:
+            with mock.patch("zui.device_log.datetime") as timestamp:
                 timestamp.now.return_value.strftime.return_value = (
                     "2026-08-20 12:34:56"
                 )

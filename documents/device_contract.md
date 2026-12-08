@@ -90,7 +90,7 @@ block removal. Core code must not rename, clear, or substitute stored channels.
 ## Device logs
 
 Every active device widget should provide an operator-facing device log. Use
-the shared `core.device_log` presentation helper where practical so logs are
+the shared `zui.device_log` presentation helper where practical so logs are
 read-only, timestamped with severity, auto-scrolling, limited to 500 in-memory
 entries, approximately eight lines high by default, and vertically resizable.
 

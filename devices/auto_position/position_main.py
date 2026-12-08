@@ -4,9 +4,9 @@ import json
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from core.device_log import append_device_log, configure_device_log
 from core.measurement_io import RouterIO
 from core.measurement_widgets import ChannelPicker
+from zui.device_log import append_device_log, configure_device_log
 from .position_engine import MapSettings, PositionSettings, RegistrationSettings
 from .position_logic import AutoPositionLogic
 

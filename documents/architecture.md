@@ -109,7 +109,7 @@ Array getters (spectra, frames) are declared by devices in `ARRAY_GETTERS`; `Mai
 
 ## Planned v2 packages
 
-New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. Nothing in these packages is on the active runtime path until a phase switches its default. See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
+New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. Nothing in these packages is on the active runtime path until a phase switches its default, except `zui/device_log.py`, the device-log helper the current panels share. See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
 
 ## Extension and coupling rules
 
