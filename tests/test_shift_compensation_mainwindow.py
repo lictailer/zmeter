@@ -1,4 +1,5 @@
-"""Shift Compensation wired into a real MainWindow with two mock devices."""
+"""Shift Compensation wired into a real MainWindow with two simulated devices:
+mock_device, and sim_device in ``SimDeviceShiftCompensationMainWindowTests``."""
 
 from __future__ import annotations
 
@@ -22,17 +23,24 @@ from core.mainWindow import MainWindow
 from core.scan import Scan
 from core.scan_info import ScanInfo
 from core.shared_runtime import RuntimeServices
-from tests.excel_config_fixture import write_test_device_config
+from tests.excel_config_fixture import (
+    MOCK_DEVICE_ROWS,
+    SIM_DEVICE_ROWS,
+    write_test_device_config,
+)
 
-SOURCE = "mock_device_1_channel_A"
-TARGET = "mock_device_2_channel_B"
+# A short period keeps the written source values inside sim_device's
+# declared channel limits (-10 to 10 V).
+PERIOD = 36.0
 
 
 def shift(x):
-    return 0.1 * np.cos(2 * np.pi * np.asarray(x, dtype=float) / 360.0)
+    return 0.1 * np.cos(2 * np.pi * np.asarray(x, dtype=float) / PERIOD)
 
 
 class ShiftCompensationMainWindowTests(unittest.TestCase):
+    DEVICE_ROWS = MOCK_DEVICE_ROWS
+
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -41,7 +49,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.services = RuntimeServices()
         config_path = write_test_device_config(
-            Path(self.temp_directory.name) / "mock.xlsx"
+            Path(self.temp_directory.name) / "devices.xlsx", self.DEVICE_ROWS
         )
         _profile, self.manager = start_zmeter.create_profile_session(
             self.services, config_path
@@ -53,10 +61,16 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
             device_manager=self.manager,
         )
         self.logic = self.window.shift_compensation_logic
-        for label in ("mock_device_1", "mock_device_2"):
-            hardware = self.window.equips[label].logic.hardware
-            if not hardware.connected:
-                hardware.connect(f"MOCK::{label}")
+        self.labels = tuple(row["id"] for row in self.DEVICE_ROWS)
+        self.source = f"{self.labels[0]}_channel_A"
+        self.target = f"{self.labels[1]}_channel_B"
+        for label in self.labels:
+            self.connect_device(label)
+
+    def connect_device(self, label):
+        hardware = self.window.equips[label].logic.hardware
+        if not hardware.connected:
+            hardware.connect(f"MOCK::{label}")
 
     def tearDown(self):
         if not self.window._session_shutdown_complete:
@@ -69,16 +83,16 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
 
     def _fitted_mapping(self):
         mapping = self.logic.add_mapping()
-        x = np.arange(0.0, 360.0, 20.0)
+        x = np.arange(0.0, PERIOD, 2.0)
         self.logic.set_points(mapping.mapping_id, x, shift(x))
         self.logic.update_mapping(
             mapping.mapping_id,
-            source_set=SOURCE,
-            source_read=SOURCE,
-            target_set=TARGET,
-            target_read=TARGET,
+            source_set=self.source,
+            source_read=self.source,
+            target_set=self.target,
+            target_read=self.target,
         )
-        self.logic.fit(mapping.mapping_id, model="cosine", options={"period": 360.0})
+        self.logic.fit(mapping.mapping_id, model="cosine", options={"period": PERIOD})
         return mapping
 
     def _activate(self, mapping):
@@ -90,19 +104,19 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertNotIn("compensated_source", self.window.setter_equipment_info)
         mapping = self._fitted_mapping()
         self._activate(mapping)
-        self.assertEqual(self.window.setter_equipment_info["compensated_source"], [SOURCE])
-        self.assertEqual(self.window.setter_equipment_info["compensated_target"], [TARGET])
-        self.assertEqual(self.window.getter_equipment_info["compensated_target"], [TARGET])
+        self.assertEqual(self.window.setter_equipment_info["compensated_source"], [self.source])
+        self.assertEqual(self.window.setter_equipment_info["compensated_target"], [self.target])
+        self.assertEqual(self.window.getter_equipment_info["compensated_target"], [self.target])
         self.assertIn("compensated_target", self.window.get_device_channel_catalog())
 
-        self.window.write_info(0.0, SOURCE)
-        self.window.write_info(0.5, TARGET)
-        self.assertTrue(self.window.write_info(90.0, f"compensated_source_{SOURCE}"))
-        # The mock devices add a little readback noise.
-        self.assertAlmostEqual(self.window.read_info(SOURCE), 90.0, delta=0.01)
+        self.window.write_info(0.0, self.source)
+        self.window.write_info(0.5, self.target)
+        self.assertTrue(self.window.write_info(9.0, f"compensated_source_{self.source}"))
+        # The simulated devices add a little readback noise.
+        self.assertAlmostEqual(self.window.read_info(self.source), 9.0, delta=0.01)
         self.assertAlmostEqual(
-            self.window.read_info(f"compensated_target_{TARGET}"),
-            0.5 + float(shift(90.0) - shift(0.0)),
+            self.window.read_info(f"compensated_target_{self.target}"),
+            0.5 + float(shift(9.0) - shift(0.0)),
             delta=0.01,
         )
 
@@ -125,11 +139,12 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertNotIn("compensated_source", self.window.setter_equipment_info)
 
     def test_removed_device_deactivates_instead_of_blocking(self):
+        # Removes a device at run time: mock-only (see the sim_device class).
         mapping = self._fitted_mapping()
         self._activate(mapping)
-        self.assertEqual(self.window.find_channel_references({TARGET}), ())
+        self.assertEqual(self.window.find_channel_references({self.target}), ())
         base = self.manager.snapshot()
-        kept = ("mock_device_1",)
+        kept = self.labels[:1]
         snapshot = DeviceSnapshot(
             profile_name="shift-test",
             records=(),
@@ -154,16 +169,16 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
 
     def test_write_and_read_are_recorded(self):
         record = self.window.channel_value_record
-        self.assertTrue(self.window.write_info(1.25, SOURCE))
-        self.assertEqual(record.latest_write(SOURCE).value, 1.25)
-        value = self.window.read_info(TARGET)
-        self.assertEqual(record.latest_reading(TARGET).value, float(value))
-        self.assertFalse(self.window.write_info(float("nan"), SOURCE))
+        self.assertTrue(self.window.write_info(1.25, self.source))
+        self.assertEqual(record.latest_write(self.source).value, 1.25)
+        value = self.window.read_info(self.target)
+        self.assertEqual(record.latest_reading(self.target).value, float(value))
+        self.assertFalse(self.window.write_info(float("nan"), self.source))
 
     def test_scan_range_denial_returns_false_and_is_not_recorded(self):
-        self.window.active_scan_range_limits = {("mock_device_1", "channel_A"): (0.0, 1.0)}
-        self.assertFalse(self.window.write_info(5.0, SOURCE))
-        self.assertIsNone(self.window.channel_value_record.latest_write(SOURCE))
+        self.window.active_scan_range_limits = {(self.labels[0], "channel_A"): (0.0, 1.0)}
+        self.assertFalse(self.window.write_info(5.0, self.source))
+        self.assertIsNone(self.window.channel_value_record.latest_write(self.source))
 
     def test_window_lists_raw_channels_only(self):
         mapping = self._fitted_mapping()
@@ -172,7 +187,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         window = self.window.shift_compensation_window
         self.assertIsNotNone(window)
         labels = {next(iter(choice)) for choice in window._setter_choices}
-        self.assertIn("mock_device_1", labels)
+        self.assertIn(self.labels[0], labels)
         self.assertNotIn("compensated_source", labels)
         self.assertNotIn("default", labels)
         block = window.block(mapping.mapping_id)
@@ -194,12 +209,12 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertEqual(len(record["active"]), 1)
 
         reference = types.SimpleNamespace(
-            kind="setter", channel=f"compensated_target_{TARGET}", access="set"
+            kind="setter", channel=f"compensated_target_{self.target}", access="set"
         )
         fake_scan.channel_references = lambda: [reference]
         self.assertEqual(
             Scan._resolve_participating_device_ids(fake_scan),
-            ("mock_device_1", "mock_device_2"),
+            self.labels,
         )
 
         payload = Scan._add_shift_compensation_record(fake_scan, {"name": "qwp_map"})
@@ -213,6 +228,19 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         payload = Scan._add_shift_compensation_record(fake_scan, {})
         self.assertEqual(payload["shift_compensation"]["active"], [])
         self.assertIn("recorded_at", payload["shift_compensation"])
+
+
+class SimDeviceShiftCompensationMainWindowTests(ShiftCompensationMainWindowTests):
+    """The same tests on two sim_device instances (phase 1 parity)."""
+
+    DEVICE_ROWS = SIM_DEVICE_ROWS
+
+    def connect_device(self, label):
+        self.assertTrue(self.window.equips[label].connect_device("SIM::INSTR", 2.0))
+
+    @unittest.skip("runtime device removal is mock-only; declarative registrations refuse it")
+    def test_removed_device_deactivates_instead_of_blocking(self):
+        pass
 
 
 if __name__ == "__main__":

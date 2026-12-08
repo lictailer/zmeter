@@ -27,7 +27,11 @@ from core.device_management import DeviceSnapshot
 from core.mainWindow import MainWindow
 from core.scan_info import ScanInfo
 from core.shared_runtime import RuntimeServices
-from tests.excel_config_fixture import write_test_device_config
+from tests.excel_config_fixture import (
+    MOCK_DEVICE_ROWS,
+    SIM_DEVICE_ROWS,
+    write_test_device_config,
+)
 
 
 class _CatalogLogic:
@@ -139,7 +143,12 @@ class _ReferenceProviderDevice(_CatalogDevice):
         return ()
 
 
-class MainWindowCatalogRefreshTests(unittest.TestCase):
+class _CatalogWindowCase(unittest.TestCase):
+    """A real MainWindow over a profile of two devices written from
+    ``DEVICE_ROWS`` (holds no tests)."""
+
+    DEVICE_ROWS = MOCK_DEVICE_ROWS
+
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -148,7 +157,8 @@ class MainWindowCatalogRefreshTests(unittest.TestCase):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.services = RuntimeServices()
         config_path = write_test_device_config(
-            Path(self.temp_directory.name) / "mock.xlsx"
+            Path(self.temp_directory.name) / "devices.xlsx",
+            self.DEVICE_ROWS,
         )
         _profile, self.manager = start_zmeter.create_profile_session(
             self.services,
@@ -162,6 +172,7 @@ class MainWindowCatalogRefreshTests(unittest.TestCase):
         )
         self.base_device_snapshot = self.manager.snapshot()
         self.extra_widgets = []
+        self.label = self.DEVICE_ROWS[0]["id"]
 
     def tearDown(self):
         if not self.window._session_shutdown_complete:
@@ -225,14 +236,35 @@ class MainWindowCatalogRefreshTests(unittest.TestCase):
         info["levels"]["level0"]["setters"]["setter0"]["channel"] = channel
         self.window.scanlist.info = info
 
+
+class _ProfileDiscoveryTests:
+    """Discovery of the profile's own devices: runs on mock_device
+    (``MainWindowCatalogRefreshTests``) and on sim_device
+    (``SimDeviceCatalogDiscoveryTests``)."""
+
+    EXTRA_GETTERS = frozenset()
+
+    def test_profile_device_channels_are_discovered_and_routed(self):
+        snapshot = self.window.catalog_snapshot
+        setters = set(snapshot.setter_channels[self.label])
+        self.assertEqual(setters, {"channel_A", "channel_B", "ramp_channel_A", "ramp_channel_B"})
+        self.assertEqual(
+            set(snapshot.getter_channels[self.label]),
+            {"channel_A", "channel_B", "random_channel", "spectrum", "frame"} | self.EXTRA_GETTERS,
+        )
+        self.assertTrue(callable(snapshot.setter_callables[self.label]["channel_A"]))
+        router = self.window.get_device_channel_catalog()[self.label]
+        self.assertEqual(set(router["writable"]), setters)
+        self.assertNotIn("spectrum", router["readable"])  # arrays are scan-only
+
     def test_snapshot_is_recursive_immutable_detached_and_repeat_is_idempotent(self):
         first = self.window.catalog_snapshot
         button_ids = [id(button) for button in self.window.open_equipment_buttons]
 
         with self.assertRaises(TypeError):
-            first.setter_channels["mock_device_1"] = ()
+            first.setter_channels[self.label] = ()
         with self.assertRaises(TypeError):
-            first.setter_callables["mock_device_1"]["extra"] = lambda _value: None
+            first.setter_callables[self.label]["extra"] = lambda _value: None
 
         second = self._apply_snapshot(self.base_device_snapshot)
         self.assertIsNot(first, second)
@@ -240,9 +272,15 @@ class MainWindowCatalogRefreshTests(unittest.TestCase):
             [id(button) for button in self.window.open_equipment_buttons],
             button_ids,
         )
-        self.window.setter_equipment_info["mock_device_1"].append("local mutation")
-        self.assertNotIn("local mutation", first.setter_channels["mock_device_1"])
-        self.assertNotIn("local mutation", second.setter_channels["mock_device_1"])
+        self.window.setter_equipment_info[self.label].append("local mutation")
+        self.assertNotIn("local mutation", first.setter_channels[self.label])
+        self.assertNotIn("local mutation", second.setter_channels[self.label])
+
+
+class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
+    """Runtime catalog mutation: mock-only, because runtime add and remove is
+    a mock-only feature (declarative registrations refuse it) and these tests
+    stage fake devices next to the profile's mock devices."""
 
     def test_add_remove_rebuilds_all_maps_buttons_router_choices_and_range_visibility(self):
         device = self._track(_CatalogDevice())
@@ -830,6 +868,13 @@ class MainWindowCatalogRefreshTests(unittest.TestCase):
                 "auto-position uses mock_device_1/random_channel",
             ),
         )
+
+
+class SimDeviceCatalogDiscoveryTests(_ProfileDiscoveryTests, _CatalogWindowCase):
+    DEVICE_ROWS = SIM_DEVICE_ROWS
+    # Setpoint readouts of the ramped controls, the amplifier gain (a
+    # snapshot value), the amplifier outputs and the cryostat temperature.
+    EXTRA_GETTERS = frozenset({"ramp_channel_A", "ramp_channel_B", "gain", "X", "Y", "temperature"})
 
 
 if __name__ == "__main__":

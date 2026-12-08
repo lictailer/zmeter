@@ -34,6 +34,12 @@ MOCK_DEVICE_ROWS = (
     },
 )
 
+# The same two devices as the declarative sim_device (v2 phase 1 parity tests).
+SIM_DEVICE_ROWS = tuple(
+    {**row, "id": f"sim_device_{index}", "driver": "sim_device", "address": "SIM::INSTR"}
+    for index, row in enumerate(MOCK_DEVICE_ROWS, start=1)
+)
+
 
 def write_test_device_config(
     path: str | Path,
