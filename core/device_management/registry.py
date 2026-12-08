@@ -437,6 +437,7 @@ def build_default_registry() -> DriverRegistry:
         mock_device_registration,
         phase1_device_registrations,
         phase2_device_registrations,
+        sim_device_registration,
     )
 
     return DriverRegistry(
@@ -445,5 +446,6 @@ def build_default_registry() -> DriverRegistry:
             *phase1_device_registrations(),
             *phase2_device_registrations(),
             mfli_registration(),
+            sim_device_registration(),
         )
     )

@@ -91,6 +91,7 @@ still forbidden.
 | Re-exports left at old module locations when a module moves into `zcore`/`zui` | Keep imports and tests working while callers are updated | Removed one stable tag after the move |
 | `zui` bridge adapter (logic facade, `BridgeWidget`, `declarative_registration`; see [ADR 004](004-declarative-device-sdk.md)) and `LegacyProvider` | Let the old core (registry, `DeviceManager`, `MainWindow` discovery, router, setup capture) use declarative devices, and the new channel layer reach devices that are still written in the old style | Removed at the end of phase 5 (all devices migrated) |
 | `scan_engine = legacy \| v2` setting and the legacy scan engine | Roll back the phase 3 switch without a code change | Removed one stable tag after the phase 3 default switch |
+| `mockDevice` imports its simulator from `devices/sim_device/simulator.py` (the simulator moved there in phase 1; rule 5 of `tests/test_layering.py` does not apply to the old-style `mockDevice`) | One simulated instrument for the legacy mock and `sim_device`, so the phase 1 parity tests compare the same readings | Removed with `mockDevice` at the end of phase 5 |
 | `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed at the end of phase 5 |
 
 Adding a transition interface requires amending this ADR with its removal

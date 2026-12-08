@@ -43,4 +43,8 @@ PHASE2_DRIVER_IDS = (
 # Registered after the phase 2 group by ``build_default_registry``.
 LATE_DRIVER_IDS = ("mfli",)
 
-DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS
+# Declarative devices (ADR 004), registered last through
+# ``zui.bridge.registration.declarative_registration``.
+DECLARATIVE_DRIVER_IDS = ("sim_device",)
+
+DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS + DECLARATIVE_DRIVER_IDS

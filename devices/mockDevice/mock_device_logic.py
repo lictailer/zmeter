@@ -9,7 +9,7 @@ from PyQt6 import QtCore
 from core.array_getters import ArrayGetter
 
 from .mock_device_hardware import MockDeviceHardware
-from .mock_device_simulator import MockDeviceFailAfterError
+from devices.sim_device.simulator import MockDeviceFailAfterError
 
 
 class MockDeviceLogic(QtCore.QThread):
