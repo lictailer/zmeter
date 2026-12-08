@@ -1,3 +1,14 @@
+"""Simulated instrument shared by ``sim_device`` and the legacy ``mockDevice``.
+
+Moved here from ``devices/mockDevice/mock_device_simulator.py`` in v2 phase 1
+(PR 8). ``mockDevice`` imports it from this package until ``mockDevice`` is
+removed at the end of phase 5 (ADR 003, transition interfaces). The class
+names keep their ``MockDevice`` prefix so both devices share one simulated
+instrument and, with the same seed, produce the same readings.
+
+Pure Python: no Qt, no zmeter imports, no hardware.
+"""
+
 from __future__ import annotations
 
 import math
@@ -64,6 +75,40 @@ class MockDeviceSimulator:
     def ramp_active(self) -> bool:
         with self._lock:
             return self._ramp_active
+
+    def reseed(self, random_seed: int) -> None:
+        """Restart the measurement and fault random sequences, as a new
+        simulator with ``random_seed`` would have them. Channel values,
+        faults and the log are kept. Tests use it to line up two simulators
+        whose devices made a different number of reads before a scan (the
+        declarative Runner reads every parameter once after connect)."""
+        with self._lock:
+            self._measurement_random.seed(random_seed)
+            self._fault_random.seed(random_seed + 1)
+            self._log(f"RESEED seed={int(random_seed)}")
+
+    def channel_setpoint(self, channel: str) -> float:
+        """Stored value of a channel, without read noise.
+
+        Unlike ``read_channel`` this is not a scan operation: it does not count
+        toward fail-after, cannot fail randomly and draws no random number, so
+        it leaves the measurement sequence unchanged.
+        """
+        channel = self._normalize_channel(channel)
+        with self._lock:
+            self._require_connected()
+            return self._channel_values[channel]
+
+    @property
+    def fault_state(self) -> dict:
+        """Current fault settings: ``fail_after_remaining`` (``None`` when
+        off), ``random_failure_probability`` and ``range_rejection``."""
+        with self._lock:
+            return {
+                "fail_after_remaining": self._fail_after_remaining,
+                "random_failure_probability": self._random_failure_probability,
+                "range_rejection": self._range_rejection_enabled,
+            }
 
     def connect(self, address: str) -> str:
         normalized_address = str(address).strip()

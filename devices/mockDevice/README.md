@@ -24,7 +24,7 @@ The array getters are declared in `MockDeviceLogic.ARRAY_GETTERS` and are the re
 
 The widget provides `connect`, `disconnect`, `start_scan`, `stop_scan`, `force_stop`, and `terminate_dev`. Closing the device window hides it without disconnecting; final termination stops an active ramp and disconnects.
 
-The simulator supports fail-after-N, random failure probability, and range-rejection faults. Its command log retains the most recent 500 entries. A stopped ramp preserves and returns the last completed step.
+The simulator lives in `devices/sim_device/simulator.py` since v2 phase 1 and is shared with the declarative `sim_device`, which replaces this package at the end of phase 5 (ADR 003). It supports fail-after-N, random failure probability, and range-rejection faults. Its command log retains the most recent 500 entries. A stopped ramp preserves and returns the last completed step.
 
 ## Safe use and validation
 

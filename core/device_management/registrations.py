@@ -849,3 +849,21 @@ def phase2_device_registrations() -> tuple[DriverRegistration, ...]:
         nema11_stepper_registration(),
         andor_registration(),
     )
+
+
+def sim_device_registration() -> DriverRegistration:
+    """The built-in declarative mock device (v2 phase 1).
+
+    ``zui.bridge.registration`` is imported here, not at module load, so this
+    module keeps importing no Qt panel code; the device package itself is
+    imported only when an enabled profile entry is built.
+    """
+    from zui.bridge.registration import declarative_registration
+
+    return declarative_registration(
+        "sim_device",
+        "devices.sim_device.sim_device",
+        "SimDevice",
+        address_type=str,
+        connect_timeout_ms=2_000,
+    )

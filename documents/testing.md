@@ -180,12 +180,13 @@ python -B -m unittest -v tests.test_scan_hooks tests.test_scan_boundaries tests.
 
 ```powershell
 python -B -m unittest discover -s devices/mockDevice/tests -p "test_*.py" -v
+python -B -m unittest discover -s devices/sim_device/tests -p "test_*.py" -v
 ```
 
-- Hardware: none; `mockDevice` uses its in-process simulator and sets Qt offscreen.
+- Hardware: none; `mockDevice` and `sim_device` use the in-process simulator in `devices/sim_device/simulator.py` and set Qt offscreen.
 - Typical runtime: seconds.
 - Writes: no intentional measurement output.
-- Proves: covered simulator, logic, widget, deterministic faults, range rejection, ramp stop, and lifecycle behavior.
+- Proves: covered simulator, logic, widget, deterministic faults, range rejection, ramp stop, and lifecycle behavior. For `sim_device`: the declaration, the driver (same readings as the shared simulator for the same seed; the extras draw no random numbers), the device behind a real `Runner` (limits, ramps and cancel, force stop and disconnect safe values, faults, `wait_stable`, reset) and, offscreen, the default-registry panel, its scan channels (the mock's plus extras) and teardown.
 
 The commands are canonical, but successful execution requires the maintained environment. A plain Python 3.12 interpreter missing PyQt6, NumPy, or other declared dependencies can fail during test import; that is an environment failure, not product evidence.
 

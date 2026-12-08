@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .mock_device_simulator import MockDeviceSimulator
+from devices.sim_device.simulator import MockDeviceSimulator
 
 
 class MockDeviceHardware:

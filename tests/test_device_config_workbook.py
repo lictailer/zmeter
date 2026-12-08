@@ -122,6 +122,18 @@ class DeviceConfigWorkbookTests(unittest.TestCase):
             self.assertIn(configurations[driver].connection["address"], (None, ""))
             self.assertIn("run_key", configurations[driver].scan_channels.getters)
 
+    def test_sim_device_has_a_disabled_row(self):
+        # Added by hand in Excel with v2 phase 1 PR 8 (checkbox cells kept).
+        self.assertIn("sim_device_0", self.rows)
+        self.assertEqual(
+            [self.value("sim_device_0", col) for col in range(1, 6)],
+            ["sim_device_0", "sim_device", False, False, "SIM::INSTR"],
+        )
+        profile = load_profile(WORKBOOK_PATH, driver_specs=build_default_registry().config_specs)
+        config = {device.id: device for device in profile.devices}["sim_device_0"]
+        self.assertFalse(config.enabled)
+        self.assertEqual(config.connection["address"], "SIM::INSTR")
+
     def test_guide_covers_every_registry_driver_and_alias(self):
         registry = build_default_registry()
         expected = set(registry.driver_ids) | {alias for spec in registry.config_specs.values() for alias in spec.aliases}
