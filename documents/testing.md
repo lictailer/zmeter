@@ -104,7 +104,18 @@ python -B -m unittest -v tests.test_zui_auto_panel tests.test_device_log
 
 - Hardware: none; offscreen Qt, a fake Runner that records calls, and the real Runner with a fake driver. No device package is imported.
 - Proves ([ADR 004](decisions/004-declarative-device-sdk.md), decision 6): one widget per declaration type with the declared range, unit suffix and combo labels (values are sent); groups, `order`, and `hidden` parameters absent; buttons submit `Source.PANEL` operations and return at once, also when the future never completes or the real driver call is held; events published on worker threads update labels on the GUI thread, in order; editors are filled from the Runner's own reads but not from polls; failed results are logged once; "state unknown" shows in the state line and the log; a scan (`ScanAdmission`, or `runner.in_scan` at build) disables write controls and actions while reads and Stop stay enabled; ramp Stop calls `cancel`, long-action Stop calls `force_stop` off the GUI thread; `add`, `hide`, `widget_for`; the bridge unsubscribes on `close()` and on deletion; connect, set and read through the real Runner queue; the shared device-log helper.
-- Does not prove: ramps, `cancel` and `force_stop` of the real Runner (phase 1, PR 5), the bridge adapter (PR 7), or the panel on Windows with a real device. Before the PR the tests were run 20 times in a row on Linux.
+- Also proves (with the PR 5 Runner): ramp Stop ends a real ramp, a real scan admission locks writes, and a long action's Stop force-stops the real Runner.
+- Does not prove: the bridge adapter (see below), or the panel on Windows with a real device. Before the PR the tests were run 20 times in a row on Linux.
+
+### Bridge adapter tests (declarative device through the old core)
+
+```powershell
+python -B -m unittest -v tests.test_zui_bridge
+```
+
+- Hardware: none; offscreen Qt, the test-only declarative device `tests/fixtures/declarative_bridge_device.py` with a fake driver, registered only in temporary registries.
+- Proves ([ADR 004](decisions/004-declarative-device-sdk.md), decision 7): the generated facade has real `get_`/`set_` functions for exactly the scan readouts, snapshot parameters, MultiParameter components, arrays and scan controls, with the signatures discovery expects, plus `ARRAY_GETTERS` (as `core.array_getters.ArrayGetter`) and `SNAPSHOT_GETTERS`; the real `MainWindow` discovery and channel catalog list exactly the declared channels; every non-ok status (failed, timeout, cancelled, unknown) raises `DeviceOperationError` naming it, and a limit rejection never reaches the driver; `describe_array_getter` reads fixed and driver-reported shapes and axis values through the Runner; the registration imports no device module, its `connect` returns literal `True` or raises, its address type must match the device; through the real `DeviceManager`: start-up connect is submitted and returns pending, stop/start scan boundaries, force stop, and application shutdown (safe values, disconnect); `stop_scan` fails when a panel call does not end in time; a force stop from a manager worker interrupts a ramp written by the scan; setup capture reads `SNAPSHOT_GETTERS` through the facade.
+- Does not prove: a registered declarative device in the default registry (PR 8, `sim_device`), scans through the engine (PR 9), or anything on Windows.
 
 ### Registry and workbook expectations
 

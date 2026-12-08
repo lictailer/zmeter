@@ -366,6 +366,37 @@ declarations directly. Channel names stay `<device label>_<parameter name>`.
 During migration a parameter keeps the suffix of its old `get_`/`set_` method,
 so saved scans and queues keep working.
 
+Made precise by the bridge (phase 1, PR 7, `zui/bridge/`):
+
+- The facade class is built once per device class and named `<Device>Logic`.
+  Array metadata methods are `array_shape_<name>()` and
+  `array_axis_values_<name>()` (never `get_`, so they are not channels); they
+  read through a new Runner operation, `Operation.array_info(name)`, which
+  returns the current shape (a fixed shape without a driver call) and axis
+  values. Axis values given as one sequence per axis become the
+  `{axis: values}` mapping `core.array_getters` accepts.
+- Facade setters return `None`, like old-style setters; scan reads and writes
+  use `Source.SCAN` at scan priority, also when setup capture reads a snapshot
+  parameter.
+- `declarative_registration(driver_id, module, class_name, *, panel=None,
+  address_type=str, connect_timeout_ms=10_000, aliases=())`. The registry must
+  not import the device, so the address type is repeated in the registration
+  and the factory refuses a device whose `Connection.address` differs. `panel`
+  is a dotted path to a `BridgeWidget` subclass; it cannot live in the device
+  package (layering rule 5). The plan's `runtime_service` argument is left out
+  until a declarative device needs a shared runtime (phase 5), to avoid an
+  unused interface. The Runner is named after the driver ID.
+- `connect` waits on the Runner's connect with the registry timeout and returns
+  literal `True` or raises with the result's reason. `startup_connect` shows
+  the address, submits the connect and returns `None`; like every asynchronous
+  start-up driver, the manager then keeps the device "pending", so setup
+  capture does not list it until the manager records a connection.
+- `force_stop` raises when `stop_hardware()` fails or the operation in
+  progress does not end within the quiesce bound (5 s), so the manager reports
+  an uncertain stop; the safe state then runs on the Runner. `terminate_dev`
+  shuts the Runner down (safe values, disconnect) with a 10 s bound and raises
+  if it is not met. `is_busy` is the Runner's busy flag (a poll counts).
+
 ### 8. Virtual channels reuse the same value types
 
 Virtual channels (artificial, Shift Compensation, `default_wait`) are not

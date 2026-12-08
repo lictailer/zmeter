@@ -1,0 +1,115 @@
+"""``BridgeWidget``: the AutoPanel of a declarative device, plus the old-style
+``.logic`` and lifecycle methods that the registry and ``DeviceManager`` call
+(ADR 004, decision 7; ADR 003 transition interface, removed at the end of
+phase 5).
+
+Thread rules (``documents/device_contract.md``, "Lifecycle contract"):
+``request_connect`` and ``set_address`` run on the GUI thread (registry
+construction and profile start-up). Every other lifecycle method may run on a
+``DeviceManager`` worker thread, so it touches no widget: it only calls the
+Runner, and the panel follows through the Runner's events.
+"""
+
+from __future__ import annotations
+
+from zcore.runner import Operation, Source
+from zui.auto_panel import AutoPanel
+
+from .facade import make_logic_facade
+
+DEFAULT_QUIESCE_S = 5.0
+DEFAULT_SHUTDOWN_S = 10.0
+
+
+class BridgeWidget(AutoPanel):
+    """A device panel the old core can use. ``runner`` is the device's
+    ``zcore.runner.Runner``; ``.logic`` is its generated logic facade."""
+
+    def __init__(
+        self,
+        runner,
+        parent=None,
+        *,
+        quiesce_timeout_s: float = DEFAULT_QUIESCE_S,
+        shutdown_timeout_s: float = DEFAULT_SHUTDOWN_S,
+    ):
+        super().__init__(runner, parent)
+        self.logic = make_logic_facade(type(runner.device), runner)
+        self.quiesce_timeout_s = quiesce_timeout_s
+        self.shutdown_timeout_s = shutdown_timeout_s
+
+    # --- GUI thread ---
+
+    def set_address(self, address) -> None:
+        """Show the configured address in the address field."""
+        if address in (None, ""):
+            return
+        if self.spec.connection.address is int:
+            self.address_edit.setValue(int(address))
+        else:
+            self.address_edit.setText(str(address))
+
+    def request_connect(self, address) -> None:
+        """Submit a connect and return at once; the panel shows the result
+        (profile start-up connection)."""
+        self.set_address(address)
+        self._submit(Operation.connect(address, source=Source.PANEL))
+
+    # --- any thread: Runner calls only, no widget ---
+
+    def connect_device(self, address, timeout_s: float) -> bool:
+        """Connect and wait for the result; raise if it is not ok."""
+        result = self.runner.connect(address, source=Source.PANEL, timeout=timeout_s)
+        if not result.is_ok:
+            raise RuntimeError(f"connect failed ({result.status.value}): {result.reason}")
+        return True
+
+    def disconnect_device(self) -> bool:
+        """Write safe values and disconnect; raise if it fails."""
+        result = self.runner.disconnect(source=Source.PANEL)
+        if not result.is_ok:
+            raise RuntimeError(f"disconnect failed ({result.status.value}): {result.reason}")
+        return True
+
+    def stop_scan(self) -> bool:
+        """Before a scan: close panel writes and actions, pause polling, and
+        wait with a bound for a panel call in progress. False if it did not
+        end in time (the scan must not start). Idempotent."""
+        return self.runner.begin_scan(self.quiesce_timeout_s)
+
+    def start_scan(self) -> bool:
+        """After a scan: reopen panel writes and resume polling (unless paused
+        otherwise). Idempotent."""
+        self.runner.end_scan()
+        return True
+
+    def force_stop(self) -> bool:
+        """Force stop through the Runner. Raises if ``stop_hardware()`` failed
+        or the operation in progress did not end in time, so the manager
+        reports an uncertain stop. The safe state runs afterwards on the
+        Runner."""
+        report = self.runner.force_stop(self.quiesce_timeout_s)
+        if not report.hardware.is_ok:
+            raise RuntimeError(f"force stop: {report.hardware.reason}")
+        if not report.quiesced:
+            raise RuntimeError(
+                f"force stop: the operation in progress did not end within {self.quiesce_timeout_s:g} s"
+            )
+        return True
+
+    def terminate_dev(self) -> bool:
+        """Final teardown: safe values, disconnect, Runner threads stopped with
+        a bound. Raises if the Runner did not stop in time."""
+        stopped = self.runner.shutdown(self.shutdown_timeout_s)
+        self.bridge.close()
+        if not stopped:
+            raise RuntimeError(
+                f"{self.runner.name}: the device Runner did not stop within {self.shutdown_timeout_s:g} s"
+            )
+        return True
+
+    def is_busy(self) -> bool:
+        return self.runner.is_busy
+
+    def is_connected(self) -> bool:
+        return self.runner.is_connected
