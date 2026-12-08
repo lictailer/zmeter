@@ -206,7 +206,7 @@ Use a table like:
 | Task | Read first | Then inspect |
 | --- | --- | --- |
 | Change scan traversal | `scan_engine.md` | `core/scan.py`, `core/scan_logic.py` |
-| Add a device | `device_contract.md` | `devices/mockDevice/`, target module |
+| Add a device | `device_contract.md` | `devices/sim_device/` (declarative), target module |
 | Change save/load | `data_format.md` | `core/scan.py`, loaders/tests |
 | Change hardware limits | `hardware_safety.md` | device logic/hardware, range config |
 | Change environment | `environment_windows.md` | environment YAML files |
@@ -270,8 +270,12 @@ Describe the contract for a device module:
 - minimum mock/unit/GUI/hardware tests;
 - checklist for registering a device in a lab profile.
 
-Use `devices/mockDevice` as the executable reference. The retired `demoDevice`
-template is archived under `archive/legacy-devices/` and is historical only.
+New devices use the declarative style (the "Declarative devices (v2)" section
+of `device_contract.md` and `decisions/004-declarative-device-sdk.md`),
+with `devices/sim_device` as the executable reference. Use `devices/mockDevice`
+as the reference for old-style devices, which phase 5 migrates. The retired
+`demoDevice` template is archived under `archive/legacy-devices/` and is
+historical only.
 
 ### `documents/testing.md`
 

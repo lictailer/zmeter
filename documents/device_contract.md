@@ -2,9 +2,207 @@
 
 ## Purpose
 
-A device package adapts one instrument or simulator to ZMeter without leaking vendor-specific behavior into core scan code. Use `devices/mockDevice/` as the executable reference. The retired `demoDevice` template is archived under `archive/legacy-devices/` and is historical evidence only.
+A device package adapts one instrument or simulator to ZMeter without leaking vendor-specific behavior into core scan code. Two device styles coexist during the v2 transition ([ADR 003](decisions/003-v2-architecture.md)):
 
-## Package layout and ownership
+- **Declarative devices (v2):** a declaration plus a hardware driver. The device Runner, the generated panel, and the bridge adapter supply threads, limit checks, lifecycle, and scan channels. New devices are written in this style ([ADR 004](decisions/004-declarative-device-sdk.md), decision 11). Use `devices/sim_device/` as the executable reference. Exception for now: `declarative_registration` has no shared-runtime argument yet, so a device that must share the application's VISA or Kinesis runtime with other devices stays old-style until the bridge gains that argument (planned when the first such device migrates).
+- **Old-style devices (legacy):** a widget, a logic class, and a hardware class per device. Every existing device except `sim_device` uses this style and keeps it until phase 5 migrates it, one device at a time with a reviewed declaration and a user-executed bench check. Use `devices/mockDevice/` as the executable reference. The retired `demoDevice` template is archived under `archive/legacy-devices/` and is historical evidence only.
+
+The sections under "Old-style devices (legacy)" apply to the old style only and are deleted after phase 5, together with the bridge adapter. "Channel filters and catalog changes", "Device logs", "Dependencies and configuration", and "Minimum validation" apply to both styles.
+
+## Declarative devices (v2)
+
+A declarative device is a class derived from `Device` in `zcore.devices`: a
+table of declarations plus a `driver_class` that holds the hardware calls. It
+contains no Qt, no threads, no signals, and no job strings. The decisions and
+their exact behavior are in [ADR 004](decisions/004-declarative-device-sdk.md);
+this section is the working contract for writing and reviewing one.
+
+### Reference devices
+
+- [`devices/sim_device/`](../devices/sim_device/README.md) is the built-in
+  declarative mock and uses every declaration type. Its README lists each
+  declaration and how it differs from `mockDevice`.
+- `tests/fixtures/example_declarative_device.py` is the smallest complete
+  device (about 30 lines, test-only). Copy it to start a new device.
+
+### Package layout
+
+```text
+devices/<device>/
+  __init__.py
+  <device>.py            # the declaration: a Device subclass
+  <device>_hardware.py   # driver_class: plain hardware calls
+  README.md              # device-specific setup, declarations, limits, bench procedure
+  tests/                 # Qt-free tests with a fake driver behind a real Runner
+```
+
+`sim_device` names the two modules `sim_device.py` and `driver.py`; equivalent
+names are acceptable. An existing `*_hardware.py` layer is reused as
+`driver_class` when a device migrates.
+
+A declarative device package imports only `zcore.devices` and its own vendor
+library. It imports nothing from `core`, `zui`, `PyQt6`, or another device
+package; `tests/test_layering.py` (rule 5) enforces this, and the package's
+`tests/` directory is exempt.
+
+### The declaration
+
+From `devices/sim_device/sim_device.py`:
+
+```python
+class SimDevice(Device):
+    driver_class = SimDriver
+    connection = Connection(address=str, timeout_s=2.0)
+
+    channel_A = Parameter(
+        float, unit="V", limits=(-10.0, 10.0), get="read_channel_A", set="set_channel_A",
+        scan=True, group="Channels", order=0, doc="Direct write; read adds 1 mV noise.",
+    )
+    ...
+    def stop_hardware(self):
+        self.driver.stop()
+```
+
+`get`, `set`, and the other references to hardware calls are the name of a
+`driver_class` method or a callable that receives the device instance.
+
+| Declaration | Use it for | `sim_device` example |
+| --- | --- | --- |
+| `Parameter(dtype, ...)` | One named value; `dtype` is `float`, `int`, `bool`, `str`, `Path`, or a `Choice`. `scan=True` makes it a scan channel; `snapshot=True` adds it to setup capture; `poll=` refreshes it in the panel | `channel_A`, `temperature` |
+| `Choice(options)` | A fixed set of labelled states, used as a `Parameter` dtype; the options are its limit | `gain` |
+| `Ramp(rate, interval)` | A write that the Runner steps at no more than `rate` per second | `ramp_channel_A` |
+| `Stable(tolerance, duration_s, timeout_s)` | A readout that must stay within a tolerance before it counts as settled (`Runner.wait_stable`) | `temperature` |
+| `safe=` (a `Parameter` field) | The value written on disconnect, terminate, and force stop | `output_enabled` |
+| `Trigger(call)` | A control channel where writing any finite value runs one call; the value is only recorded | none |
+| `ArrayParameter(axes, shape, ...)` | A whole array per read (spectrum, image), at most two axes, with its own timeout | `spectrum`, `frame` |
+| `MultiParameter(components, get=...)` | Several readouts from one hardware read | `outputs` (`X`, `Y`) |
+| `@action(label)` | A panel-only operation; it takes no arguments | none |
+| `reset()`, `self_test()`, `set_display(on)` | Optional standard actions with fixed signatures, written as plain methods | `reset()` |
+| `Connection(address, timeout_s)` | The address type (`str` or `int`) and the connect timeout | `Connection(address=str, timeout_s=2.0)` |
+
+Rules a reviewer checks:
+
+- Every settable `float` or `int` parameter has `limits=(low, high)`, or
+  `limits=unlimited("reason")` when the instrument truly has no limit. The
+  Runner logs the reason as a warning in the device log at every connect.
+  Limits, units, ramp rates, and safe values are reviewed values; see
+  [hardware_safety.md](hardware_safety.md#ranges-units-and-configuration).
+- `unit=` is part of the contract and is shown in the panel. Changing it later
+  is a visible change of one declaration.
+- `str` and `Path` parameters are panel settings and never scan channels.
+  `scan=True` and `snapshot=True` need a numeric parameter (`float`, `int`, or
+  a `Choice` of numbers); a flag that must be scanned is an `int` or a numeric
+  `Choice`, not a `bool`.
+- A device that declares a ramp, a long action, or a long trigger implements
+  `stop_hardware()`. It must stop motion or ramping at the hardware and be safe
+  to call while another driver call is in progress.
+- The default `connect(address, timeout_s)` builds `driver_class()` without
+  arguments and calls its `connect(address, timeout_s)`; the default
+  `disconnect()` calls the driver's `disconnect()`. Override them when the
+  driver needs something else. `write_many(values)` is optional, for grouped
+  writes.
+- Declaration mistakes raise `DeclarationError` when the class is created, that
+  is, when the module is imported, never during a scan. ADR 004, decision 3,
+  lists every check.
+
+### What the Runner does for the device
+
+Every call to a declarative device goes through its own `zcore.runner.Runner`:
+the scan through the bridge adapter, the panel, and polling. The author writes
+none of the following:
+
+- one worker thread makes every driver call, so the driver never sees two calls
+  at once; queued work runs in priority order (stop, scan, panel, poll);
+- every write is checked against the device limit and the declared type before
+  the driver is called, for every source, the panel included;
+- ramps are stepped by the Runner; a panel's ramp Stop cancels the ramp, and
+  force stop also calls `stop_hardware()` and then writes the safe values;
+- every call has a deadline (the parameter's `timeout`, otherwise the Runner
+  default of 10 s). A call that
+  overruns returns a timeout and the device shows "state unknown" until the
+  next successful read. Nothing is retried automatically;
+- parameters with `poll` are read at the lowest priority and polling pauses
+  while a scan holds the device;
+- during a scan, panel writes and actions are refused and `reset()` and
+  `self_test()` are refused from every source.
+
+The safety consequences are in [hardware_safety.md](hardware_safety.md), the
+threads in [architecture.md](architecture.md#thread-boundaries), and the exact
+behavior in ADR 004, decision 5.
+
+### Panel
+
+The panel is generated from the declaration (`zui/auto_panel.py`): one row per
+declaration (parameters declared `hidden=True` are left out), the address
+field, Connect and Disconnect, a state line, and the device log. It needs no
+`.ui` file and no hand-written widget. A value is written only by an explicit Set or Ramp
+button, never on edit. While a scan holds the device, write controls and
+actions are disabled; Read and Stop stay enabled.
+
+A device that needs a custom display (a waveform or a camera view) subclasses
+`zui.bridge.widget.BridgeWidget` (an `AutoPanel`) and adds only that part. The
+subclass cannot live in the device package (layering rule 5); the registration
+names it with `panel="<module>.<Class>"`.
+
+### Registration and scan channels
+
+Until the channel layer of phase 2 reads declarations directly, the old core
+(registry, `DeviceManager`, `MainWindow` discovery, router, setup capture)
+reaches a declarative device through the bridge adapter in `zui/bridge/`. The
+adapter is an ADR 003 transition interface and is removed at the end of
+phase 5.
+
+- `declarative_registration(driver_id, "devices.<device>.<module>", "<Class>",
+  address_type=..., connect_timeout_ms=...)` in `zui/bridge/registration.py`
+  returns the complete registry entry. Add a function that calls it to
+  `core/device_management/registrations.py` (see `sim_device_registration`)
+  and list it in `build_default_registry()`. The device module is imported only
+  when an enabled workbook row builds the device. `address_type` must match the
+  device's `Connection.address`.
+- The generated logic facade has `get_<name>()` for scan readouts (scan
+  parameters with `get` and `MultiParameter` components), snapshot parameters,
+  and arrays, and `set_<name>(value)` for scan controls (scan parameters with
+  `set` and scan triggers). Panel-only parameters and actions are not scan
+  channels. Full channel names stay `<device label>_<name>`; a migrated device
+  keeps the suffix of its old `get_`/`set_` method so saved scans and queues
+  keep working.
+- A call through the facade that does not succeed (failed, timeout, cancelled,
+  or unknown) raises `DeviceOperationError` naming the status, so the scan stops
+  with an error instead of recording a value.
+- Declarative registrations do not allow runtime add or remove from the Main
+  Window (`runtime_mutation_allowed` is `False`).
+- The registration has no shared vendor runtime argument yet (ADR 004,
+  decision 7), so a declarative device cannot receive `VisaRuntime` or
+  `KinesisRuntime` from `RuntimeServices`.
+
+### Declarative device checklist
+
+1. Write or reuse the hardware layer as `driver_class`: plain methods, each
+   bounded by the instrument's own timeout, and a stop that is safe to call
+   during another call.
+2. Declare every parameter with its unit, limits (or `unlimited("reason")`),
+   ramp, safe value, and timeout where they apply. Keep old channel names when
+   migrating.
+3. Implement `stop_hardware()` when the device ramps or runs long operations,
+   and only the standard actions the instrument supports.
+4. Add Qt-free tests in `devices/<device>/tests/` with a fake driver behind a
+   real `Runner`, following `devices/sim_device/tests/`.
+5. Register the device as above, add its driver ID to
+   `tests/registry_expectations.py`, and add its Guide row (and, if wanted, a
+   disabled Devices row) to the workbook by hand in Excel; see
+   [testing.md](testing.md#registry-and-workbook-expectations).
+6. Review the `scan_range_limits.json` entries for the device's labels: each
+   scan limit lies inside the declared device limit.
+7. Write the device README: dependencies, address, declarations with units and
+   limits, safe values, stop behavior, and a **User-executed hardware test**
+   procedure.
+8. Update [device_status.md](device_status.md) and `project_structure.md`.
+
+## Old-style devices (legacy)
+
+An old-style device is a widget with a `.logic` object; `MainWindow` finds its scan channels by reflection and `DeviceManager` calls its lifecycle methods. `BridgeWidget` gives a declarative device the same `.logic` and lifecycle methods, so the old core treats both styles alike until phase 2.
+
+### Package layout and ownership
 
 The conventional layout is:
 
@@ -24,7 +222,7 @@ Equivalent names are acceptable when the separation is clear. Keep responsibilit
 - logic: public scan channels, lifecycle coordination, safe worker jobs, and status/error signals;
 - hardware: connection, commands, units, limits, timeouts, low-level stop, and cleanup.
 
-## Scan channel discovery
+### Scan channel discovery
 
 `MainWindow` inspects the device instance's `.logic` object. A scan-visible method must be callable and match exactly:
 
@@ -37,7 +235,7 @@ Variadic positional signatures are not exposed. The part after `get_` or `set_` 
 
 Do not expose helper/control methods with these prefixes unless they are valid scan channels. A getter returns a numeric scalar suitable for NumPy storage unless it is declared as an array getter (below). Setters must validate units, finite values, and permitted range before hardware action.
 
-## Array getters
+### Array getters
 
 A getter that returns a whole array per read (a spectrum, a camera frame) must be declared on the logic class:
 
@@ -66,16 +264,7 @@ class MyLogic:
 
 The mock device's `spectrum` and `frame` getters are the reference implementation.
 
-The startup profile may supply setter/getter allowlists. `None` exposes all valid methods; unknown requested names are ignored. Support profile filtering rather than removing useful public methods for one lab.
-
-Runtime catalog changes are definition preserving. A device or channel must not
-be removed from the active session while it is referenced by an executable
-available/queued/manual/active scan configuration, detached queue worker, an
-artificial-channel configuration, or a device-owned reference. Completed Past
-items and the available-scan template are retained for diagnostics but do not
-block removal. Core code must not rename, clear, or substitute stored channels.
-
-## Signals and threads
+### Signals and threads
 
 - Widget mutation occurs on the Qt UI thread through signals/slots.
 - Device I/O, ramps, polling, waits, and reconnect attempts must not block the UI thread.
@@ -87,28 +276,7 @@ block removal. Core code must not rename, clear, or substitute stored channels.
   device-owned worker, ramp, discovery, monitor, and other operation that would
   make disconnect/removal unsafe. A missing or failed probe must fail closed.
 
-## Device logs
-
-Every active device widget should provide an operator-facing device log. Use
-the shared `zui.device_log` presentation helper where practical so logs are
-read-only, timestamped with severity, auto-scrolling, limited to 500 in-memory
-entries, approximately eight lines high by default, and vertically resizable.
-
-Log connection and disconnection, errors, warnings, and important device or
-lifecycle events. Routine successful set/read results, raw successful vendor
-return codes, and repeated polling samples normally belong in dedicated UI
-fields or signals rather than the log. Device logs remain in memory unless a
-separate persistence requirement is explicitly approved.
-
-The Main Window System Log is a separate application-level surface. Device
-widgets must not forward routine connection chatter, commands, readbacks,
-polling, ramps, or repeated device status into it. Core may record only events
-that affect the application session as a whole, such as enabled-device startup
-outcomes, catalog or runtime-mutation failures, global configuration errors,
-and unsafe lifecycle/shutdown results. Device panels remain authoritative for
-manual connection results and device-specific diagnosis.
-
-## Lifecycle contract
+### Lifecycle contract
 
 An active device widget should provide the following where applicable:
 
@@ -159,7 +327,7 @@ review after these contracts are satisfied. Current driver readiness is indexed
 in [device_status.md](device_status.md), and the partial operator workflow is
 recorded in [known_issues.md](known_issues.md).
 
-## Cross-device commands
+### Cross-device commands
 
 Direct imports or references between device modules are forbidden. Accept router injection through `configure_command_router(router, source_device=...)` when custom setup is needed, or use the injected `command_router`/`device_label` metadata. Prefer `DeviceCommandClient` for asynchronous catalog/read/write requests and correlate responses by request ID.
 
@@ -185,6 +353,57 @@ with a removed device, not only channels currently exported by the catalog.
 
 Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` and its configured global range checks.
 
+### Registration checklist
+
+1. Add the package with widget, logic, hardware, optional UI, and device-local README.
+2. Verify getter/setter signatures and units; ensure helpers are not accidentally discovered.
+3. Define connect/disconnect, scan start/stop, force stop, termination, and partial-failure behavior.
+4. Make optional imports safe when the device is not enabled.
+5. Register a stable driver ID and constructor, then select stable instance labels and exact connection configuration in a local startup profile.
+6. Add channel filters only when that profile needs a subset.
+7. Review `scan_range_limits.json` and device-local limits for matching labels, channels, units, and precedence.
+8. Use the router for any cross-device operation.
+9. Leave runtime mutation disabled unless the busy, lifecycle-worker,
+   reference-provider, and router-detach contracts above have been reviewed and
+   tested explicitly.
+10. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
+11. Update environment, safety, structure, and device documentation where affected.
+
+## Channel filters and catalog changes
+
+The startup profile may supply setter/getter allowlists. `None` exposes all valid methods; unknown requested names are ignored. Support profile filtering rather than removing useful public methods for one lab.
+
+Runtime catalog changes are definition preserving. A device or channel must not
+be removed from the active session while it is referenced by an executable
+available/queued/manual/active scan configuration, detached queue worker, an
+artificial-channel configuration, or a device-owned reference. Completed Past
+items and the available-scan template are retained for diagnostics but do not
+block removal. Core code must not rename, clear, or substitute stored channels.
+
+## Device logs
+
+Every active device widget should provide an operator-facing device log. Use
+the shared `zui.device_log` presentation helper where practical so logs are
+read-only, timestamped with severity, auto-scrolling, limited to 500 in-memory
+entries, approximately eight lines high by default, and vertically resizable.
+The generated panel of a declarative device already contains this log; it
+shows connection results, `unlimited` warnings, failed calls, and "state
+unknown".
+
+Log connection and disconnection, errors, warnings, and important device or
+lifecycle events. Routine successful set/read results, raw successful vendor
+return codes, and repeated polling samples normally belong in dedicated UI
+fields or signals rather than the log. Device logs remain in memory unless a
+separate persistence requirement is explicitly approved.
+
+The Main Window System Log is a separate application-level surface. Device
+widgets must not forward routine connection chatter, commands, readbacks,
+polling, ramps, or repeated device status into it. Core may record only events
+that affect the application session as a whole, such as enabled-device startup
+outcomes, catalog or runtime-mutation failures, global configuration errors,
+and unsafe lifecycle/shutdown results. Device panels remain authoritative for
+manual connection results and device-specific diagnosis.
+
 ## Dependencies and configuration
 
 - Guard optional vendor imports so mock-only and unrelated-device use can start without every driver installed.
@@ -203,24 +422,17 @@ Router availability does not bypass device validation. A target write still trav
   catches per-device construction and connection failures and continues in
   order. The strict `connect` callback used by runtime add remains transactional
   and is not replaced by this best-effort path.
-
-## Registration checklist
-
-1. Add the package with widget, logic, hardware, optional UI, and device-local README.
-2. Verify getter/setter signatures and units; ensure helpers are not accidentally discovered.
-3. Define connect/disconnect, scan start/stop, force stop, termination, and partial-failure behavior.
-4. Make optional imports safe when the device is not enabled.
-5. Register a stable driver ID and constructor, then select stable instance labels and exact connection configuration in a local startup profile.
-6. Add channel filters only when that profile needs a subset.
-7. Review `scan_range_limits.json` and device-local limits for matching labels, channels, units, and precedence.
-8. Use the router for any cross-device operation.
-9. Leave runtime mutation disabled unless the busy, lifecycle-worker,
-   reference-provider, and router-detach contracts above have been reviewed and
-   tested explicitly.
-10. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
-11. Update environment, safety, structure, and device documentation where affected.
+- For a declarative device, `declarative_registration` supplies both hooks:
+  `configure_instance` shows the address in the panel, and `startup_connect`
+  submits the connect to the Runner and returns `None`.
 
 ## Minimum validation
+
+For a declarative device, the SDK, the Runner, the panel, and the bridge have
+their own tests ([testing.md](testing.md)). The device's tests cover its driver,
+its declaration, and the device behind a real `Runner` with a fake or simulated
+driver, as `devices/sim_device/tests/` does. The levels below apply to both
+styles.
 
 - **Static:** compile changed Python; parse/load changed UI XML; verify optional imports fail clearly.
 - **Unit/mock:** discovery exposes exactly intended signatures; disconnected calls fail safely; finite/range checks preserve state; connect/disconnect are repeatable; fault/timeout paths propagate; ramps stop at the last completed point.

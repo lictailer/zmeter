@@ -26,8 +26,9 @@ layer. A device is a declaration plus a driver::
             ...
 
 Declaration mistakes raise ``DeclarationError`` when the class is created.
-``Device.spec()`` returns the immutable ``DeviceSpec``. Nothing in zmeter uses
-this package yet; the Runner (PR 4) and the bridge (PR 7) build on it.
+``Device.spec()`` returns the immutable ``DeviceSpec``. ``zcore.runner.Runner``
+runs a declared device, ``zui.bridge`` connects it to the old core, and
+``devices/sim_device`` is the reference device.
 
 Same import rules as ``zcore``: no Qt, no ``core``, ``devices`` or ``zui``.
 """

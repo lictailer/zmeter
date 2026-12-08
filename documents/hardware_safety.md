@@ -45,8 +45,20 @@ Reports label the evidence "agent-executed bench test (test PC, no sample)". It 
 
 ## Ranges, units, and configuration
 
-- Device logic/hardware must validate finite values, units, device limits, and experiment/profile limits before an operation.
-- Repository-wide scan limits are loaded from `scan_range_limits.json` and keyed by registered device label plus channel. Device-specific physical limits remain in device configuration/README and must not be weakened by a broader global limit. A scan that writes a physical channel without a scan limit logs one `[ScanRange] No scan limit for ...` warning at start and still runs; see `scan_engine.md`.
+Output limits have two tiers ([ADR 003](decisions/003-v2-architecture.md), decision 4).
+
+**Device limit.** The permitted range of one instrument output, changed only through code review.
+
+- Declarative devices declare it in code: the `limits` of each settable `float` or `int` `Parameter`, and the options of a `Choice` ([device_contract.md](device_contract.md#declarative-devices-v2)). The device's Runner checks every write before any driver call, for every source: scan, queue, router, panel, every ramp step, and the safe values. A value that is not finite, lies outside the limit, is not an option, or has the wrong type never reaches the driver; the call fails with a reason starting "outside device limit" or "invalid value". Through the bridge adapter that failure is an exception, so a scan stops with an error rather than storing `NaN`. A parameter declared `limits=unlimited("reason")` has no device limit, and the Runner logs the reason as a warning in the device log at every connect.
+- Old-style devices: the device logic/hardware must validate finite values, units, device limits, and experiment/profile limits before an operation. Device-specific physical limits remain in device code, configuration, and README. Panel writes reach the device logic directly and are checked only by that code.
+
+**Scan limit.** Unchanged for both device styles. Repository-wide scan limits are loaded from `scan_range_limits.json` and keyed by registered device label plus channel. `MainWindow.write_info()` applies them to scan, queue, and router writes; device panel writes do not pass through it. A scan that writes a physical channel without a scan limit logs one `[ScanRange] No scan limit for ...` warning at start and still runs; see `scan_engine.md`.
+
+A scan limit must lie inside the device limit and must never weaken it. Nothing checks this when `scan_range_limits.json` is loaded: that load-time check arrives with the SafetyGate in phase 2. Until then, review each scan limit against the device limit by hand. For a declarative device, a scan value inside a too-wide scan limit but outside the device limit is still refused by the Runner.
+
+Units and configuration:
+
+- Units are part of a declarative device's declaration (`unit=`); changing one is a reviewed code change.
 - A missing, mismatched, or uncertain label/channel/unit is a configuration error; fail safely rather than guessing.
 - Keep addresses, serials, enabled devices, calibration, and lab-specific limits outside shared core logic.
 
