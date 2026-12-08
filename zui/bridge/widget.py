@@ -25,6 +25,10 @@ class BridgeWidget(AutoPanel):
     """A device panel the old core can use. ``runner`` is the device's
     ``zcore.runner.Runner``; ``.logic`` is its generated logic facade."""
 
+    # The router may call ``.logic`` off the GUI thread: every facade call
+    # only waits on the Runner, so a routed ramp never freezes the window.
+    route_commands_in_background = True
+
     def __init__(
         self,
         runner,
@@ -84,17 +88,16 @@ class BridgeWidget(AutoPanel):
         return True
 
     def force_stop(self) -> bool:
-        """Force stop through the Runner. Raises if ``stop_hardware()`` failed
-        or the operation in progress did not end in time, so the manager
-        reports an uncertain stop. The safe state runs afterwards on the
-        Runner."""
-        report = self.runner.force_stop(self.quiesce_timeout_s)
-        if not report.hardware.is_ok:
-            raise RuntimeError(f"force stop: {report.hardware.reason}")
-        if not report.quiesced:
-            raise RuntimeError(
-                f"force stop: the operation in progress did not end within {self.quiesce_timeout_s:g} s"
-            )
+        """The old core's force stop (scan Stop, restart, application
+        shutdown): ``Runner.halt()``. It stops ramps and motion, drops queued
+        writes and refuses scan writes until the next scan boundary, and keeps
+        the outputs where they are (no safe values; those are written on
+        disconnect and terminate). Returns at once, so the GUI thread that
+        calls it never waits for the device. Raises if ``stop_hardware()``
+        failed, so the manager reports an uncertain stop."""
+        hardware = self.runner.halt("force stop requested by zmeter")
+        if not hardware.is_ok:
+            raise RuntimeError(f"force stop: {hardware.reason}")
         return True
 
     def terminate_dev(self) -> bool:

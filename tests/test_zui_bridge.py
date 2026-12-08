@@ -134,6 +134,7 @@ class _StubRunner:
     """Answers every operation with one fixed Result."""
 
     name = "stub_0"
+    halted = False
 
     def __init__(self, result):
         self.result = result
@@ -261,27 +262,43 @@ class LifecycleMethodTests(QtCase):
         self.assertFalse(widget.stop_scan())
         self.driver.hold["home"].set()
 
-    def test_force_stop_interrupts_a_ramp_started_by_the_scan(self):
+    def test_force_stop_halts_a_ramp_started_by_the_scan(self):
+        # The old core's force stop (scan Stop) halts: the ramp ends where it
+        # is, the scan write returns like an old device's aborted ramp, later
+        # scan writes are refused until the next scan boundary, and no safe
+        # value is written.
         widget = self.connected_widget()
+        widget.logic.set_bias(2.0)
         box = {}
 
         def scan_write():
             try:
-                widget.logic.set_ramped(1.0)
+                box["returned"] = widget.logic.set_ramped(1.0)
             except DeviceOperationError as exc:
                 box["error"] = exc
 
         writer = threading.Thread(target=scan_write)
         writer.start()
         self.wait_until(lambda: len([c for c in self.driver.calls if c[0] == "set_ramped"]) >= 3)
-        stopper = threading.Thread(target=lambda: box.setdefault("stop", widget.force_stop()))
-        stopper.start()
-        stopper.join(WAIT_S)
+        started = time.monotonic()
+        self.assertTrue(widget.force_stop())  # on this (GUI) thread: returns at once
+        self.assertLess(time.monotonic() - started, 0.5)
         writer.join(WAIT_S)
-        self.assertTrue(box["stop"])
-        self.assertIs(box["error"].status, Status.CANCELLED)
+        self.assertNotIn("error", box)
+        self.assertIsNone(box["returned"])
         self.assertIn(("stop",), self.driver.calls)
-        self.assertLess(self.driver.values["ramped"], 1.0)
+        stopped_at = self.driver.values["ramped"]
+        self.assertLess(stopped_at, 1.0)
+        with self.assertRaises(DeviceOperationError) as caught:
+            widget.logic.set_bias(1.0)
+        self.assertIn("scan was stopped", str(caught.exception))
+        self.assertEqual(self.driver.values["bias"], 2.0)  # outputs kept: no safe value
+        self.assertTrue(widget.start_scan())  # the scan boundary clears the halt
+        widget.logic.set_bias(1.0)
+        self.assertEqual(self.driver.values["bias"], 1.0)
+
+    def test_routed_commands_run_off_the_gui_thread(self):
+        self.assertTrue(BridgeWidget.route_commands_in_background)
 
     def test_force_stop_raises_when_stop_hardware_fails(self):
         widget = self.connected_widget()
@@ -433,8 +450,10 @@ class DeviceManagerTests(QtCase):
         self.assertFalse(widget.runner.in_scan)
         self.assertTrue(manager.force_stop_all().succeeded)
         self.assertIn(("stop",), widget.runner.device.driver.calls)
+        self.assertTrue(widget.runner.halted)
 
         driver = widget.runner.device.driver
+        self.assertTrue(manager.start_after_scan(["bridge_0"]).succeeded)  # clears the halt
         widget.logic.set_bias(2.5)
         window.shutdown_session()  # application shutdown: force stop, then terminate
         self.assertTrue(manager.teardown_report.succeeded)

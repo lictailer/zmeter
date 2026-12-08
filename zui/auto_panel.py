@@ -90,6 +90,8 @@ ACTIONS_GROUP = "Actions"
 UNLIMITED_FLOAT_RANGE = 1e9
 INT_MIN, INT_MAX = -(2**31), 2**31 - 1
 FLOAT_DECIMALS = 6
+LOG_MIN_HEIGHT = 60  # px; the device log never collapses completely
+SCREEN_FRACTION = 0.85  # a new panel is at most this share of the screen height
 PROGRESS_STEPS = 1000
 
 NO_VALUE = "—"
@@ -154,11 +156,29 @@ class AutoPanel(QtWidgets.QWidget):
         self._recent_log = deque(maxlen=50)  # Runner log lines, to avoid logging a reason twice
         self._log_box = None
         self._layout = QtWidgets.QVBoxLayout(self)
+        # Parameter groups scroll; the device log sits under a splitter handle,
+        # so a long device still fits on the screen and the window can shrink.
+        self._content = QtWidgets.QWidget()
+        self._content_layout = QtWidgets.QVBoxLayout(self._content)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.addStretch(1)
+        self._scroll = QtWidgets.QScrollArea()
+        self._scroll.setObjectName("parameters_scroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidget(self._content)
+        self._splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.addWidget(self._scroll)
+        self._splitter.setStretchFactor(0, 1)
+        self._layout.addWidget(self._splitter, 1)
 
         self._bridge = QtEventBridge(runner.bus, parent=self)
         self._bridge.event.connect(self._on_item)
 
         self.build()
+        self._fit_to_screen()
         state = runner.state
         self._show_state(getattr(state, "value", state), "")
         self._set_in_scan(bool(runner.in_scan))
@@ -208,6 +228,7 @@ class AutoPanel(QtWidgets.QWidget):
         box, form = self._group(group or DEFAULT_GROUP)
         form.addRow(widget)
         box.show()
+        self._fit_width()
         if writes:
             self._extra_writes.append(widget)
             widget.setEnabled(not self._in_scan)
@@ -277,7 +298,7 @@ class AutoPanel(QtWidgets.QWidget):
         layout.addWidget(self.state_label, 1)
         layout.addWidget(self.scan_label)
         self._connection_writes = [self.address_edit, self.connect_button, self.disconnect_button]
-        self._layout.addWidget(box)
+        self._layout.insertWidget(0, box)
 
     def _build_log(self):
         self._log_box = QtWidgets.QGroupBox("Device log")
@@ -286,18 +307,39 @@ class AutoPanel(QtWidgets.QWidget):
         self.log_view.setObjectName("device_log")
         configure_device_log(self.log_view)
         layout.addWidget(self.log_view)
-        self._layout.addWidget(self._log_box, 1)
+        self.log_view.setMinimumHeight(LOG_MIN_HEIGHT)
+        self._splitter.addWidget(self._log_box)
+        self._splitter.setStretchFactor(1, 0)
 
     def _group(self, name):
         if name not in self._groups:
             box = QtWidgets.QGroupBox(name)
             form = QtWidgets.QFormLayout(box)
-            if self._log_box is not None:
-                self._layout.insertWidget(self._layout.indexOf(self._log_box), box)
-            else:
-                self._layout.addWidget(box)
+            # Before the trailing stretch, so groups stay packed at the top.
+            self._content_layout.insertWidget(self._content_layout.count() - 1, box)
             self._groups[name] = (box, form)
         return self._groups[name]
+
+    def _fit_width(self):
+        """Make the scroll area wide enough that no row needs a horizontal
+        scroll bar; only the vertical direction scrolls."""
+        bar = self._scroll.verticalScrollBar().sizeHint().width()
+        self._scroll.setMinimumWidth(self._content.minimumSizeHint().width() + bar)
+
+    def _fit_to_screen(self):
+        """Open at the height the rows need, but no taller than most of the
+        screen; the rows scroll and the window can be resized freely."""
+        self._fit_width()
+        rows = self._content.sizeHint().height()
+        log = self._log_box.sizeHint().height() if self._log_box is not None else 0
+        wanted = self._layout.sizeHint().height() - self._scroll.sizeHint().height() + rows + log
+        screen = self.screen() or QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            wanted = min(wanted, int(screen.availableGeometry().height() * SCREEN_FRACTION))
+        self.resize(max(self.sizeHint().width(), self._scroll.minimumWidth()), wanted)
+        if self._log_box is not None:
+            log_height = min(log, max(LOG_MIN_HEIGHT, wanted // 4))
+            self._splitter.setSizes([max(1, wanted - log_height), log_height])
 
     def _place(self, row, doc=""):
         _box, form = self._group(row.group)

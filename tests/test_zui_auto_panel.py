@@ -265,8 +265,22 @@ class QtTestCase(unittest.TestCase):
         self.flush()
 
     def group_titles(self, panel):
-        layout = panel.layout()
-        boxes = [layout.itemAt(i).widget() for i in range(layout.count())]
+        """Group box titles in on-screen order: the connection box, the
+        groups inside the scroll area, then the device log."""
+
+        def widgets_of(layout):
+            return [layout.itemAt(i).widget() for i in range(layout.count())]
+
+        boxes = []
+        for widget in widgets_of(panel.layout()):
+            if isinstance(widget, QtWidgets.QSplitter):
+                for part in (widget.widget(i) for i in range(widget.count())):
+                    if isinstance(part, QtWidgets.QScrollArea):
+                        boxes += widgets_of(part.widget().layout())
+                    else:
+                        boxes.append(part)
+            else:
+                boxes.append(widget)
         return [box.title() for box in boxes if isinstance(box, QtWidgets.QGroupBox)]
 
 
@@ -676,6 +690,31 @@ class CustomizationTests(PanelTestCase):
         panel.show()
         panel.hide()
         self.assertTrue(panel.isHidden())
+
+
+class LayoutTests(PanelTestCase):
+    def test_a_long_panel_scrolls_and_the_window_can_shrink(self):
+        panel = self.make_panel()
+        for index in range(60):
+            panel.add(QtWidgets.QLabel(f"extra row {index}"), "Extras")
+        scroll = self.part(panel, QtWidgets.QScrollArea, "parameters_scroll")
+        content_height = scroll.widget().minimumSizeHint().height()
+        self.assertGreater(content_height, 600)
+        self.assertLess(panel.minimumSizeHint().height(), 400)
+        panel.show()
+        panel.resize(panel.width(), 400)
+        self.app.processEvents()
+        self.assertEqual(panel.height(), 400)
+        self.assertTrue(scroll.verticalScrollBar().maximum() > 0)
+
+    def test_rows_and_added_groups_live_in_the_scroll_area(self):
+        panel = self.make_panel()
+        scroll = self.part(panel, QtWidgets.QScrollArea, "parameters_scroll")
+        extra = panel.add(QtWidgets.QLabel("extra"), "Extras")
+        self.assertTrue(scroll.widget().isAncestorOf(panel.widget_for("bias")))
+        self.assertTrue(scroll.widget().isAncestorOf(extra))
+        self.assertFalse(scroll.widget().isAncestorOf(panel.log_view))
+        self.assertFalse(scroll.widget().isAncestorOf(panel.address_edit))
 
 
 class EventBridgeTests(QtTestCase):
