@@ -96,6 +96,16 @@ python -B -m unittest -v tests.test_zcore_runner tests.test_zcore_runner_ramps t
 - Proves (PR 5, `tests/test_zcore_runner_ramps.py`): ramps write equal steps inside the limits with one `Progress` per step and start from the read value; a start outside the limit is refused at the first step; `int` ramps skip repeated values; slow I/O never makes steps larger; a long ramp is not timed out while it makes progress, but a step that times out ends it and nothing more is written; a driver error names the last written value; a ramp rate read from another parameter must be positive; `cancel()` stops a ramp with the last written value; `force_stop()` calls `stop_hardware()` while a driver call is in progress, answers a slow array read at once, drops every queued operation, reports where a ramp stopped and then applies safe values and reads again; polls run only while connected, never build a backlog, nest pause/resume, pause during scans (with `ScanAdmission` events), and a repeated poll failure is logged once; disconnect and shutdown write safe values (ramped) before disconnecting and log a failed one; X, Y, R read in sequence is one hardware read, per source and within the cache age; `wait_stable` succeeds, times out without a device fault, is cancelled, and ends on a failed read.
 - Does not prove: anything with Qt, panels, the bridge, or a real driver. Before each Runner PR the threaded tests were run 50 times in a row and again with several copies in parallel on Linux.
 
+### Qt layer tests (event bridge and AutoPanel)
+
+```powershell
+python -B -m unittest -v tests.test_zui_auto_panel tests.test_device_log
+```
+
+- Hardware: none; offscreen Qt, a fake Runner that records calls, and the real Runner with a fake driver. No device package is imported.
+- Proves ([ADR 004](decisions/004-declarative-device-sdk.md), decision 6): one widget per declaration type with the declared range, unit suffix and combo labels (values are sent); groups, `order`, and `hidden` parameters absent; buttons submit `Source.PANEL` operations and return at once, also when the future never completes or the real driver call is held; events published on worker threads update labels on the GUI thread, in order; editors are filled from the Runner's own reads but not from polls; failed results are logged once; "state unknown" shows in the state line and the log; a scan (`ScanAdmission`, or `runner.in_scan` at build) disables write controls and actions while reads and Stop stay enabled; ramp Stop calls `cancel`, long-action Stop calls `force_stop` off the GUI thread; `add`, `hide`, `widget_for`; the bridge unsubscribes on `close()` and on deletion; connect, set and read through the real Runner queue; the shared device-log helper.
+- Does not prove: ramps, `cancel` and `force_stop` of the real Runner (phase 1, PR 5), the bridge adapter (PR 7), or the panel on Windows with a real device. Before the PR the tests were run 20 times in a row on Linux.
+
 ### Registry and workbook expectations
 
 ```powershell
