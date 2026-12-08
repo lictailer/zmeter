@@ -37,7 +37,7 @@ from zcore.events import (
     ValueChanged,
 )
 from zcore.results import Result
-from zcore.runner import DeviceState, Operation, ResultFuture, Runner, Source
+from zcore.runner import DeviceState, Operation, ResultFuture, Runner, Source, StopReport
 from zui.auto_panel import AutoPanel
 from zui.event_bridge import QtEventBridge
 
@@ -224,7 +224,7 @@ class FakeRunner:
         self.force_stops.append(threading.current_thread())
         self.force_stop_entered.set()
         self.force_stop_release.wait(WAIT_S)
-        return "amplitude stopped at 0.3 V"
+        return StopReport(hardware=Result.ok(), stopped={"amplitude": 0.3})
 
     @property
     def operations(self):
@@ -580,7 +580,7 @@ class EventTests(PanelTestCase):
         self.button(panel, "home_stop").click()
         self.flush()
         self.runner.force_stop_release.set()
-        self.wait_until(lambda: "Force stop done: amplitude stopped at 0.3 V" in self.log_text(panel))
+        self.wait_until(lambda: "Force stop done: stop_hardware: ok; ramps stopped at amplitude=0.3" in self.log_text(panel))
         self.assertEqual(len(self.runner.force_stops), 1)
         # The action ends (cancelled by the stop): busy off, button back.
         self.runner.complete(0, Result.cancelled(reason="force stop"))
@@ -822,6 +822,41 @@ class RealRunnerTests(PanelTestCase):
         self.wait_until(lambda: "reset() done (panel)" in self.log_text(panel))
         self.assertIn(("set_reference_file", Path("maps/ref.csv")), self.driver.calls)
         self.assertIn(("reset",), self.driver.calls)
+
+    def connect_real(self, panel):
+        self.part(panel, QtWidgets.QLineEdit, "address").setText("SIM::1")
+        self.button(panel, "connect").click()
+        state = self.part(panel, QtWidgets.QLabel, "state")
+        self.wait_until(lambda: state.text() == "State: idle", message=state.text())
+
+    def test_ramp_progress_and_stop_with_the_real_runner(self):
+        panel = self.make_real_panel()
+        self.connect_real(panel)
+        progress = self.part(panel, QtWidgets.QProgressBar, "amplitude_progress")
+        self.part(panel, QtWidgets.QDoubleSpinBox, "amplitude_editor").setValue(1.0)
+        self.button(panel, "amplitude_set").click()  # 0.5 V/s: about 2 s
+        self.wait_until(lambda: progress.value() > 0, message="no ramp progress")
+        self.button(panel, "amplitude_stop").click()
+        self.wait_until(lambda: "Ramp of amplitude stopped at" in self.log_text(panel), message=self.log_text(panel))
+        self.assertLess(progress.value(), 1000)
+
+    def test_scan_admission_from_the_real_runner_locks_writes(self):
+        panel = self.make_real_panel()
+        self.connect_real(panel)
+        bias_set = self.button(panel, "bias_set")
+        bias_read = self.button(panel, "bias_read")
+        self.assertTrue(self.runner.begin_scan())
+        self.wait_until(lambda: not bias_set.isEnabled())
+        self.assertTrue(bias_read.isEnabled())
+        self.runner.end_scan()
+        self.wait_until(lambda: bias_set.isEnabled())
+
+    def test_long_action_stop_force_stops_the_real_runner(self):
+        panel = self.make_real_panel()
+        self.connect_real(panel)
+        self.button(panel, "home_stop").click()
+        self.wait_until(lambda: "Force stop done" in self.log_text(panel), message=self.log_text(panel))
+        self.assertIn(("stop_hardware",), self.driver.calls)
 
     def test_not_connected_is_logged_from_the_result(self):
         panel = self.make_real_panel()

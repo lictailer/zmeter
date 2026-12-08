@@ -637,7 +637,14 @@ def _force_stop_worker(runner, post):
     except Exception as exc:
         post(_ForceStopDone(ERROR, f"Force stop failed: {type(exc).__name__}: {exc}"))
     else:
-        post(_ForceStopDone(INFO, f"Force stop done: {report}"))
+        parts = [f"stop_hardware: {report.hardware.status.value}"]
+        if report.stopped:
+            parts.append("ramps stopped at " + ", ".join(f"{n}={v!r}" for n, v in report.stopped.items()))
+        if not report.quiesced:
+            parts.append("a driver call did not end in time")
+        if report.safe is not None:
+            parts.append("safe values queued")
+        post(_ForceStopDone(INFO if report.hardware.is_ok else WARNING, "Force stop done: " + "; ".join(parts)))
 
 
 def _formatter(unit=None, choice=None):
