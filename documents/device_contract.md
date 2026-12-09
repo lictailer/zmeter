@@ -190,9 +190,9 @@ phase 5.
    and only the standard actions the instrument supports.
 4. Add Qt-free tests in `devices/<device>/tests/` with a fake driver behind a
    real `Runner`, following `devices/sim_device/tests/`.
-5. Register the device as above, add its driver ID to
-   `tests/registry_expectations.py`, and add its Guide row (and, if wanted, a
-   disabled Devices row) to the workbook by hand in Excel; see
+5. Register the device as above and add its driver ID to
+   `tests/registry_expectations.py`. The workbook is frozen, so a new driver
+   needs no Guide or Devices row; see
    [testing.md](testing.md#registry-and-workbook-expectations).
 6. Review the `scan_range_limits.json` entries for the device's labels: each
    scan limit lies inside the declared device limit.
