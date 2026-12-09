@@ -5,8 +5,8 @@ down to the first blank cell. Do not edit the workbook with openpyxl: it drops
 the checkbox cells.
 
 The workbook is frozen (v2 phase 2, decision 11). Its Guide lists exactly
-``WORKBOOK_DRIVER_IDS``; a driver registered after the freeze (``sim_device``
-and every later one) needs no Guide or Devices row. The JSON device config
+``WORKBOOK_DRIVER_IDS``; a driver registered after the freeze (``breakout_4x8``,
+``sim_device`` and every later one) needs no Guide or Devices row. The JSON device config
 replaces the workbook, which is deleted in phase 2 call 5.
 """
 from pathlib import Path
@@ -130,6 +130,7 @@ class DeviceConfigWorkbookTests(unittest.TestCase):
     def test_drivers_registered_after_the_freeze_need_no_row(self):
         later = [driver for driver in DRIVER_IDS if driver not in WORKBOOK_DRIVER_IDS]
         self.assertIn("sim_device", later)
+        self.assertIn("breakout_4x8", later)
         # The shipped workbook still loads although these drivers have no row.
         profile = load_profile(WORKBOOK_PATH, driver_specs=build_default_registry().config_specs)
         self.assertTrue(profile.devices)

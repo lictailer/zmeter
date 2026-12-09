@@ -804,6 +804,25 @@ def nema11_stepper_registration() -> DriverRegistration:
     )
 
 
+def breakout_4x8_registration() -> DriverRegistration:
+    """4x8 relay breakout box (protocol-3 firmware); connecting sends no relay command."""
+    return DriverRegistration(
+        config_spec=DriverConfigSpec(driver_id="breakout_4x8", connection_fields={"address": _address_spec()}),
+        factory=_widget_factory("devices.breakout_4x8.breakout_main", "Breakout4x8"),
+        configure_instance=lambda instance, connection: _prefill_text(instance, "address_lineEdit", connection),
+        connect=lambda instance, connection, _timeout_ms: instance.logic.connect(_connection_address(connection)),
+        startup_connect=lambda instance, connection, _timeout_ms: (
+            None if instance.request_connect(_connection_address(connection)) else False),
+        disconnect=lambda instance: _call_logic(instance, "disconnect"),
+        start_scan=lambda instance: _call(instance, "start_scan"),
+        stop_scan=lambda instance: _call(instance, "stop_scan"),
+        force_stop=lambda instance: _call(instance, "force_stop"),
+        terminate=lambda instance: _terminate_with_true_result(instance, "terminate_dev"),
+        is_connected=lambda instance: bool(instance.logic.connected),
+        is_busy=lambda instance: bool(instance.logic.is_busy()),
+    )
+
+
 def _andor_connect(instance, connection, timeout_ms: int) -> bool:
     """Bounded connect: camera (required) and spectrograph (optional)."""
     return instance.connect(_connection_address(connection), timeout_ms) is True
@@ -848,6 +867,7 @@ def phase2_device_registrations() -> tuple[DriverRegistration, ...]:
         arduino_steppers_registration(),
         nema11_stepper_registration(),
         andor_registration(),
+        breakout_4x8_registration(),
     )
 
 
