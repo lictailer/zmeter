@@ -1,4 +1,5 @@
 """PyQt6 reference-map and auto-position panel. All instrument I/O is in workers."""
+from html import escape as html_escape
 import json
 
 import numpy as np
@@ -7,7 +8,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from core.measurement_io import RouterIO
 from core.measurement_widgets import ChannelPicker
 from zui.device_log import append_device_log, configure_device_log
-from .position_engine import MapSettings, PositionSettings, RegistrationSettings
+from .position_engine import METHOD_HELP, METHOD_LABELS, MapSettings, PositionSettings, RegistrationSettings
 from .position_logic import AutoPositionLogic
 
 
@@ -189,6 +190,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         actions.addWidget(self._button("Save setup", self._save_setup))
         actions.addWidget(self._button("Load setup", self._load_setup))
         outer.addLayout(actions)
+        outer.addWidget(self._last_run_box())
         self.status = QtWidgets.QLabel("Connect X/Y actuators and input in their own panels. Choose a directory, acquire or load a reference map.")
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
@@ -201,8 +203,14 @@ class AutoPositionMain(QtWidgets.QWidget):
         self.logic.sig_result.connect(self._result_changed)
         self.logic.sig_status.connect(self._status)
         self.logic.sig_error.connect(self._error)
+        self.logic.sig_last_run.connect(self._last_run_changed)
         self.reference_view.sig_point.connect(self._pick_point)
         self.method.currentIndexChanged.connect(self._method_fields)
+        self.advanced.toggled.connect(self._method_fields)
+        self.fields["registration.max_shift_percent"].valueChanged.connect(self._shift_limit_hint)
+        for key in ("map.x_min", "map.x_max", "map.y_min", "map.y_max"):
+            self.fields[key].valueChanged.connect(self._shift_limit_hint)
+        self._shift_limit_hint()
         self._set_busy(False)
 
     def _button(self, text, callback):
@@ -268,39 +276,49 @@ class AutoPositionMain(QtWidgets.QWidget):
         for key, label in (("settle_s", "Settle after XY positioning (s)"), ("sample_interval_s", "Between input readings (s)")):
             self._number(form, "map." + key, label, getattr(g, key), low=0)
         self._number(form, "map.samples", "Input readings per pixel", g.samples, 1, 1000, True)
-        self._note(form, "Reference maps are immutable saved copies. Click the reference image to pick a point, then explicitly save the edited point. "
-                   "X/Y use their selected devices' native units. Change geometry/channels only by acquiring a new matching reference. "
-                   "The input can be any numeric readable channel. Device/global limits remain enforced; there is no extra physical-limit copy here.")
+        self._note(form, "To change the point: click the reference image, then press Save edited point (no motion). "
+                   "Changing the map or channels needs a new reference.")
 
     def _position_tab(self):
         form = self._tab("Auto Position")
+        self.position_form = form
+        self._note(form, "<b>How it works:</b> each trigger (scan or button) scans the map and compares it with the reference. "
+                   "If the match is accepted, the spot moves to the corrected point. If it is rejected, the spot moves to the "
+                   "last good point (or the reference point if there is none yet) and the scan continues. "
+                   "Only Stop or a device/saving error stops the scan.")
         self.method = QtWidgets.QComboBox()
-        for label, key in (("Subpixel phase correlation (default)", "phase"),
-                           ("Subpixel intensity cross-correlation", "intensity"),
-                           ("Bounded normalized overlap correlation", "normalized")):
-            self.method.addItem(label, key)
-        form.addRow("Translation technique", self.method)
-        self.preprocessing = QtWidgets.QComboBox()
-        self.preprocessing.addItem("Mean-subtracted, standardized intensity", "intensity")
-        self.preprocessing.addItem("Gradient magnitude (edges)", "gradient")
-        form.addRow("Features used for registration", self.preprocessing)
-        self.hann = QtWidgets.QCheckBox("Hann window for FFT registration")
-        form.addRow(self.hann)
+        for key in ("intensity", "normalized", "phase"):
+            self.method.addItem(METHOD_LABELS[key], key)
+        form.addRow("Matching method", self.method)
+        self.method_help = QtWidgets.QLabel()
+        self.method_help.setWordWrap(True)
+        self.method_help.setStyleSheet("color: #555555")
+        form.addRow("", self.method_help)
         r = RegistrationSettings()
+        self._number(form, "registration.max_shift_percent", "Maximum accepted shift (% of map width / height)",
+                     r.max_shift_percent, 0.1, 49.9)
+        self.fields["registration.max_shift_percent"].setDecimals(1)
+        self.shift_hint = QtWidgets.QLabel()
+        self.shift_hint.setStyleSheet("color: #555555")
+        form.addRow("", self.shift_hint)
+        self._number(form, "registration.minimum_correlation", "Minimum match correlation (0 to 1)", r.minimum_correlation, 0, 1)
+        self.fields["registration.minimum_correlation"].setDecimals(3)
+        self.fields["registration.minimum_correlation"].setSingleStep(0.05)
+        self.advanced = QtWidgets.QCheckBox("Show advanced matching settings")
+        form.addRow(self.advanced)
+        self.preprocessing = QtWidgets.QComboBox()
+        self.preprocessing.addItem("Map values (standardized)", "intensity")
+        self.preprocessing.addItem("Edges (gradient; try if brightness changes)", "gradient")
+        form.addRow("Compare", self.preprocessing)
+        self.hann = QtWidgets.QCheckBox("Hann window (FFT methods)")
+        form.addRow(self.hann)
         for key, label, low, high, integer in (
-            ("upsample", "FFT subpixel upsample factor", 1, 100, True),
+            ("upsample", "Subpixel refinement factor (FFT methods)", 1, 100, True),
             ("smoothing_sigma", "Gaussian smoothing sigma (pixels; 0 = off)", 0, 20, False),
-            ("max_shift_x", "Maximum accepted X displacement (X native unit)", 1e-9, 1e9, False),
-            ("max_shift_y", "Maximum accepted Y displacement (Y native unit)", 1e-9, 1e9, False),
-            ("minimum_overlap", "Minimum overlapping image fraction", 0.01, 1, False),
-            ("minimum_correlation", "Minimum aligned correlation", 0, 1, False),
-            ("minimum_peak_margin", "Normalized search: minimum separated-peak margin", 0, 1, False),
+            ("minimum_overlap", "Minimum overlapping map fraction", 0.01, 1, False),
+            ("minimum_peak_margin", "Sliding search: minimum peak margin", 0, 1, False),
         ):
             self._number(form, "registration." + key, label, getattr(r, key), low, high, integer)
-        self._note(form, "Each run scans the SAME grid/channels as the fixed reference. Registration estimates translation only, not rotation, scale or deformation. "
-                   "Corrected point = original reference point + measured feature displacement. Repeated runs do not add the same shift again. "
-                   "Insufficient features, poor correlation/overlap, excessive shift or a point outside the map rejects the final positioning move. "
-                   "Stop/error leaves completed commands in place; no automatic return move or device disconnect occurs. Getters report commanded points, not independent position feedback.")
 
     def read_settings(self):
         groups = {"map": {}, "registration": {}}
@@ -333,11 +351,65 @@ class AutoPositionMain(QtWidgets.QWidget):
         self._method_fields()
 
     def _method_fields(self):
-        normalized = self.method.currentData() == "normalized"
-        for key, show in (("registration.upsample", not normalized), ("registration.minimum_peak_margin", normalized)):
-            field = self.fields[key]
-            field.parentWidget().layout().setRowVisible(field, show)
-        self.hann.setVisible(not normalized)
+        method = self.method.currentData()
+        normalized = method == "normalized"
+        advanced = self.advanced.isChecked()
+        self.method_help.setText(METHOD_HELP.get(method, ""))
+        form = self.position_form
+        for key, show in (("registration.upsample", advanced and not normalized),
+                          ("registration.smoothing_sigma", advanced),
+                          ("registration.minimum_overlap", advanced),
+                          ("registration.minimum_peak_margin", advanced and normalized)):
+            form.setRowVisible(self.fields[key], show)
+        form.setRowVisible(self.preprocessing, advanced)
+        form.setRowVisible(self.hann, advanced and not normalized)
+
+    def _shift_limit_hint(self, *_):
+        percent = self.fields["registration.max_shift_percent"].value() / 100.0
+        spans = [self.fields[f"map.{axis}_max"].value() - self.fields[f"map.{axis}_min"].value() for axis in ("x", "y")]
+        units = [self.fields[f"map.{axis}_unit"].text().strip() for axis in ("x", "y")]
+        self.shift_hint.setText(f"= \u00b1{percent * spans[0]:.4g} {units[0]} in X, \u00b1{percent * spans[1]:.4g} {units[1]} in Y")
+
+    def _last_run_box(self):
+        box = QtWidgets.QGroupBox("Last auto-position run (scan or button)")
+        layout = QtWidgets.QVBoxLayout(box)
+        self.last_run_label = QtWidgets.QLabel("No auto-position run yet.")
+        self.last_run_label.setWordWrap(True)
+        self.last_run_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.last_run_label)
+        return box
+
+    LAST_RUN_STYLES = {
+        "complete": ("OK", "#d9f2d9", "Moved to the corrected point."),
+        "fallback": ("FALLBACK", "#ffe7b3", "Match rejected; moved to the {source}. Scan continued."),
+        "stopped": ("STOPPED", "#f8d0d0", "Stopped by the user; no final move."),
+        "error": ("ERROR", "#f8d0d0", "Device or saving error; the scan stops."),
+    }
+
+    def _last_run_changed(self, run):
+        title, color, meaning = self.LAST_RUN_STYLES.get(run["outcome"], self.LAST_RUN_STYLES["error"])
+        meaning = meaning.format(source=(run.get("fallback_source") or "").replace("_", " "))
+        ux, uy = run.get("units") or ("", "")
+        lines = [f"<b>{title}</b> &nbsp; {run['time']} &nbsp; (triggered by {run['trigger']}) &nbsp; {meaning}"]
+        if run.get("message"):
+            lines.append("Reason: " + html_escape(run["message"]))
+        if run.get("shift_x") is not None:
+            lines.append(f"Measured shift: X {run['shift_x']:+.4g} {ux}, Y {run['shift_y']:+.4g} {uy}; "
+                         f"correlation {run['correlation']:.3f}")
+        if run.get("point") is not None:
+            lines.append(f"Spot now at: X {run['point'][0]:.6g} {ux}, Y {run['point'][1]:.6g} {uy}")
+        elif run.get("last_commands"):
+            cmds = run["last_commands"]
+            lines.append(f"Spot left at last map command: X {cmds.get('x', float('nan')):.6g} {ux}, "
+                         f"Y {cmds.get('y', float('nan')):.6g} {uy}")
+        if run.get("folder"):
+            lines.append("Folder: " + html_escape(run["folder"]))
+        self.last_run_label.setText("<br>".join(lines))
+        if run.get("point") is not None and self.current_view.image is not None:
+            self.current_view.point = tuple(run["point"])
+            self.current_view.title = f"{title}: spot at ({run['point'][0]:.6g}, {run['point'][1]:.6g})"
+            self.current_view.update()
+        self.last_run_label.setStyleSheet(f"background: {color}; color: black; padding: 4px")
 
     def _submit(self, operation, *args):
         try:

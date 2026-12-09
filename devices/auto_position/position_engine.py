@@ -11,6 +11,31 @@ class PositionStopped(RuntimeError):
     pass
 
 
+class RegistrationRejected(ValueError):
+    """The maps were compared, but the match failed an acceptance check.
+
+    ``measured`` keeps what was measured (shift, correlation, overlap) so the
+    panel and run.json can show why the run fell back.
+    """
+
+    def __init__(self, message, measured=None):
+        super().__init__(message)
+        self.measured = dict(measured or {})
+
+
+# Plain-language names for the translation techniques, shown in the panel.
+METHOD_LABELS = {
+    "intensity": "Cross-correlation (recommended)",
+    "normalized": "Sliding search (slower, small maps)",
+    "phase": "Phase correlation (beta.5 default; can under-report small shifts)",
+}
+METHOD_HELP = {
+    "intensity": "Compares the whole new map with the reference using an FFT cross-correlation, with subpixel refinement. Fast for any map size.",
+    "normalized": "Slides the new map over the reference one pixel at a time inside the allowed shift and picks the best match. Robust, but slow for large maps.",
+    "phase": "FFT phase correlation. On smooth maps it can report small shifts too low; kept for comparison with beta.5.",
+}
+
+
 def checkpoint(stop):
     if stop.is_set():
         raise PositionStopped("Auto-position stopped; outputs remain at their last completed commands")
@@ -75,16 +100,22 @@ class MapSettings:
 
 @dataclass(frozen=True)
 class RegistrationSettings:
-    method: str = "phase"
+    method: str = "intensity"
     upsample: int = 20
     preprocessing: str = "intensity"
     smoothing_sigma: float = 0.0
     hann_window: bool = False
-    max_shift_x: float = 0.02
-    max_shift_y: float = 0.02
+    # Largest accepted shift on each axis, as a percentage of that axis's map
+    # span (field of view). 25 means a quarter of the map width/height.
+    max_shift_percent: float = 25.0
     minimum_overlap: float = 0.5
     minimum_correlation: float = 0.6
     minimum_peak_margin: float = 0.01  # Bounded normalized-correlation method.
+
+    def max_shift(self, geometry, axis):
+        """Largest accepted shift along ``axis`` ("x" or "y") in native units."""
+        span = getattr(geometry, axis + "_max") - getattr(geometry, axis + "_min")
+        return self.max_shift_percent / 100.0 * span
 
     def validate(self, geometry):
         if self.method not in ("phase", "intensity", "normalized"):
@@ -94,16 +125,13 @@ class RegistrationSettings:
         count(self.upsample, "Subpixel upsample factor", 1, 100)
         if type(self.hann_window) is not bool or not 0 <= finite(self.smoothing_sigma, "Smoothing sigma") <= 20:
             raise ValueError("Invalid smoothing/window option")
-        for name in ("x", "y"):
-            maximum = finite(getattr(self, "max_shift_" + name), "Maximum shift")
-            span = getattr(geometry, name + "_max") - getattr(geometry, name + "_min")
-            if not 0 < maximum < span / 2:
-                raise ValueError("Maximum accepted X/Y shifts must be positive and smaller than half the map span")
+        if not 0 < finite(self.max_shift_percent, "Maximum shift (%)") < 50:
+            raise ValueError("Maximum accepted shift must be above 0% and below 50% of the map size")
         if self.method == "normalized":
-            lx = math.floor(self.max_shift_x / ((geometry.x_max - geometry.x_min) / (geometry.x_points - 1)) + 1e-9)
-            ly = math.floor(self.max_shift_y / ((geometry.y_max - geometry.y_min) / (geometry.y_points - 1)) + 1e-9)
+            lx, ly = search_limits(self, geometry)
             if (2 * ly + 1) * (2 * lx + 1) > 10000:
-                raise ValueError("Normalized search exceeds 10000 candidates; reduce shift bounds or map resolution")
+                raise ValueError("Sliding search would test more than 10000 shifts; lower the maximum shift (%), "
+                                 "use fewer map pixels, or choose Cross-correlation")
         for name in ("minimum_overlap", "minimum_correlation", "minimum_peak_margin"):
             if not 0 <= finite(getattr(self, name), name) <= 1:
                 raise ValueError(f"{name} must be between 0 and 1")
@@ -132,7 +160,12 @@ class PositionSettings:
     def from_dict(cls, data):
         if data.get("schema_version") != 1 or set(data) != {"schema_version", "map", "registration", "point", "directory"}:
             raise ValueError("Auto-position setup schema 1 is required")
-        result = cls(MapSettings.from_dict(data["map"]), RegistrationSettings(**data["registration"]),
+        registration = dict(data["registration"])
+        # Setups saved before this patch store absolute max_shift_x/y limits.
+        # They are dropped; the percentage limit (default 25%) applies instead.
+        registration.pop("max_shift_x", None)
+        registration.pop("max_shift_y", None)
+        result = cls(MapSettings.from_dict(data["map"]), RegistrationSettings(**registration),
                      tuple(data["point"]), data["directory"])
         result.validate()
         return result
@@ -165,6 +198,14 @@ class ReferenceMap:
         result.validate()
         image.setflags(write=False)
         return result
+
+
+def search_limits(settings, geometry):
+    """Whole-pixel search half-widths (X, Y) for the sliding search."""
+    dx = (geometry.x_max - geometry.x_min) / (geometry.x_points - 1)
+    dy = (geometry.y_max - geometry.y_min) / (geometry.y_points - 1)
+    return (math.floor(settings.max_shift(geometry, "x") / dx + 1e-9),
+            math.floor(settings.max_shift(geometry, "y") / dy + 1e-9))
 
 
 def valid_image(data):
@@ -222,7 +263,7 @@ def _normalized_search(reference, moving, limits, settings, stop):
     others = scores.copy()
     others[max(0, row - 1):row + 2, max(0, col - 1):col + 2] = -np.inf
     if np.isfinite(others).any() and scores[row, col] - np.max(others) < settings.minimum_peak_margin:
-        raise ValueError("Normalized correlation peak is ambiguous; review features, preprocessing or peak margin")
+        raise RegistrationRejected("Sliding-search peak is ambiguous; the map may lack distinct features")
     def refine(values, index):
         if not 0 < index < len(values) - 1:
             return 0.0
@@ -254,8 +295,8 @@ def register_maps(reference, current, settings, stop):
     dy = (geometry.y_max - geometry.y_min) / (geometry.y_points - 1)
     checkpoint(stop)
     if settings.method == "normalized":
-        sy, sx = _normalized_search(a, b, (math.floor(settings.max_shift_y / dy + 1e-9),
-                                         math.floor(settings.max_shift_x / dx + 1e-9)), settings, stop)
+        lx, ly = search_limits(settings, geometry)
+        sy, sx = _normalized_search(a, b, (ly, lx), settings, stop)
     else:
         from skimage.registration import phase_cross_correlation
         aa, bb = a, b
@@ -269,10 +310,22 @@ def register_maps(reference, current, settings, stop):
     # Registration reports the shift APPLIED TO THE IMAGE to align it. Feature
     # drift, and hence the required native-coordinate target change, is opposite.
     shift_x, shift_y = -sx * dx, -sy * dy
-    if abs(shift_x) > settings.max_shift_x + 1e-12 or abs(shift_y) > settings.max_shift_y + 1e-12:
-        raise ValueError("Detected translation exceeds the configured maximum shift")
     correlation, overlap = _overlap_score(a, b, sy, sx)
-    if overlap < settings.minimum_overlap or correlation < settings.minimum_correlation:
-        raise ValueError(f"Registration rejected: correlation {correlation:.4g}, overlap {overlap:.4g}")
-    point = geometry.point((reference.point[0] + shift_x, reference.point[1] + shift_y))
+    measured = {"shift_x": shift_x, "shift_y": shift_y, "correlation": correlation, "overlap": overlap}
+    for axis, value in (("x", shift_x), ("y", shift_y)):
+        limit = settings.max_shift(geometry, axis)
+        if abs(value) > limit + 1e-12:
+            unit = getattr(geometry, axis + "_unit")
+            raise RegistrationRejected(
+                f"Shift {axis.upper()} {value:+.4g} {unit} is larger than the limit \u00b1{limit:.4g} {unit} "
+                f"({settings.max_shift_percent:g}% of the map)", measured)
+    if overlap < settings.minimum_overlap:
+        raise RegistrationRejected(f"Overlap {overlap:.3f} is below the minimum {settings.minimum_overlap:g}", measured)
+    if correlation < settings.minimum_correlation:
+        raise RegistrationRejected(
+            f"Match correlation {correlation:.3f} is below the minimum {settings.minimum_correlation:g}", measured)
+    try:
+        point = geometry.point((reference.point[0] + shift_x, reference.point[1] + shift_y))
+    except ValueError as exc:
+        raise RegistrationRejected(f"Corrected point is outside the map ({exc})", measured) from exc
     return PositionResult(sy, sx, shift_x, shift_y, point, correlation, overlap)

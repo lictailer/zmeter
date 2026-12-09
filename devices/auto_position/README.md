@@ -5,6 +5,29 @@ DAQ/stage/input connection and performs no instrument discovery on construction.
 The profile address is blank and startup connection is disabled. Connect the
 selected physical devices in their own panels first.
 
+## Fallback and last-run status (beta.5 hot patch, in release/beta since v1.0-beta.6)
+
+- **One rule for every trigger (scan or button):** scan the map and compare it
+  with the reference. Accepted match: move to the corrected point. Rejected
+  match (shift too large, low correlation, flat map, point outside the map):
+  move to the **last good point** for this reference (the reference point if
+  no run has succeeded yet) and let the scan continue. Only Stop or a
+  device/saving error stops the scan.
+- **Maximum shift is a percentage** of the map width/height (default 25%,
+  must be below 50%). Setups saved before the patch drop their absolute
+  `max_shift_x/y` values and use the percentage instead.
+- **Matching method** has three plain choices: Cross-correlation
+  (recommended, new default), Sliding search, and Phase correlation (the old
+  default, which under-reported small shifts on smooth maps). Other matching
+  settings are under "Show advanced matching settings".
+- **Last auto-position run** box in the panel shows OK / FALLBACK / STOPPED /
+  ERROR, the reason, measured shift, correlation, where the spot is now and the
+  run folder. `run.json` records status `fallback` with a `fallback` block.
+- New getter `status`: 1 = OK, 0 = fallback, -1 = error/stopped, NaN = no run
+  yet. Getters never raise: `x`/`y` give the point commanded by the last run
+  (corrected or fallback); `shift_x`, `shift_y`, `correlation` are NaN unless
+  the last run was accepted. The setter returns 1 (OK) or 0 (fallback).
+
 ## Operator workflow
 
 1. Choose a results directory. All reference and positioning runs create unique
@@ -70,16 +93,17 @@ Source and method limitations:
 All methods support standardized intensity or gradient magnitude preprocessing,
 optional Gaussian smoothing (sigma in pixels). FFT methods optionally use a Hann
 window. Alignment is checked on processed, **non-wrapped** overlap using Pearson
-correlation. Defaults: correlation >= 0.6, overlap >= 0.5, maximum native-coordinate
-shift 0.02 per axis. Maximum shifts must be smaller than half their map spans.
+correlation. Defaults: correlation >= 0.6, overlap >= 0.5, maximum shift 25% of
+the map span per axis (must be below 50%).
 The normalized method's separated-peak margin defaults to 0.01. These are visible,
 editable acceptance settings, not proof that a reference is unique or invariant.
 
 The image model is **translation only**. Rotation, magnification changes,
 deformation, illumination changes, repeated patterns and featureless maps can
 make registration unreliable. Gradient features can help with some intensity
-changes; they do not solve arbitrary changes. A failed match raises a scan error
-and does not command a final corrected point. There is no silent method fallback,
+changes; they do not solve arbitrary changes. A failed match does not command a
+corrected point; it moves to the last good point instead (see the fallback
+section above). There is no silent method fallback,
 automatic window expansion or reference replacement.
 
 ## Coordinates and fixed-reference behavior
@@ -120,11 +144,12 @@ An inner measurement that explicitly writes these same X/Y channels will replace
 the corrected point normally; leave them untouched if measuring at that point.
 
 The numeric `position` setter accepts any finite numeric value (including 0);
-its magnitude/sign are ignored. It returns 1 after successful positioning and
-saving; failure propagates instead of reporting success. NaN retains the scan
-engine's existing skip semantics. Getters `x`, `y`, `shift_x`, `shift_y` and
-`correlation` describe the last successfully completed positioning run. X/Y are
-**commanded coordinates**, not independent actuator position feedback. Underlying
+its magnitude/sign are ignored. It returns 1 after an accepted match and 0
+after a fallback move; Stop and device/saving errors propagate and stop the
+scan. NaN retains the scan engine's existing skip semantics. See the fallback
+section above for the `status`, `x`, `y`, `shift_x`, `shift_y` and
+`correlation` getters. X/Y are **commanded coordinates**, not independent
+actuator position feedback. Underlying
 device setters must implement their required move completion/settling behavior.
 
 ### Relating positioning runs to measurement data
