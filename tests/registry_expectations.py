@@ -48,3 +48,9 @@ LATE_DRIVER_IDS = ("mfli",)
 DECLARATIVE_DRIVER_IDS = ("sim_device",)
 
 DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS + DECLARATIVE_DRIVER_IDS
+
+# The drivers the shipped ``device_config.xlsx`` Guide lists. The workbook is
+# frozen (v2 phase 2, decision 11): a driver registered later needs no Guide or
+# Devices row, because the Excel path is replaced by the JSON device config and
+# deleted in phase 2 call 5. Do not add IDs here.
+WORKBOOK_DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS

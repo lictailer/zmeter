@@ -4,7 +4,7 @@
 
 `sim_device` is the built-in **declarative** mock device (ADR 004, v2 phase 1). It is the reference for writing a device with the declarative device SDK (`zcore.devices`) and replaces the legacy `mockDevice` at the end of v2 phase 5 (ADR 003).
 
-Its registry ID is `sim_device`. It is registered through `zui.bridge.registration.declarative_registration`, so the old core (registry, `DeviceManager`, `MainWindow` discovery, router, setup capture) uses it through the bridge facade, and its panel is the generated `AutoPanel` (`BridgeWidget`). No vendor driver or instrument is involved; any non-empty address is accepted (the shipped workbook row uses `SIM::INSTR`).
+Its registry ID is `sim_device`. It is registered through `zui.bridge.registration.declarative_registration`, so the old core (registry, `DeviceManager`, `MainWindow` discovery, router, setup capture) uses it through the bridge facade, and its panel is the generated `AutoPanel` (`BridgeWidget`). No vendor driver or instrument is involved; any non-empty address is accepted, for example `SIM::INSTR`. The shipped workbook has no `sim_device` row (it is frozen); to try the device, add a row to your local workbook copy with driver `sim_device` and address `SIM::INSTR`.
 
 | File | Role |
 | --- | --- |

@@ -1,9 +1,13 @@
 """Read-only checks of the shipped configuration; never construct instruments.
 
 Rows are looked up by device id and the Guide's accepted driver IDs are read
-down to the first blank cell, so adding a row or a driver does not need a row
-number change here. Do not edit the workbook with openpyxl: it drops the
-checkbox cells.
+down to the first blank cell. Do not edit the workbook with openpyxl: it drops
+the checkbox cells.
+
+The workbook is frozen (v2 phase 2, decision 11). Its Guide lists exactly
+``WORKBOOK_DRIVER_IDS``; a driver registered after the freeze (``sim_device``
+and every later one) needs no Guide or Devices row. The JSON device config
+replaces the workbook, which is deleted in phase 2 call 5.
 """
 from pathlib import Path
 import unittest
@@ -12,6 +16,7 @@ from openpyxl import load_workbook
 
 from core.device_management import build_default_registry
 from core.device_management.config import DEVICE_HEADERS, load_profile
+from tests.registry_expectations import DRIVER_IDS, WORKBOOK_DRIVER_IDS
 
 WORKBOOK_PATH = Path(__file__).resolve().parents[1] / "device_config.xlsx"
 ADDED_DRIVERS = ("attodry", "mc2000b", "spectraphysicsx3_laser", "auto_focus", "arduino_steppers", "auto_position")
@@ -122,21 +127,26 @@ class DeviceConfigWorkbookTests(unittest.TestCase):
             self.assertIn(configurations[driver].connection["address"], (None, ""))
             self.assertIn("run_key", configurations[driver].scan_channels.getters)
 
-    def test_sim_device_has_a_disabled_row(self):
-        # Added by hand in Excel with v2 phase 1 PR 8 (checkbox cells kept).
-        self.assertIn("sim_device_0", self.rows)
-        self.assertEqual(
-            [self.value("sim_device_0", col) for col in range(1, 6)],
-            ["sim_device_0", "sim_device", False, False, "SIM::INSTR"],
-        )
-        profile = load_profile(WORKBOOK_PATH, driver_specs=build_default_registry().config_specs)
-        config = {device.id: device for device in profile.devices}["sim_device_0"]
-        self.assertFalse(config.enabled)
-        self.assertEqual(config.connection["address"], "SIM::INSTR")
+    def test_drivers_registered_after_the_freeze_need_no_row(self):
+        later = [driver for driver in DRIVER_IDS if driver not in WORKBOOK_DRIVER_IDS]
+        self.assertIn("sim_device", later)
+        accepted = set(guide_driver_ids(self.workbook["Guide"]))
+        drivers_in_rows = {self.value(device_id, DRIVER_COLUMN) for device_id in self.rows}
+        for driver in later:
+            with self.subTest(driver=driver):
+                self.assertNotIn(driver, accepted)
+                self.assertNotIn(driver, drivers_in_rows)
 
-    def test_guide_covers_every_registry_driver_and_alias(self):
+    def test_guide_covers_every_frozen_driver_and_alias(self):
         registry = build_default_registry()
-        expected = set(registry.driver_ids) | {alias for spec in registry.config_specs.values() for alias in spec.aliases}
+        # Every frozen driver is still registered; the Guide lists exactly them and their aliases.
+        self.assertLessEqual(set(WORKBOOK_DRIVER_IDS), set(registry.driver_ids))
+        expected = set(WORKBOOK_DRIVER_IDS) | {
+            alias
+            for driver_id, spec in registry.config_specs.items()
+            if driver_id in WORKBOOK_DRIVER_IDS
+            for alias in spec.aliases
+        }
         accepted = guide_driver_ids(self.workbook["Guide"])
         self.assertEqual(set(accepted), expected)
         self.assertEqual(len(accepted), len(set(accepted)))
