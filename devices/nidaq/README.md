@@ -9,7 +9,7 @@ It is separately registered under driver ID `nidaq` with one optional text
 startup-only. For first commissioning keep `connect_on_start=false`; a later
 reviewed `connect_on_start=true` run uses the existing synchronous public
 connection path and records failure without preventing the Main Window from
-opening. Runtime mutation remains disabled.
+opening.
 
 Focused regression tests replace the logic and DAQ layers with fakes; there is no general simulated backend. The hardware layer creates and retains task objects, so hardware validation must explicitly cover cleanup after partial setup.
 

@@ -9,7 +9,7 @@ interpreted as the existing NI device name. The registration is startup-only. Fo
 `connect_on_start=false` and confirm the same NI MAX device name in the existing
 panel; a later reviewed `connect_on_start=true` run uses the same synchronous
 public connection path and records failure without preventing the Main Window
-from opening. Runtime mutation remains disabled.
+from opening.
 
 ## Scan channels
 

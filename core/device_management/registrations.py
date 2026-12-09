@@ -147,7 +147,6 @@ def mock_device_registration() -> DriverRegistration:
         terminate=_mock_terminate,
         is_busy=_mock_is_busy,
         is_connected=_mock_is_connected,
-        runtime_mutation_allowed=True,
     )
 
 

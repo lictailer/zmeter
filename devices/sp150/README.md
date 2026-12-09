@@ -4,7 +4,7 @@
 
 This package integrates an SP150 monochromator through an explicit PyVISA connection. Its transport, scan discovery, bounded move polling, lifecycle, and widget behavior have hardware-independent fake-VISA coverage. No physical monochromator has been accessed or validated by the coding agent.
 
-It is registered under driver ID `sp150` with one optional text `address`. The adapter calls the existing `connect(address)` path and retains the driver's hardcoded 10-second VISA timeout and one-second query delay. It uses the shared `RuntimeServices.visa`; keep `connect_on_start=false` for the first disconnected panel inspection, then use a separate reviewed run with `connect_on_start=true` because the retained widget has no connection control. Runtime mutation remains disabled.
+It is registered under driver ID `sp150` with one optional text `address`. The adapter calls the existing `connect(address)` path and retains the driver's hardcoded 10-second VISA timeout and one-second query delay. It uses the shared `RuntimeServices.visa`; keep `connect_on_start=false` for the first disconnected panel inspection, then use a separate reviewed run with `connect_on_start=true` because the retained widget has no connection control.
 
 ## Dependencies and configuration
 

@@ -4,22 +4,20 @@ This file lists confirmed incomplete or deliberately partial behavior. It is
 not a bug dump or speculative roadmap. Code, tests, and device-local READMEs
 remain authoritative; close an item only with the validation named here.
 
-## Runtime device management is partial
+## The device list is set before the Main Window opens
 
-- **Current behavior:** `MainWindow` and `DeviceManager` expose guarded,
-  session-only add, disconnect, and remove APIs. Only `mock_device` is approved,
-  and there is no operator Add/Remove Device UI.
-- **Impact:** Real device sets are loaded from an Excel workbook and require an
-  application restart to add or remove. Editing the workbook during a session
-  has no effect. Existing device panels may still provide their own manual
-  connect/disconnect controls without removing the device from the catalog.
+- **Current behavior:** The device set is loaded from an Excel workbook at
+  start and stays fixed until ZMeter closes. The mock-only runtime add,
+  disconnect and remove was removed in v2 phase 2 (ADR 005). Device panels
+  still provide their own connect and disconnect controls.
+- **Impact:** Adding or removing a device needs a restart. Editing the workbook
+  during a session has no effect.
 - **Safe workaround:** Edit the selected workbook while ZMeter is closed and
   restart with exactly the reviewed device set.
-- **Future fix:** Add an operator management dialog only after its workflow is
-  approved; enable each real driver independently after busy, lifecycle-worker,
-  reference-provider, and router-detach review.
-- **Validation:** Deterministic idle/refusal tests, full catalog reconciliation,
-  failed-lifecycle recovery, and user-executed bench evidence per real driver.
+- **Future fix:** The Device Manager window (ADR 005, phase 2 call 2) edits the
+  JSON device config before the Main Window opens.
+- **Validation:** The Device Manager tests and the lab check named in the
+  phase 2 plan.
 
 ## Real-device support is registered but not commissioned
 
@@ -56,7 +54,7 @@ remain authoritative; close an item only with the validation named here.
   preserve established normal-condition behavior with documented limitations.
 - **Impact:** Timeout, partial-connect, connection-loss, interruption, and final
   cleanup behavior is not uniformly proven across every driver.
-- **Safe workaround:** Keep runtime mutation disabled, commission individually,
+- **Safe workaround:** Commission each driver individually,
   use established device limits, and inspect final physical/session state after
   any error.
 - **Future fix:** Implement the per-driver actions in

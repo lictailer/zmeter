@@ -185,7 +185,6 @@ print("phase2 registry remained lazy")
         logic.disconnect.assert_called_once_with()
         instance.terminate_dev.assert_called_once_with()
         self.assertTrue(adapter.terminated)
-        self.assertFalse(registration.runtime_mutation_allowed)
 
     def test_new_phase2_adapters_map_configuration_and_pending_jobs(self):
         registry = build_default_registry()
@@ -254,7 +253,6 @@ print("phase2 registry remained lazy")
                     instance,
                 )
                 self.assertIsNone(adapter.startup_connect())
-                self.assertFalse(registration.runtime_mutation_allowed)
 
         opticool = SimpleNamespace(
             logic=SimpleNamespace(is_connected=False),

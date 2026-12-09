@@ -68,8 +68,6 @@ class _PreparedDeviceCatalogUpdate:
 
     operation: str
     device_id: str
-    operation_id: int | None
-    operation_nonce: object
     base_generation: int
     proposed_generation: int
     base_catalog_snapshot: DeviceCatalogSnapshot
@@ -146,8 +144,8 @@ class MainWindow(QtWidgets.QWidget):
             )
             self.backup_Path.setPlainText(default_backup_path)
 
-        # Equipment instances normally come from manager-owned snapshots, which
-        # may change through guarded session mutations. Legacy constructor
+        # Equipment instances normally come from the manager's snapshot; the
+        # device list is fixed once the profile loads. Legacy constructor
         # dictionaries remain available only to standalone tests and scripts.
         self.device_manager = device_manager
         if device_manager is not None:
@@ -188,11 +186,9 @@ class MainWindow(QtWidgets.QWidget):
         self._submitting_manager_teardown = False
         self._async_shutdown_result_handled = False
         self._catalog_mutation_in_progress = False
-        self._runtime_mutation_operation = None
-        self._prepared_runtime_catalog_token = None
-        self._runtime_mutation_widget_states = ()
+        self._manager_operation = None
+        self._ui_seal_widget_states = ()
         self._scan_activity_reservations = []
-        self._operator_pending_mutation = None
         # ------------------------------------------------------------
 
         # {equipment name (e.g. lockin_0) : {variable name : set method},....}
@@ -292,7 +288,7 @@ class MainWindow(QtWidgets.QWidget):
         initial_button_plan = self._prepare_device_button_reconciliation(self.equips)
         self._commit_device_button_reconciliation(initial_button_plan)
         self._finalize_device_button_reconciliation(initial_button_plan)
-        self._configure_device_manager_runtime_hooks()
+        self._configure_device_manager_shutdown_hooks()
 
     def log_system_message(self, level, message) -> bool:
         """Queue one concise application-level message for the System Log."""
@@ -377,126 +373,62 @@ class MainWindow(QtWidgets.QWidget):
             f"manual={report.count(StartupDeviceStatus.READY)}.",
         )
 
-    def _configure_device_manager_runtime_hooks(self):
+    def _configure_device_manager_shutdown_hooks(self):
         manager = self.device_manager
         if manager is None:
             return
 
-        configure = getattr(manager, "set_runtime_hooks", None)
+        configure = getattr(manager, "set_shutdown_hooks", None)
         if callable(configure):
             configure(
-                blockers=self.runtime_mutation_blockers,
-                prepare=self.prepare_device_snapshot,
-                commit=self.commit_prepared_device_snapshot,
-                seal=self.begin_runtime_mutation,
-                unseal=self.finish_runtime_mutation,
+                blockers=self.manager_operation_blockers,
+                seal=self.begin_manager_operation,
+                unseal=self.finish_manager_operation,
             )
 
-        for signal_name, slot in (
-            ("sig_catalog_changed", self._on_manager_catalog_changed),
-            ("sig_operation_finished", self._on_runtime_mutation_finished),
-        ):
-            signal = getattr(manager, signal_name, None)
-            if signal is not None and hasattr(signal, "connect"):
-                signal.connect(slot)
+        signal = getattr(manager, "sig_operation_finished", None)
+        if signal is not None and hasattr(signal, "connect"):
+            signal.connect(self._on_manager_operation_finished)
 
-    @staticmethod
-    def _runtime_operation_description(operation):
-        action = str(getattr(operation, "operation", "device mutation"))
-        device_id = str(getattr(operation, "device_id", "")).strip()
-        return f"{action} '{device_id}'" if device_id else action
+    def begin_manager_operation(self, operation):
+        """Synchronously seal every direct UI/device entry point.
 
-    def begin_runtime_mutation(self, operation):
-        """Synchronously seal every direct UI/device entry point."""
+        The only manager operation is the final teardown; the shutdown path
+        has normally sealed the UI already, so this binds the operation to it.
+        """
 
-        if self._runtime_mutation_operation is not None:
-            raise DeviceCatalogBusyError(("runtime device mutation in progress",))
-        self._runtime_mutation_operation = operation
-        self._prepared_runtime_catalog_token = None
-        description = self._runtime_operation_description(operation)
+        if self._manager_operation is not None:
+            raise DeviceCatalogBusyError(("device teardown in progress",))
+        self._manager_operation = operation
+        description = str(getattr(operation, "operation", "device teardown"))
         try:
-            self._set_runtime_mutation_ui_sealed(True, description)
+            self._set_ui_sealed(True, description)
         except Exception:
-            self._runtime_mutation_operation = None
+            self._manager_operation = None
             raise
 
-    def finish_runtime_mutation(self, result):
-        """Synchronously restore only widgets backed by safe manager records."""
+    def finish_manager_operation(self, result):
+        """Release the operation; the UI stays sealed after a teardown."""
 
-        if str(getattr(result, "operation", "")) == "teardown_all":
-            self._runtime_mutation_operation = None
-            self._prepared_runtime_catalog_token = None
-            return
-        if bool(getattr(result, "committed", False)) and not bool(
-            getattr(result, "acknowledged", False)
-        ):
-            # The manager has advanced but the UI did not acknowledge the exact
-            # topology.  Keep every direct widget/editor entry point sealed;
-            # reconcile_catalog() reuses the seal and a successful retry is the
-            # only path that restores controls.
-            self._runtime_mutation_operation = None
-            self._prepared_runtime_catalog_token = None
-            return
-        try:
-            self._set_runtime_mutation_ui_sealed(False, result=result)
-        finally:
-            self._runtime_mutation_operation = None
-            self._prepared_runtime_catalog_token = None
+        del result
+        self._manager_operation = None
 
     @QtCore.pyqtSlot(object)
-    def _on_manager_catalog_changed(self, device_snapshot):
-        expected = int(getattr(self._applied_device_snapshot, "generation", 0))
-        received = int(getattr(device_snapshot, "generation", 0))
-        if received != expected:
-            self.log_system_message(
-                "WARNING",
-                "Ignored stale manager catalog notification: "
-                f"expected generation {expected}, received {received}.",
-            )
-            return
-        self.command_router.publish_catalog(self.device_channel_catalog)
-
-    @QtCore.pyqtSlot(object)
-    def _on_runtime_mutation_finished(self, result):
-        self._last_runtime_mutation_result = result
+    def _on_manager_operation_finished(self, result):
         if str(getattr(result, "operation", "")) == "teardown_all":
             self._finish_async_shutdown(result)
-            return
-        error = getattr(result, "error", None)
-        description = self._runtime_operation_description(result)
-        if error is not None:
-            self.log_system_message(
-                "ERROR",
-                f"Runtime device mutation failed for {description}: "
-                f"{type(error).__name__}: {error}.",
-            )
-            pending = self._operator_pending_mutation
-            if pending is not None and pending == (
-                str(getattr(result, "operation", "")),
-                str(getattr(result, "device_id", "")),
-            ):
-                self._show_runtime_mutation_refusal(
-                    self._runtime_operation_description(result),
-                    error,
-                    log_event=False,
-                )
-        else:
-            self.log_system_message(
-                "INFO",
-                f"Runtime device mutation completed: {description}.",
-            )
-        self._operator_pending_mutation = None
-    def _set_runtime_mutation_ui_sealed(self, sealed, reason="", result=None):
+
+    def _set_ui_sealed(self, sealed, reason="", result=None):
         sealed = bool(sealed)
         scanlist = getattr(self, "scanlist", None)
         if sealed:
-            if self._runtime_mutation_widget_states:
+            if self._ui_seal_widget_states:
                 return
             states = []
             scanlist_sealed = False
             try:
                 if scanlist is not None:
-                    scanlist.set_runtime_mutation_sealed(True, reason)
+                    scanlist.set_ui_sealed(True, reason)
                     scanlist_sealed = True
                 labels_by_widget_id = {
                     id(widget): label for label, widget in self.equips.items()
@@ -539,7 +471,7 @@ class MainWindow(QtWidgets.QWidget):
                             rollback_failures.append(restore_error)
                 if scanlist_sealed:
                     try:
-                        scanlist.set_runtime_mutation_sealed(False)
+                        scanlist.set_ui_sealed(False)
                     except Exception as restore_error:
                         rollback_failures.append(restore_error)
                 if rollback_failures:
@@ -548,15 +480,15 @@ class MainWindow(QtWidgets.QWidget):
                         for error in rollback_failures
                     )
                     raise RuntimeError(
-                        "runtime mutation UI seal failed and rollback was "
+                        "UI seal failed and rollback was "
                         f"incomplete: {details}"
                     ) from seal_error
                 raise
-            self._runtime_mutation_widget_states = tuple(states)
+            self._ui_seal_widget_states = tuple(states)
             return
 
-        states = self._runtime_mutation_widget_states
-        self._runtime_mutation_widget_states = ()
+        states = self._ui_seal_widget_states
+        self._ui_seal_widget_states = ()
         manager_snapshot = getattr(result, "snapshot", None)
         if manager_snapshot is None and self.device_manager is not None:
             manager_snapshot = self.device_manager.snapshot()
@@ -576,7 +508,7 @@ class MainWindow(QtWidgets.QWidget):
                     restore_failures.append(exc)
         if scanlist is not None:
             try:
-                scanlist.set_runtime_mutation_sealed(False)
+                scanlist.set_ui_sealed(False)
             except Exception as exc:
                 restore_failures.append(exc)
         if restore_failures:
@@ -584,10 +516,10 @@ class MainWindow(QtWidgets.QWidget):
                 f"{type(error).__name__}: {error}" for error in restore_failures
             )
             raise RuntimeError(
-                f"runtime mutation UI restoration failed: {details}"
+                f"UI restoration failed: {details}"
             )
 
-    def runtime_mutation_blockers(self):
+    def manager_operation_blockers(self):
         blockers = []
         scanlist = getattr(self, "scanlist", None)
         scan_blockers = getattr(scanlist, "catalog_mutation_blockers", None)
@@ -618,77 +550,6 @@ class MainWindow(QtWidgets.QWidget):
         if callable(session_call):
             return session_call(expected_generation=expected_generation)
         return nullcontext(self._applied_device_snapshot)
-
-    def _show_runtime_mutation_refusal(self, action, error, *, log_event=True):
-        if log_event:
-            self.log_system_message(
-                "WARNING",
-                f"Runtime device mutation refused: {action}: "
-                f"{type(error).__name__}: {error}.",
-            )
-        QtWidgets.QMessageBox.warning(
-            self,
-            "Device Change Refused",
-            f"Could not {action}: {error}",
-        )
-
-    def _request_runtime_mutation(self, method_name, action, device_id, *args):
-        manager = self.device_manager
-        method = getattr(manager, method_name, None)
-        if not callable(method):
-            error = RuntimeError("runtime device management is unavailable")
-            self._show_runtime_mutation_refusal(action, error)
-            return None
-        target = str(device_id).strip()
-        target_detail = f" '{target}'" if target else ""
-        self.log_system_message(
-            "INFO",
-            f"Runtime device mutation requested: {action}{target_detail}.",
-        )
-        try:
-            operation = method(*args)
-        except Exception as exc:
-            self._show_runtime_mutation_refusal(action, exc)
-            return None
-        self._operator_pending_mutation = (
-            str(getattr(operation, "operation", action)),
-            str(getattr(operation, "device_id", device_id)),
-        )
-        if bool(getattr(operation, "done", False)):
-            result = getattr(operation, "result", None)
-            error = getattr(result, "error", None)
-            self._operator_pending_mutation = None
-            if error is not None:
-                self._show_runtime_mutation_refusal(
-                    action,
-                    error,
-                    log_event=False,
-                )
-        return operation
-
-    def request_add_device(self, config):
-        return self._request_runtime_mutation(
-            "add_device",
-            "add device",
-            getattr(config, "id", ""),
-            config,
-        )
-
-    def request_disconnect_device(self, device_id):
-        return self._request_runtime_mutation(
-            "disconnect_device",
-            "disconnect device",
-            device_id,
-            device_id,
-        )
-
-    def request_remove_device(self, device_id):
-        return self._request_runtime_mutation(
-            "remove_device",
-            "remove device",
-            device_id,
-            device_id,
-        )
 
     def _show_and_focus_window(self, window):
         if window is None:
@@ -1070,10 +931,10 @@ class MainWindow(QtWidgets.QWidget):
         if self._catalog_mutation_in_progress:
             raise DeviceCatalogBusyError(("catalog replacement in progress",))
         if (
-            self._runtime_mutation_operation is not None
-            or bool(getattr(self.device_manager, "mutation_in_progress", False))
+            self._manager_operation is not None
+            or bool(getattr(self.device_manager, "operation_in_progress", False))
         ):
-            raise DeviceCatalogBusyError(("runtime device mutation in progress",))
+            raise DeviceCatalogBusyError(("device teardown in progress",))
         self._ensure_catalog_mutation_idle()
         staged_snapshot = self._build_catalog_snapshot(
             self._applied_device_snapshot,
@@ -1233,10 +1094,10 @@ class MainWindow(QtWidgets.QWidget):
         if self._catalog_mutation_in_progress:
             raise DeviceCatalogBusyError(("catalog replacement in progress",))
         if (
-            self._runtime_mutation_operation is not None
-            or bool(getattr(self.device_manager, "mutation_in_progress", False))
+            self._manager_operation is not None
+            or bool(getattr(self.device_manager, "operation_in_progress", False))
         ):
-            raise DeviceCatalogBusyError(("runtime device mutation in progress",))
+            raise DeviceCatalogBusyError(("device teardown in progress",))
         self._ensure_catalog_mutation_idle()
 
     def _shift_compensation_busy_reason(self) -> str:
@@ -1901,8 +1762,6 @@ class MainWindow(QtWidgets.QWidget):
         *,
         operation,
         device_id,
-        operation_id=None,
-        operation_nonce=None,
         base_generation,
         proposed_generation,
     ):
@@ -1937,125 +1796,12 @@ class MainWindow(QtWidgets.QWidget):
         return _PreparedDeviceCatalogUpdate(
             operation=str(operation),
             device_id=str(device_id),
-            operation_id=(
-                None if operation_id is None else int(operation_id)
-            ),
-            operation_nonce=operation_nonce,
             base_generation=int(base_generation),
             proposed_generation=int(proposed_generation),
             base_catalog_snapshot=self._catalog_snapshot,
             proposed_device_snapshot=device_snapshot,
             staged_catalog_snapshot=staged_snapshot,
         )
-
-    def prepare_device_snapshot(self, proposal):
-        """Return a side-effect-free, exact-generation manager commit token."""
-
-        validate_proposal = getattr(
-            self.device_manager,
-            "validate_active_proposal",
-            None,
-        )
-        if not callable(validate_proposal):
-            raise DeviceCatalogError(
-                "runtime catalog prepare requires manager proposal validation"
-            )
-        validate_proposal(proposal)
-
-        active = self._runtime_mutation_operation
-        if active is None or not bool(
-            getattr(self.device_manager, "mutation_in_progress", False)
-        ):
-            raise DeviceCatalogError(
-                "runtime catalog prepare requires an active sealed manager operation"
-            )
-        proposal_operation_id = getattr(proposal, "operation_id", None)
-        proposal_nonce = getattr(proposal, "operation_nonce", None)
-        if (
-            proposal_operation_id is None
-            or int(proposal_operation_id)
-            != int(getattr(active, "operation_id", -1))
-            or proposal_nonce is None
-            or proposal_nonce is not getattr(active, "operation_nonce", None)
-        ):
-            raise DeviceCatalogError(
-                "runtime catalog proposal does not belong to the active manager operation"
-            )
-
-        prepared = self._prepare_device_catalog_update(
-            proposal.proposed,
-            operation=proposal.operation,
-            device_id=proposal.device_id,
-            operation_id=proposal_operation_id,
-            operation_nonce=proposal_nonce,
-            base_generation=proposal.base_generation,
-            proposed_generation=proposal.proposed_generation,
-        )
-        # The manager deliberately prepares twice.  Only the latest exact token
-        # can acknowledge a commit; replaying the earlier preview fails closed.
-        self._prepared_runtime_catalog_token = prepared
-        return prepared
-
-    def commit_prepared_device_snapshot(self, prepared, committed):
-        """Synchronously acknowledge one manager-committed catalog generation."""
-
-        self._assert_catalog_ui_thread()
-        if not isinstance(prepared, _PreparedDeviceCatalogUpdate):
-            raise DeviceCatalogError("unknown prepared device catalog token")
-        if prepared is not self._prepared_runtime_catalog_token:
-            raise DeviceCatalogError("prepared device catalog token is stale or replayed")
-        active = self._runtime_mutation_operation
-        if (
-            active is None
-            or prepared.operation_id
-            != int(getattr(active, "operation_id", -1))
-            or prepared.operation_nonce
-            is not getattr(active, "operation_nonce", None)
-        ):
-            raise DeviceCatalogError(
-                "prepared device catalog token is not owned by the active operation"
-            )
-        # Consume before touching any consumer so exceptions cannot make a
-        # partially attempted token replayable.
-        self._prepared_runtime_catalog_token = None
-        if self._catalog_snapshot is not prepared.base_catalog_snapshot:
-            raise DeviceCatalogError(
-                "catalog changed after runtime mutation preflight; commit refused"
-            )
-        if int(getattr(committed, "generation", 0)) != prepared.proposed_generation:
-            raise DeviceCatalogError(
-                "manager commit generation does not match the prepared catalog"
-            )
-        if not self._device_snapshot_catalog_matches(
-            prepared.proposed_device_snapshot,
-            committed,
-        ):
-            raise DeviceCatalogError(
-                "manager commit contents do not match the prepared catalog"
-            )
-        authoritative = self.device_manager.snapshot()
-        if (
-            int(getattr(authoritative, "generation", 0))
-            != int(getattr(committed, "generation", 0))
-            or tuple(getattr(authoritative, "records", ()))
-            != tuple(getattr(committed, "records", ()))
-            or not self._device_snapshot_catalog_matches(authoritative, committed)
-        ):
-            raise DeviceCatalogError(
-                "manager commit acknowledgement does not match live manager state"
-            )
-        if self._catalog_mutation_in_progress:
-            raise DeviceCatalogBusyError(("catalog replacement in progress",))
-
-        self._catalog_mutation_in_progress = True
-        try:
-            return self._apply_device_snapshot_transaction(
-                committed,
-                prepared=prepared,
-                publish_catalog=False,
-            )
-        finally:
-            self._catalog_mutation_in_progress = False
 
     def apply_device_snapshot(
         self,
@@ -2088,7 +1834,7 @@ class MainWindow(QtWidgets.QWidget):
             ):
                 raise DeviceCatalogError(
                     "manager-backed MainWindow accepts only its manager's exact "
-                    "authoritative snapshot; runtime changes must use manager APIs"
+                    "authoritative snapshot"
                 )
 
         return self._apply_device_snapshot_for_testing_or_legacy(device_snapshot)
@@ -2097,7 +1843,7 @@ class MainWindow(QtWidgets.QWidget):
         self,
         device_snapshot,
     ) -> DeviceCatalogSnapshot:
-        """Isolated Phase-5/legacy harness; never a runtime mutation entry point."""
+        """Rebuild every catalog consumer from one device snapshot."""
 
         self._assert_catalog_ui_thread()
         if (
@@ -2118,33 +1864,26 @@ class MainWindow(QtWidgets.QWidget):
 
         if self._catalog_mutation_in_progress:
             raise DeviceCatalogBusyError(("catalog replacement in progress",))
-        if bool(getattr(self.device_manager, "mutation_in_progress", False)):
-            raise DeviceCatalogBusyError(("runtime device mutation in progress",))
+        if bool(getattr(self.device_manager, "operation_in_progress", False)):
+            raise DeviceCatalogBusyError(("device teardown in progress",))
         self._catalog_mutation_in_progress = True
         try:
             return self._apply_device_snapshot_transaction(device_snapshot)
         finally:
             self._catalog_mutation_in_progress = False
 
-    def _apply_device_snapshot_transaction(
-        self,
-        device_snapshot,
-        *,
-        prepared=None,
-        publish_catalog=True,
-    ):
-        if prepared is None:
-            current_generation = int(
-                getattr(self._applied_device_snapshot, "generation", 0)
-            )
-            proposed_generation = int(getattr(device_snapshot, "generation", 0))
-            prepared = self._prepare_device_catalog_update(
-                device_snapshot,
-                operation="catalog refresh",
-                device_id="",
-                base_generation=current_generation,
-                proposed_generation=proposed_generation,
-            )
+    def _apply_device_snapshot_transaction(self, device_snapshot):
+        current_generation = int(
+            getattr(self._applied_device_snapshot, "generation", 0)
+        )
+        proposed_generation = int(getattr(device_snapshot, "generation", 0))
+        prepared = self._prepare_device_catalog_update(
+            device_snapshot,
+            operation="catalog refresh",
+            device_id="",
+            base_generation=current_generation,
+            proposed_generation=proposed_generation,
+        )
         staged_snapshot = prepared.staged_catalog_snapshot
 
         metadata_capture = self._capture_router_metadata_for_replacements(
@@ -2218,9 +1957,8 @@ class MainWindow(QtWidgets.QWidget):
             self._refresh_scanlist_catalog(staged_snapshot)
             button_commit_attempted = True
             self._commit_device_button_reconciliation(button_plan)
-            if publish_catalog:
-                publication_attempted = True
-                self.command_router.publish_catalog(self.device_channel_catalog)
+            publication_attempted = True
+            self.command_router.publish_catalog(self.device_channel_catalog)
         except Exception as apply_error:
             rollback_failures = []
 
@@ -2884,15 +2622,13 @@ class MainWindow(QtWidgets.QWidget):
                 # touched.  A refusal therefore leaves every UI surface intact.
                 shutdown_guard = begin_shutdown()
                 guard_acquired_here = True
-            elif bool(getattr(manager, "mutation_in_progress", False)):
-                raise DeviceCatalogBusyError(
-                    ("runtime device mutation in progress",)
-                )
+            elif bool(getattr(manager, "operation_in_progress", False)):
+                raise DeviceCatalogBusyError(("device teardown in progress",))
 
-        ui_presealed = bool(self._runtime_mutation_widget_states)
+        ui_presealed = bool(self._ui_seal_widget_states)
         shutdown_side_effects_started = self._shutdown_retry_required
         try:
-            self._set_runtime_mutation_ui_sealed(
+            self._set_ui_sealed(
                 True,
                 "application shutdown",
             )
@@ -2939,9 +2675,9 @@ class MainWindow(QtWidgets.QWidget):
             return report
         except Exception:
             if not shutdown_side_effects_started:
-                if ui_presealed and self._runtime_mutation_operation is None:
+                if ui_presealed and self._manager_operation is None:
                     try:
-                        self._set_runtime_mutation_ui_sealed(False)
+                        self._set_ui_sealed(False)
                     except Exception as restore_error:
                         self.log_system_message(
                             "ERROR",
@@ -2969,8 +2705,8 @@ class MainWindow(QtWidgets.QWidget):
             return self._shutdown_operation
         if self._session_shutdown_in_progress:
             raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if bool(getattr(manager, "mutation_in_progress", False)):
-            raise DeviceCatalogBusyError(("runtime device mutation in progress",))
+        if bool(getattr(manager, "operation_in_progress", False)):
+            raise DeviceCatalogBusyError(("device teardown in progress",))
         self.log_system_message(
             "INFO",
             "Application shutdown retry initiated."
@@ -2993,14 +2729,14 @@ class MainWindow(QtWidgets.QWidget):
             )
             guard_acquired_here = shutdown_guard is not None
 
-        ui_presealed = bool(self._runtime_mutation_widget_states)
+        ui_presealed = bool(self._ui_seal_widget_states)
         shutdown_side_effects_started = self._shutdown_retry_required
         try:
             # The manager's later teardown seal must be infallible with respect
             # to widget traversal: validate and apply the exact same UI seal
-            # before ScanList.shutdown closes anything.  begin_runtime_mutation
+            # before ScanList.shutdown closes anything.  begin_manager_operation
             # subsequently binds the real operation to this existing seal.
-            self._set_runtime_mutation_ui_sealed(
+            self._set_ui_sealed(
                 True,
                 "application shutdown",
             )
@@ -3050,9 +2786,9 @@ class MainWindow(QtWidgets.QWidget):
             return operation
         except Exception:
             if not shutdown_side_effects_started:
-                if ui_presealed and self._runtime_mutation_operation is None:
+                if ui_presealed and self._manager_operation is None:
                     try:
-                        self._set_runtime_mutation_ui_sealed(False)
+                        self._set_ui_sealed(False)
                     except Exception as restore_error:
                         self.log_system_message(
                             "ERROR",

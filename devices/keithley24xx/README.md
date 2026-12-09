@@ -8,8 +8,7 @@ It is registered under driver ID `keithley24xx` with required connection field
 `address`. For first commissioning keep `connect_on_start=false`; a later
 reviewed startup request schedules the existing asynchronous panel connection
 and reports pending without waiting for completion. The panel remains
-authoritative for the final result and manual retry. Runtime mutation remains
-disabled.
+authoritative for the final result and manual retry.
 
 After construction, the widget schedules one VISA enumeration on the next Qt event-loop turn. Discovery runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session. The operator can still click **Refresh VISA**. Disconnect closes only this device's session; the manager closes at provider shutdown.
 

@@ -46,7 +46,6 @@ The extras (amplifier, cryostat, setpoints) draw no random numbers and do not co
 - Ramps are run by the Runner, not by the simulator: Stop in the panel cancels a ramp; a scan Stop halts it where it is and keeps the outputs.
 - Limits (-10 to 10 V) are always enforced by the Runner, not only when range rejection is on.
 - Setters return `None` through the bridge facade (ADR 004); the mock's returned the written value.
-- No runtime add or remove from the Main Window (`runtime_mutation_allowed` is False, like every real device).
 
 ## Safe use and validation
 

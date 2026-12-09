@@ -2,7 +2,7 @@
 
 ## Purpose and readiness
 
-This package integrates the laboratory attoDRY2100/2100e controller with ZMeter. It controls the sample-temperature loop and the single Z-axis superconducting magnet through attocube's `atto_device` 1.12.0 Python API. The driver is registered for startup profiles, disabled by default, and not approved for runtime add/remove. Automated evidence uses an injected fake API only. Real hardware validation remains pending.
+This package integrates the laboratory attoDRY2100/2100e controller with ZMeter. It controls the sample-temperature loop and the single Z-axis superconducting magnet through attocube's `atto_device` 1.12.0 Python API. The driver is registered for startup profiles and disabled by default. Automated evidence uses an injected fake API only. Real hardware validation remains pending.
 
 The defaults target the laboratory's attoDRY2100 with a 9 T single-axis magnet and persistent switch. Review the system-specific certificate and controller configuration before using them on another installation. The maintained software limits are sample setpoints 1.8-300 K and field setpoints -9 to +9 T. ZMeter does not change PID zones, field ramp tables, driven/persistent mode, or quench state.
 

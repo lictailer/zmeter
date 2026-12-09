@@ -237,7 +237,7 @@ bad config entry is shown with its reason and is never built.
 | `snapshot`, `reserve_activity`, `begin_scan_activity`, `session_call`, `stop_for_scan`, `start_after_scan`, `force_stop_all`, `force_stop_for_scan`, `begin_shutdown`, `teardown_all`, `teardown_all_async` | Kept unchanged |
 | `load_profile` (one bulk load), `request_startup_connections` (once per session) | Kept for the workbook start until phase 2 call 5; the Device Manager start uses the per-device calls |
 | New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5; allowed only before Enter ZMeter, except connect and disconnect |
-| `add_device`, `remove_device`, runtime `disconnect_device`, `set_runtime_hooks`, catalog proposals, quarantine, reconciliation, per-record generations | Deleted in phase 2 PR 4 |
+| `add_device`, `remove_device`, runtime `disconnect_device`, `set_runtime_hooks`, catalog proposals, quarantine, reconciliation, per-record generations | Deleted in phase 2 PR 4. The final teardown keeps the three hooks it used, as `set_shutdown_hooks(blockers, seal, unseal)`, and every record shares the one catalog generation |
 
 The catalog replacement used when the artificial channel names or a Shift
 Compensation mapping change is not part of the runtime add and remove and

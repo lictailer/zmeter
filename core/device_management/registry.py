@@ -95,7 +95,6 @@ class DriverRegistration:
     close_widget: LifecycleAction | None = None
     is_busy: StateProbe | None = None
     is_connected: StateProbe | None = None
-    runtime_mutation_allowed: bool = False
 
     @property
     def driver_id(self) -> str:
@@ -117,11 +116,6 @@ class DriverRegistration:
                 )
         if type(self.connect_timeout_ms) is not int or self.connect_timeout_ms <= 0:
             raise ValueError("driver connection timeout must be a positive integer")
-        if self.runtime_mutation_allowed and self.is_busy is None:
-            raise ValueError(
-                f"runtime-mutable driver '{self.driver_id}' must provide an "
-                "explicit reviewed is_busy probe"
-            )
 
 
 class DriverAdapter:

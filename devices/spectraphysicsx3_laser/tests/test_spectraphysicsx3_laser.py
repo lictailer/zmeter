@@ -240,7 +240,6 @@ class X3HardwareTests(unittest.TestCase):
         )
         self.assertEqual(registration.driver_id, "spectraphysicsx3_laser")
         self.assertEqual(registration.runtime_services, ())
-        self.assertFalse(registration.runtime_mutation_allowed)
 
 
 @unittest.skipIf(QtWidgets is not None, "real Qt tests cover the logic")

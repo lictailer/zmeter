@@ -280,7 +280,7 @@ class DeviceCommandRouter(QtCore.QObject):
         if any(
             marker in message
             for marker in (
-                "runtime device mutation",
+                "device teardown",
                 "device is removing",
                 "device was removed",
                 "stale device generation",
