@@ -163,6 +163,8 @@ class SearchSettings:
     objective: str = "maximize"
     minimum_score_change: float = 0.0
     move_to_best: bool = True
+    # Added to the selected (measured or fitted) focus Z for the final move only.
+    final_offset: float = 0.0
 
     def validate(self) -> None:
         if self.method not in ("adaptive_brent", "grid", "sweep_maximum", "sweep_gaussian"):
@@ -191,6 +193,7 @@ class SearchSettings:
             raise ValueError("Z settling time must be nonnegative")
         if finite(self.minimum_score_change, "Minimum score change") < 0:
             raise ValueError("Minimum score change must be nonnegative")
+        finite(self.final_offset, "Final position offset")
         if self.metric not in METRICS or self.objective not in ("maximize", "minimize"):
             raise ValueError("Unknown focus metric or optimization direction")
 
@@ -545,9 +548,20 @@ def run_focus(axis: ZAxis, source: FocusSource, settings: AutofocusSettings,
                 result.selected_position = None
         checkpoint(stop)
         if search.move_to_best and result.status == "complete":
-            final = finite(axis.move_to(result.selected_position, stop), "Final Z readback")
-            if abs(final - result.selected_position) > z.tolerance:
-                raise RuntimeError("Final Z position did not confirm the selected focus position")
+            # The final target is the selected focus Z plus the configured offset.
+            # It must respect the Z limits and the setter's own limits; it does
+            # not have to lie inside the search interval.
+            target = result.selected_position + finite(search.final_offset, "Final position offset")
+            try:
+                z.validate_target(target)
+                axis.validate_path(target, target)
+            except (RuntimeError, ValueError) as exc:
+                raise ValueError(
+                    f"Final target {result.selected_position:g} + offset {search.final_offset:g} "
+                    f"= {target:g} {z.unit} is not allowed; no final move made ({exc})") from exc
+            final = finite(axis.move_to(target, stop), "Final Z readback")
+            if abs(final - target) > z.tolerance:
+                raise RuntimeError("Final Z position did not confirm the selected focus position plus offset")
             result.applied = True
             result.final_position = final
         else:

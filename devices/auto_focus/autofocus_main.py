@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -293,6 +293,12 @@ class AutofocusMain(QtWidgets.QWidget):
             self._number(form, "search." + key, label, value, True, low, high)
         self.move_best = QtWidgets.QCheckBox("Move to selected focus Z after successful search / fit")
         form.addRow(self.move_best)
+        self._number(form, "search.final_offset", "Final position offset (added to selected focus Z)", 0)
+        self.fields["search.final_offset"].setToolTip(
+            "Final Z = selected (measured or fitted) focus Z + this value, in the selected Z unit. "
+            "The target must stay inside the Z limits. Applies to panel and scan autofocus runs "
+            "as soon as editing finishes (Enter or leaving the field).")
+        self.fields["search.final_offset"].editingFinished.connect(self._apply_final_offset)
         self._note(form, "Choose relative bounds or absolute Z endpoints; all Z values use the selected Z unit, not XY image coordinates. "
                    "Full sweeps measure evenly spaced Z positions from lower to upper, with no refinement. Gaussian mode fits a baseline plus "
                    "Gaussian and selects its center; a failed/poor fit does not apply a final focus move. Adaptive search probes both directions, "
@@ -301,6 +307,20 @@ class AutofocusMain(QtWidgets.QWidget):
                    "twice the position confirmation tolerance. Grid search retains the original fixed sampling/refinement. "
                    "Both reuse samples. A flat curve, boundary peak or evaluation limit is reported without a final best-position move. "
                    "Stop leaves the last completed position. An in-flight device command may need to finish first.")
+
+    def _apply_final_offset(self):
+        # Push only the offset into the live settings so scan-triggered runs use
+        # it without pressing a panel button; other unapplied edits stay unapplied.
+        value = self.fields["search.final_offset"].value()
+        current = self.logic.settings
+        if current.search.final_offset == value:
+            return
+        try:
+            self.logic.apply_settings(replace(current, search=replace(current.search, final_offset=value)))
+            self.status_label.setText(f"Final position offset {value:g} {current.z.unit} applied to the next autofocus run "
+                                      "(panel or scan)")
+        except Exception as exc:
+            self.status_label.setText("Autofocus error: final position offset not applied: " + str(exc))
 
     def read_settings(self):
         groups = {"z": {}, "source": {}, "search": {}, "output": {}}
