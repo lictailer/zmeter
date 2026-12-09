@@ -22,6 +22,11 @@ Code and tests remain authoritative for what the current application does.
 | (new term) | readout parameter / control parameter | A parameter with `get` only / with `set`. Exposed as a readout channel / control channel when `scan=True` |
 | (new term) | action | A panel-only device operation declared with `@action`; a `Trigger` is a control channel that runs one call |
 | `scanlist` / `ScanList` | `queue_window` / `QueueWindow` | Scan queue window |
+| profile, `device_config.xlsx` | device config | The device list of one machine with each device's scan ranges, `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)) |
+| device id (workbook `id` column) | device name | The name of one device in the device config, the prefix of its channel ids |
+| device limit | maximum range (operator's word) | What the instrument or sample can ever accept; declared in the device code, read-only in the UI |
+| scan limit, `scan_range_limits.json` entry | scan range (operator's word) | The range allowed for this setup, inside the maximum range; `scan_ranges` in the device config |
+| (new term) | identity | The short text a device's `identify()` returns at connect, for example the `*IDN?` answer |
 
 ## General rules
 

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-04
+- Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): `identify()`, `identity_contains`, address only at connect, connect sequence
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -55,6 +56,21 @@ checks, units for data files, the control panel, and the registry entry.
   timeout.
 - `connect(address, timeout_s)` and `disconnect()`. The default builds
   `driver_class` and calls its connect and disconnect.
+- `identify()` (amended by [ADR 005](005-device-setup-and-json-config.md)):
+  **mandatory**. One real read that returns a short identity text: the
+  `*IDN?` answer for VISA, model and serial for Kinesis, the product type for
+  NI, the device's own version or id command for serial devices. A device
+  class without `identify()` is a declaration error when the class is
+  created (phase 2 decision 6), so it cannot be registered. It may be a
+  `driver_class` method name given as `identify = "idn"` or a method of the
+  device.
+- `identity_contains` (amended by ADR 005): optional text. When set, the
+  identity must contain it (case-sensitive), otherwise the connect fails as
+  "wrong instrument". Recommended for VISA devices; the texts come from the
+  lab's Search instruments log, not from memory.
+- The address is given only at connect (amended by ADR 005): building a
+  device opens nothing, and changing the address is disconnect, then connect
+  at the new address.
 - `stop_hardware()`: stops motion or ramping at the hardware. Required for any
   device that declares a ramp or a long action.
 - Optional `write_many(values)` for grouped writes (nidaq AOs).
@@ -263,7 +279,7 @@ hardware calls.
 
 | Step | What the Runner does | What the device author writes |
 | --- | --- | --- |
-| Connect | state connecting; `device.connect(address, timeout)` on its thread; reads every readable parameter once so the panel starts filled; logs missing device limits; state idle | `connect()` (default builds `driver_class` and calls its connect) |
+| Connect | state connecting; `device.connect(address, timeout)` on its thread; `identify()` inside the same connection timeout; the identity check against `identity_contains` (skipped once, and logged, when the connect is called with the override); reads every readable parameter once so the panel starts filled; logs missing device limits; state idle. If `identify()` fails or the identity is wrong, the driver is disconnected, nothing else is sent, and the state is error with the reason ("wrong instrument" for a wrong identity). The identity is cleared on disconnect (amended by ADR 005) | `connect()` (default builds `driver_class` and calls its connect), `identify()` |
 | Disconnect | drains the queue, cancels ramps, writes safe values, `device.disconnect()`, state disconnected | `disconnect()` |
 | Reset, self-test | standard actions, refused during a scan; after reset every parameter is read again | optional `reset()`, `self_test()` |
 | Scan prepare and restore | pauses polling and closes panel writes; reopens and resumes afterwards | nothing |

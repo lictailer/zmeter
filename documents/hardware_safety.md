@@ -8,6 +8,12 @@ Agents may execute only confirmed hardware-independent compilation, unit tests, 
 
 The only exception is the test-PC bench test described in the last subsection of this section; without every one of its conditions the ban applies.
 
+### Instrument search (Device Manager)
+
+**Search instruments** in the Device Manager ([ADR 005](decisions/005-device-setup-and-json-config.md)) is an operator action: it runs only when the operator clicks the button. It lists VISA resources, then opens each GPIB, USB and TCPIP resource that no ZMeter device is using, sends `*IDN?` once with a 1 s timeout and closes it. Serial resources are never opened, because opening a COM port resets an Arduino. Nothing else is sent and no instrument setting is written. The listing of VISA resources and COM ports when the window opens sends nothing to any instrument.
+
+Agents test the search, the listing and the identity check only against fake VISA runtimes and fake drivers. An agent never clicks Search instruments, never runs the search code against a real VISA library, and never connects a device from the Device Manager to a real instrument. The first real search is part of the user's lab check, and its log is the source of the drivers' `identity_contains` texts.
+
 ### Agent bench tests on the test PC
 
 This is the only exception to the boundary above. The default stays forbidden unless every condition below is met.
