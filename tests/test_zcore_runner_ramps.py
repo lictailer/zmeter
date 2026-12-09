@@ -28,6 +28,9 @@ class Driver:
     is set; ``entered[name]`` is set when such a call starts. ``fail[name]``
     raises once the method has been called ``fail_after[name]`` times.
     """
+    def idn(self):
+        return 'Fake,RAMP-TEST,0,1.0'
+
 
     def __init__(self):
         self.values = {
@@ -140,6 +143,7 @@ class Driver:
 
 class RampDevice(Device):
     driver_class = Driver
+    identify = "idn"
 
     bias = Parameter(
         float,
@@ -172,6 +176,7 @@ class RampDevice(Device):
 
 class NamedRateDevice(Device):
     driver_class = Driver
+    identify = "idn"
 
     bias = Parameter(
         float, limits=(-10.0, 10.0), get="get_bias", set="set_bias", ramp=Ramp(rate="rate", interval=0.01)

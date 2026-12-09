@@ -13,6 +13,7 @@ class ExampleDriver:
 
     def connect(self, address, timeout_s): self.address = address
     def disconnect(self): pass
+    def idn(self): return "Example Instruments,EX-1,0001,1.0"  # the *IDN? answer
     def get_voltage(self): return self.voltage
     def set_voltage(self, volts): self.voltage = volts
     def read_current(self): return self.voltage / 1000.0  # a 1 kOhm load
@@ -22,6 +23,8 @@ class ExampleDriver:
 
 class ExampleDevice(Device):
     driver_class = ExampleDriver
+    identify = "idn"  # mandatory: one real read at connect (ADR 005)
+    identity_contains = "EX-1"
 
     voltage = Parameter(float, unit="V", limits=(-10.0, 10.0), get="get_voltage", set="set_voltage", scan=True)
     current = Parameter(float, unit="A", get="read_current", scan=True)

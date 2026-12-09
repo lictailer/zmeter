@@ -14,7 +14,11 @@ Every call to a declarative device goes through its Runner, which
   still running gets ``Result.timeout`` and the device becomes "state
   unknown" until the next successful read. The stuck driver call is not
   killed; its late result is logged and discarded. There are no retries;
-* owns the lifecycle (connect, disconnect, reset, scan admission, shutdown);
+* owns the lifecycle (connect, disconnect, reset, scan admission, shutdown).
+  A connect is verified (ADR 005): driver connect, ``identify()``, the
+  identity check against ``identity_contains`` (skipped once with
+  ``accept_identity=True``), then the first reads. A failed or wrong identity
+  disconnects the driver and sends nothing else;
 * publishes ``ValueChanged``, ``StateChanged`` and ``LogEntry`` events on an
   ``EventBus``, in the order they happen, from one of its own threads and
   before the caller's future completes. Subscribers must return quickly and
@@ -82,6 +86,10 @@ DEFAULT_TIMEOUT_S = 10.0
 # Extra time the Runner gives a connect beyond the declared connect timeout, so
 # a driver that honours its own timeout fails cleanly before the Runner gives up.
 CONNECT_GRACE_S = 2.0
+
+# The reason of a connect refused by the identity check starts with this text.
+WRONG_INSTRUMENT = "wrong instrument"
+ACCEPT_IDENTITY = "accept_identity"
 # How long begin_scan() and shutdown() wait by default.
 DEFAULT_QUIESCE_S = 5.0
 # How long one hardware read of a MultiParameter may serve its components.
@@ -207,10 +215,13 @@ class Operation:
         return cls(Kind.CALL, name, args=args, source=source, timeout=timeout)
 
     @classmethod
-    def connect(cls, address, *, source, timeout=None):
+    def connect(cls, address, *, source, timeout=None, accept_identity=False):
         """``timeout`` is the connect timeout passed to the device; by default
-        the device's ``Connection.timeout_s``."""
-        return cls(Kind.CONNECT, None, address, source=source, timeout=timeout)
+        the device's ``Connection.timeout_s``. ``accept_identity=True`` is the
+        operator's "Connect anyway": a wrong identity is accepted for this
+        connect and logged (ADR 005)."""
+        args = (ACCEPT_IDENTITY,) if accept_identity else ()
+        return cls(Kind.CONNECT, None, address, args=args, source=source, timeout=timeout)
 
     @classmethod
     def disconnect(cls, *, source, timeout=None):
@@ -240,6 +251,8 @@ class Operation:
         if self.kind is Kind.CALL:
             return f"{self.name}({', '.join(repr(arg) for arg in self.args)})"
         if self.kind is Kind.CONNECT:
+            if ACCEPT_IDENTITY in self.args:
+                return f"connect to {self.value!r} (identity check skipped)"
             return f"connect to {self.value!r}"
         if self.kind is Kind.SAFE:
             return "apply safe values"
@@ -420,6 +433,7 @@ class _Outcome:
     # Parameters whose safe value could not be written: the state stays
     # unknown until each of them has been read again.
     unconfirmed: tuple = ()
+    identity: str = ""  # with link == connected: what identify() answered
 
 
 class Runner:
@@ -467,6 +481,7 @@ class Runner:
         self._watch_wake_at = None
         self._link = DeviceState.DISCONNECTED.value
         self._link_reason = ""
+        self._identity = ""
         self._unknown = False
         self._unknown_reason = ""
         self._in_scan = False
@@ -556,6 +571,13 @@ class Runner:
             return self._link == _CONNECTED
 
     @property
+    def identity(self) -> str:
+        """What ``identify()`` answered at the last successful connect; empty
+        while disconnected (ADR 005)."""
+        with self._lock:
+            return self._identity if self._link == _CONNECTED else ""
+
+    @property
     def is_busy(self) -> bool:
         """An operation is running or waiting."""
         with self._lock:
@@ -624,8 +646,10 @@ class Runner:
         operation = Operation.call(name, *args, source=source, timeout=timeout)
         return self.submit(operation, priority).result()
 
-    def connect(self, address, *, source, timeout=None) -> Result:
-        return self.submit(Operation.connect(address, source=source, timeout=timeout)).result()
+    def connect(self, address, *, source, timeout=None, accept_identity=False) -> Result:
+        operation = Operation.connect(address, source=source, timeout=timeout,
+                                      accept_identity=accept_identity)
+        return self.submit(operation).result()
 
     def disconnect(self, *, source, timeout=None) -> Result:
         return self.submit(Operation.disconnect(source=source, timeout=timeout)).result()
@@ -1142,6 +1166,7 @@ class Runner:
                 if kind is Kind.DISCONNECT and outcome.link is not None:
                     # The hardware did disconnect; keep the state truthful.
                     self._link, self._link_reason = outcome.link, outcome.link_reason
+                    self._identity = ""
                     self._unknown = False
                 late_connect = kind is Kind.CONNECT and result.is_ok
                 resolved = []
@@ -1150,6 +1175,7 @@ class Runner:
                 self._outbox.extend(outcome.events)
                 if outcome.link is not None:
                     self._link, self._link_reason = outcome.link, outcome.link_reason
+                    self._identity = outcome.identity if outcome.link == _CONNECTED else ""
                     if outcome.link != _CONNECTED:
                         self._unconfirmed.clear()
                 if outcome.unconfirmed:
@@ -1702,11 +1728,15 @@ class Runner:
         return _Outcome(Result.ok(value), events)
 
     def _do_connect(self, job):
+        """Connect, then ``identify()`` inside the connection timeout, then the
+        identity check, then the first reads (ADR 005, decision 6). Nothing
+        is read before the identity is accepted; a failed or wrong identity
+        disconnects the driver again."""
         operation = job.operation
         with self._lock:
             already = self._link == _CONNECTED
         if already:
-            return _Outcome(Result.ok(), [])
+            return _Outcome(Result.ok(), [], identity=self.identity)
         address = operation.value
         try:
             self._device.connect(address, job.timeout_s)
@@ -1718,7 +1748,26 @@ class Runner:
                 link=DeviceState.ERROR.value,
                 link_reason=reason,
             )
-        events = [self._log(INFO, f"Connected to {address!r}")]
+        events = []
+        # identify() runs inside the connect's deadline (connection timeout
+        # plus CONNECT_GRACE_S): a hanging identify() times the connect out,
+        # and a late success is undone like any late connect.
+        try:
+            identity = self._device.read_identity()
+        except Exception as exc:
+            return self._refuse_connect(
+                events, f"{operation.describe()} failed: identify() {type(exc).__name__}: {exc}"
+            )
+        expected = self._spec.identity_contains
+        if expected and expected not in identity:
+            message = (
+                f"{WRONG_INSTRUMENT}? {address!r} answered {identity!r}, which does not "
+                f"contain {expected!r}"
+            )
+            if ACCEPT_IDENTITY not in operation.args:
+                return self._refuse_connect(events, message)
+            events.append(self._log(WARNING, f"Connect anyway: {message}; accepted by the operator"))
+        events.append(self._log(INFO, f"Connected to {address!r}: {identity}"))
         read_events, unknown, reason = self._refresh(Source.RUNNER)
         events.extend(read_events)
         for name, parameter in self._spec.parameters.items():
@@ -1727,7 +1776,25 @@ class Runner:
                     self._log(WARNING, f"[Limits] {name} has no device limit: {parameter.limits.reason}")
                 )
         return _Outcome(
-            Result.ok(), events, unknown=unknown, unknown_reason=reason, link=_CONNECTED
+            Result.ok(), events, unknown=unknown, unknown_reason=reason, link=_CONNECTED,
+            identity=identity,
+        )
+
+    def _refuse_connect(self, events, reason):
+        """The identity was not accepted: disconnect the driver, send nothing
+        else, and end in the error state with ``reason``."""
+        events.append(self._log(ERROR, reason))
+        try:
+            self._device.disconnect()
+        except Exception as exc:
+            events.append(
+                self._log(ERROR, f"disconnect after the refused connect failed: {type(exc).__name__}: {exc}")
+            )
+        return _Outcome(
+            Result.failed(reason),
+            events,
+            link=DeviceState.ERROR.value,
+            link_reason=reason,
         )
 
     def _do_disconnect(self, job):

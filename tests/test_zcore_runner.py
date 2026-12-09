@@ -41,6 +41,9 @@ WAIT_S = 5.0  # upper bound for anything that should happen promptly
 
 class FakeDriver:
     """Records calls; ``gate`` blocks until released, when armed."""
+    def idn(self):
+        return 'Fake,RUNNER-TEST,0,1.0'
+
 
     def __init__(self):
         self.calls = []
@@ -154,6 +157,7 @@ class FakeDriver:
 
 class FakeDevice(Device):
     driver_class = FakeDriver
+    identify = "idn"
 
     bias = Parameter(float, unit="V", limits=(-10.0, 10.0), get="get_bias", set="set_bias", scan=True)
     gain = Parameter(int, limits=(1, 100), get="get_gain", set="set_gain")

@@ -181,6 +181,9 @@ class AndorLogicTests(unittest.TestCase):
         self.logic = AndorCameraLogic()
         self.logs = []
         self.logic.sig_log.connect(lambda level, message: self.logs.append((level, message)))
+        # Without this the logic object outlives the test and its connected
+        # lambda can fire inside a later test module (a segfault on Linux).
+        self.addCleanup(self.logic.sig_log.disconnect)
 
     def connect(self):
         self.assertTrue(self.logic.connect_devices(0, 0))

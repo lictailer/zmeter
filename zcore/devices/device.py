@@ -58,6 +58,8 @@ class DeviceSpec:
     readouts: tuple[str, ...]
     controls: tuple[str, ...]
     snapshot: tuple[str, ...]
+    identify: str | None = None
+    identity_contains: str = ""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -84,6 +86,12 @@ class Device:
     * ``connect(address, timeout_s)`` and ``disconnect()``. The defaults build
       ``driver_class()`` and call its ``connect(address, timeout_s)`` and
       ``disconnect()``.
+    * ``identify()`` (mandatory, ADR 005): one real read that returns a short
+      identity text, for example the ``*IDN?`` answer. Either a method of the
+      device or ``identify = "<driver method>"``. A class without it fails
+      when it is created. ``identity_contains`` (optional) is the text the
+      identity must contain; otherwise the connect fails as a wrong
+      instrument.
     * ``stop_hardware()``: stop motion or ramping at the hardware. Required
       when the device declares a ramp or a long action or trigger. It must be
       safe to call while another driver call is in progress.
@@ -96,6 +104,8 @@ class Device:
 
     driver_class: ClassVar[type | None] = None
     connection: ClassVar[Connection] = Connection()
+    identify: ClassVar[Any] = None
+    identity_contains: ClassVar[str] = ""
 
     def __init__(self, driver: Any = None):
         self.driver = driver
@@ -131,6 +141,18 @@ class Device:
 
     def stop_hardware(self) -> None:
         raise NotImplementedError(f"{type(self).__name__} does not implement stop_hardware()")
+
+    def read_identity(self) -> str:
+        """Call ``identify`` and return its text, stripped. The Runner calls
+        this inside the connect, on its worker thread."""
+        ident = type(self).identify
+        value = getattr(self.driver, ident)() if isinstance(ident, str) else self.identify()
+        if not isinstance(value, str):
+            raise TypeError(f"identify() must return text, got {type(value).__name__}")
+        value = value.strip()
+        if not value:
+            raise ValueError("identify() returned an empty identity")
+        return value
 
 
 # Names a declaration may not use: everything the base class defines, the
@@ -346,6 +368,24 @@ def _build_spec(cls) -> DeviceSpec:
         if driver_class is None:
             raise DeclarationError(f"{owner}: set driver_class or override disconnect()")
         _check_ref(f"{owner} (default disconnect)", "disconnect", "disconnect", driver_class, 0)
+    # The verified connection (ADR 005): identify() is mandatory.
+    ident = cls.identify
+    if ident is None:
+        raise DeclarationError(
+            f"{owner}: declare identify(), one real read that returns the instrument's "
+            f"identity (a method, or identify = '<driver method>'); see ADR 005"
+        )
+    if isinstance(ident, str):
+        if not ident:
+            raise DeclarationError(f"{owner}: identify must name a driver method")
+        _check_ref(f"{owner}.identify", "identify", ident, driver_class, 0)
+    elif not (isinstance(ident, FunctionType) and _accepts(ident, 1)):
+        raise DeclarationError(
+            f"{owner}: identify must be a method taking no arguments besides self, "
+            f"or the name of a driver method"
+        )
+    if not isinstance(cls.identity_contains, str):
+        raise DeclarationError(f"{owner}: identity_contains must be text")
     has_stop_hardware = cls.stop_hardware is not Device.stop_hardware
     needs_stop = [
         name
@@ -393,4 +433,6 @@ def _build_spec(cls) -> DeviceSpec:
         readouts=tuple(readouts),
         controls=tuple(controls),
         snapshot=tuple(snapshot),
+        identify=ident if isinstance(ident, str) else None,
+        identity_contains=cls.identity_contains,
     )

@@ -244,5 +244,47 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.driver.setpoint_A(), 0.0)
 
 
+class IdentityTests(unittest.TestCase):
+    """identify() and the two address fault switches (ADR 005)."""
+
+    def make_runner(self):
+        driver = SimDriver()
+        runner = Runner(SimDevice(driver=driver), name="sim_device_0")
+        self.addCleanup(runner.shutdown, WAIT_S)
+        return runner, driver
+
+    def test_declaration(self):
+        spec = SimDevice.spec()
+        self.assertEqual((spec.identify, spec.identity_contains), ("idn", "SimDevice"))
+
+    def test_connect_reports_the_identity(self):
+        runner, _driver = self.make_runner()
+        self.assertTrue(runner.connect("SIM::INSTR", source="test").is_ok)
+        self.assertEqual(runner.identity, "ZMeter,SimDevice,SIM::INSTR,1.0")
+        self.assertTrue(runner.disconnect(source="test").is_ok)
+        self.assertEqual(runner.identity, "")
+
+    def test_wrong_identity_switch_refuses_the_connect_before_any_read(self):
+        runner, driver = self.make_runner()
+        result = runner.connect("SIM::WRONG::INSTR", source="test")
+        self.assertIs(result.status, Status.FAILED)
+        self.assertTrue(result.reason.startswith("wrong instrument"), result.reason)
+        self.assertIn("KEITHLEY", result.reason)
+        self.assertFalse(driver.connected)
+        # Only connect and disconnect reached the simulator: nothing was read.
+        self.assertEqual([line.split()[2] for line in driver.command_log], ["CONNECT", "DISCONNECT"])
+        self.assertEqual(runner.state, DeviceState.ERROR)
+        # Connect anyway connects that device once.
+        self.assertTrue(runner.connect("SIM::WRONG::INSTR", source="test", accept_identity=True).is_ok)
+        self.assertIn("KEITHLEY", runner.identity)
+
+    def test_no_reply_switch_fails_the_connect(self):
+        runner, driver = self.make_runner()
+        result = runner.connect("SIM::NOREPLY", source="test")
+        self.assertIs(result.status, Status.FAILED)
+        self.assertIn("TimeoutError", result.reason)
+        self.assertFalse(driver.connected)
+
+
 if __name__ == "__main__":
     unittest.main()

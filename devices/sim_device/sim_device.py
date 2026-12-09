@@ -21,6 +21,9 @@ a polled cryostat ``temperature`` with ``Stable``, a safe value
 (``output_enabled`` turns off on disconnect and terminate) and an unlimited
 parameter (``offset``). The extras never touch the simulator's random
 numbers.
+
+``identify`` reads the simulated ``*IDN?`` answer; see ``SimDriver.idn`` for
+the two address fault switches (``WRONG``, ``NOREPLY``).
 """
 
 from zcore.devices import (
@@ -46,6 +49,10 @@ CHANNEL_RAMP = Ramp(rate=10.0, interval=0.01)
 class SimDevice(Device):
     driver_class = SimDriver
     connection = Connection(address=str, timeout_s=2.0)
+    # Verified connection (ADR 005). An address containing WRONG answers like
+    # another instrument; one containing NOREPLY does not answer.
+    identify = "idn"
+    identity_contains = "SimDevice"
 
     # Channels ------------------------------------------------------------
     channel_A = Parameter(

@@ -29,6 +29,9 @@ from zcore.devices import (
 
 
 class FakeSR860Hardware:
+    def idn(self):
+        return 'Stanford_Research_Systems,SR860,003000,V1.47'
+
     def __init__(self, address, visa_runtime=None):
         self.address = address
         self.state = {"frequency": 1000.0, "amplitude": 0.0, "phase": 0.0, "time_constant": 7}
@@ -73,6 +76,8 @@ SR860_TIME_CONSTANTS = {"1 ms": 6, "3 ms": 7, "10 ms": 8, "30 ms": 9, "100 ms": 
 
 class SR860Like(Device):
     driver_class = FakeSR860Hardware
+    identify = "idn"
+    identity_contains = 'SR860'
     connection = Connection(str, timeout_s=5.0)
 
     def __init__(self, driver=None):
@@ -133,6 +138,9 @@ class SR860Like(Device):
 
 
 class FakeSR830Hardware:
+    def idn(self):
+        return 'Stanford_Research_Systems,SR830,s/n86813,ver1.07'
+
     def __init__(self, address=None, visa_runtime=None):
         self.front_panel = True
 
@@ -172,6 +180,8 @@ class FakeSR830Hardware:
 
 class SR830Like(Device):
     driver_class = FakeSR830Hardware
+    identify = "idn"
+    identity_contains = 'SR830'
 
     X = Parameter(float, unit="V", get="get_X", scan=True, poll=0.5)
     Y = Parameter(float, unit="V", get="get_Y", scan=True, poll=0.5)
@@ -197,6 +207,9 @@ class SR830Like(Device):
 
 
 class FakeK10CR1Hardware:
+    def idn(self):
+        return 'K10CR1 55000001'
+
     def __init__(self, serial):
         self.serial = serial
         self.angle = 0.0
@@ -228,6 +241,7 @@ class FakeK10CR1Hardware:
 
 class K10CR1Like(Device):
     driver_class = FakeK10CR1Hardware
+    identify = "idn"
     connection = Connection(str, timeout_s=15.0)
 
     angle = Parameter(float, unit="deg", limits=(-360.0, 360.0),
@@ -255,6 +269,9 @@ class K10CR1Like(Device):
 
 
 class FakeNIDAQHardware:
+    def idn(self):
+        return 'PCIe-6323'
+
     def __init__(self):
         self.ao = {}
 
@@ -279,6 +296,7 @@ class FakeNIDAQHardware:
 
 class NIDAQLike(Device):
     driver_class = FakeNIDAQHardware
+    identify = "idn"
     connection = Connection(str, timeout_s=2.0)
 
     AO0 = Parameter(float, unit="V", limits=(-10.0, 10.0),
@@ -311,6 +329,9 @@ class NIDAQLike(Device):
 
 
 class FakeFocusDriver:
+    def idn(self):
+        return 'autofocus'
+
     def __init__(self):
         self.focus_runs = 0
         self.reference_map = Path("reference.json")
@@ -330,6 +351,7 @@ class FakeFocusDriver:
 
 class AutoFocusLike(Device):
     driver_class = FakeFocusDriver
+    identify = "idn"
 
     focus = Trigger("run_autofocus", long=True)
     reference_map = Parameter(Path,
@@ -344,6 +366,9 @@ class AutoFocusLike(Device):
 
 
 class FakeCryostatDriver:
+    def idn(self):
+        return 'Fake cryostat 1.0'
+
     def connect(self, address, timeout_s):
         pass
 
@@ -362,6 +387,7 @@ class FakeCryostatDriver:
 
 class CryostatLike(Device):
     driver_class = FakeCryostatDriver
+    identify = "idn"
 
     T = Parameter(float, unit="K", limits=(1.5, 300.0), get="get_temperature", set="set_temperature",
                   stable=Stable(tolerance=0.05, duration_s=60.0, timeout_s=3600.0), scan=True, poll=2.0)

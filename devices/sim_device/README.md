@@ -31,6 +31,7 @@ Its registry ID is `sim_device`. It is registered through `zui.bridge.registrati
 | `temperature` | scan readout, snapshot, `poll=1.0`, `Stable(0.05 K, 0.5 s, 30 s)` | Approaches `temperature_setpoint` with a 1 s time constant (starts at 295 K) |
 | `temperature_setpoint` | panel, K, limits 1.5 to 400 | Setpoint of the simulated cryostat |
 | `reset()` | standard action | Channels 0, faults off, extras to defaults, command log cleared |
+| `identify = "idn"`, `identity_contains = "SimDevice"` | verified connection ([ADR 005](../../documents/decisions/005-device-setup-and-json-config.md)) | Answers `ZMeter,SimDevice,<address>,1.0`. Fault switches in the address: one containing `WRONG` answers like a Keithley (the connect fails as "wrong instrument" unless Connect anyway is used), one containing `NOREPLY` raises a timeout |
 
 Scan channels are therefore the mock's (`channel_A`, `channel_B`, `ramp_channel_A`, `ramp_channel_B`, `random_channel`, `spectrum`, `frame`) plus the readouts `ramp_channel_A`, `ramp_channel_B`, `gain`, `X`, `Y` and `temperature`. The simulator's range rejection is not exposed: the declared limits already refuse an out-of-range value before the simulator sees it.
 
