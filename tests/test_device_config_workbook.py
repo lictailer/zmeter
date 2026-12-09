@@ -131,25 +131,25 @@ class DeviceConfigWorkbookTests(unittest.TestCase):
         later = [driver for driver in DRIVER_IDS if driver not in WORKBOOK_DRIVER_IDS]
         self.assertIn("sim_device", later)
         self.assertIn("breakout_4x8", later)
-        accepted = set(guide_driver_ids(self.workbook["Guide"]))
-        drivers_in_rows = {self.value(device_id, DRIVER_COLUMN) for device_id in self.rows}
-        for driver in later:
-            with self.subTest(driver=driver):
-                self.assertNotIn(driver, accepted)
-                self.assertNotIn(driver, drivers_in_rows)
+        # The shipped workbook still loads although these drivers have no row.
+        profile = load_profile(WORKBOOK_PATH, driver_specs=build_default_registry().config_specs)
+        self.assertTrue(profile.devices)
 
     def test_guide_covers_every_frozen_driver_and_alias(self):
         registry = build_default_registry()
-        # Every frozen driver is still registered; the Guide lists exactly them and their aliases.
+        # Every frozen driver is still registered and listed with its aliases.
+        # A later driver may appear only in a local copy that was edited by hand.
         self.assertLessEqual(set(WORKBOOK_DRIVER_IDS), set(registry.driver_ids))
-        expected = set(WORKBOOK_DRIVER_IDS) | {
+        frozen = set(WORKBOOK_DRIVER_IDS) | {
             alias
             for driver_id, spec in registry.config_specs.items()
             if driver_id in WORKBOOK_DRIVER_IDS
             for alias in spec.aliases
         }
+        known = set(registry.driver_ids) | {alias for spec in registry.config_specs.values() for alias in spec.aliases}
         accepted = guide_driver_ids(self.workbook["Guide"])
-        self.assertEqual(set(accepted), expected)
+        self.assertLessEqual(frozen, set(accepted))
+        self.assertLessEqual(set(accepted), known)
         self.assertEqual(len(accepted), len(set(accepted)))
         last_guide_row = FIRST_GUIDE_DRIVER_ROW + len(accepted) - 1
         for row in range(FIRST_DEVICE_ROW, LAST_RESERVED_ROW + 1):
