@@ -24,6 +24,7 @@ the device package README. Completed plans and investigations live under
 | Name new code or check a renamed term | [naming.md](naming.md) | [ADR 003](decisions/003-v2-architecture.md) |
 | Understand the v2 transition rules | [ADR 003](decisions/003-v2-architecture.md) | [architecture.md](architecture.md) |
 | Write or review a declarative device (v2 device SDK) | [ADR 004](decisions/004-declarative-device-sdk.md) | [ADR 003](decisions/003-v2-architecture.md), [device_contract.md](device_contract.md) |
+| Change device setup, the device config file, or the Device Manager | [ADR 005](decisions/005-device-setup-and-json-config.md) | [ADR 004](decisions/004-declarative-device-sdk.md), [hardware_safety.md](hardware_safety.md) |
 | Record a durable design choice | [decisions/README.md](decisions/README.md) | affected code, tests, and canonical contracts |
 
 ## Current documents

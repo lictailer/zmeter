@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-03
+- Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): home of scan limits, phase 2 transition interfaces
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -60,7 +61,12 @@ other repository documents and agents must follow.
    queue, and router writes and must lie inside the device limit. During
    migration a missing limit produces a warning; after all devices are migrated a
    device without device limits refuses to connect and a scan that writes a
-   channel without a scan limit refuses to start.
+   channel without a scan limit refuses to start. From the phase 2 default
+   switch the scan limits live in each device's `scan_ranges` in
+   `config/device_config.json` ([ADR 005](005-device-setup-and-json-config.md));
+   `scan_range_limits.json` is imported once and read only by the workbook start
+   until that is deleted. The operator's words are "maximum range" for the
+   device limit and "scan range" for the scan limit.
 5. **Persisted formats carry `format_version`.** Scan JSON gets
    `format_version` and `software` in phase 0. A missing value is read as 1.
    The phase 0 value is 2, not 1: v1.0-beta.5 already writes
@@ -92,7 +98,10 @@ still forbidden.
 | `zui` bridge adapter (logic facade, `BridgeWidget`, `declarative_registration`; see [ADR 004](004-declarative-device-sdk.md)) and `LegacyProvider` | Let the old core (registry, `DeviceManager`, `MainWindow` discovery, router, setup capture) use declarative devices, and the new channel layer reach devices that are still written in the old style | Removed at the end of phase 5 (all devices migrated) |
 | `scan_engine = legacy \| v2` setting and the legacy scan engine | Roll back the phase 3 switch without a code change | Removed one stable tag after the phase 3 default switch |
 | `mockDevice` imports its simulator from `devices/sim_device/simulator.py` (the simulator moved there in phase 1; rule 5 of `tests/test_layering.py` does not apply to the old-style `mockDevice`) | One simulated instrument for the legacy mock and `sim_device`, so the phase 1 parity tests compare the same readings | Removed with `mockDevice` at the end of phase 5 |
-| `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed at the end of phase 5 |
+| `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed with the Excel loader (phase 2 call 5) |
+| Workbook start: `--profile <file>.xlsx`, the Excel loader (`core/device_management/config.py`), the `scan_range_limits.json` reader and the Excel import into the JSON device config ([ADR 005](005-device-setup-and-json-config.md)) | An old setup can still start, and the lab's workbook can be imported, after the Device Manager becomes the default start | Removed one stable tag after the phase 2 default switch (phase 2 call 5) |
+| `--device-manager` launch flag | Reach the Device Manager before it is the default start | Removed at the phase 2 default switch (phase 2 PR 8) |
+| "Connected (not verified)" status from polling an old-style driver's `is_connected` flag, and terminate-and-rebuild for its address change | Show a status for drivers that have no `identify()` yet | Removed at the end of phase 5 (all devices migrated) |
 
 Adding a transition interface requires amending this ADR with its removal
 condition in the same pull request that introduces it.
