@@ -152,11 +152,11 @@ python -B -m unittest -v tests.test_device_registry tests.test_device_manager te
 ### JSON device config and Excel import
 
 ```powershell
-python -B -m unittest -v tests.test_zcore_device_config tests.test_device_config_import
+python -B -m unittest -v tests.test_zcore_device_config tests.test_zcore_addresses tests.test_device_config_import
 ```
 
 - Hardware: none. Reads and writes only temporary files, the shipped example config, `devices/known_addresses.json` and the checked-in `scan_range_limits.json`; builds no device.
-- Proves: the JSON device config loads, saves and loads again to the same object; unknown keys are kept; each kind of bad entry is reported with its reason while the other entries load, and is written back unchanged; file-level errors (not JSON, newer schema, no `devices`) refuse the file and never overwrite it; a failed write leaves the old file intact; default names `<driver>_<n>` reuse a freed index; open scan-range bounds are `null`. The Excel import turns every driver row into an entry with its name unchanged, pre-selects the enabled rows, drops the two flags, merges `scan_range_limits.json` by device name (infinite bounds become `null`) and lists the entries that match no row (`ni6423_0` today). Every registration has an address kind and hint.
+- Proves: the JSON device config loads, saves and loads again to the same object; unknown keys are kept; each kind of bad entry is reported with its reason while the other entries load, and is written back unchanged; file-level errors (not JSON, newer schema, no `devices`) refuse the file and never overwrite it; a failed write leaves the old file intact; default names `<driver>_<n>` reuse a freed index; open scan-range bounds are `null`. The Excel import turns every driver row into an entry with its name unchanged, pre-selects the enabled rows, drops the two flags, merges `scan_range_limits.json` by device name (infinite bounds become `null`) and lists the entries that match no row (`ni6423_0` today). Every registration has an address kind and hint, and only Kinesis and NI drivers have a search filter. `tests/test_zcore_addresses.py` pins the address rules of ADR 005 decision 4: `*` patterns (`GPIB*::11::INSTR` on any board), case-insensitive matching with an optional `::INSTR`, the dropdown groups (Found with the known label, Known with "not found" after a Search, "used by" marks, unmatched patterns not selectable) and every branch of the default rule (no default before a Search, one match, two matches, used by another row, one device of a type, kinds without Search).
 - Does not prove: the Device Manager window (phase 2 call 2) or that the JSON config starts ZMeter (it is not on the start path yet).
 
 ### Session and its host

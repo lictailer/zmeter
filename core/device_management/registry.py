@@ -347,6 +347,9 @@ class DriverRegistry:
                     driver_id=driver_id,
                     aliases=spec.aliases,
                     address_types=tuple(address.value_types) if address is not None else (str,),
+                    address_kind=spec.address_kind,
+                    address_hint=spec.address_hint,
+                    search_filter=spec.search_filter,
                 )
             )
         return tuple(drivers)

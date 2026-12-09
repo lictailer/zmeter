@@ -1,131 +1,57 @@
 {
   "schema_version": 1,
-  "_comment": "Known instrument addresses per driver, shown in the Device Manager's address dropdown (ADR 005). Edited only by the lab manager; ZMeter never writes this file. Replace the labels with what each instrument is, for example \"SR860 top rack\".",
+  "_comment": "Known instrument addresses per driver for the Device Manager's address dropdown (ADR 005, decision 4). Edited only by the lab manager; ZMeter never writes this file. List only devices whose address does not change: VISA and COM devices move between experiments and rely on Search. An address may use * for a part that changes, for example GPIB*::11::INSTR for address 11 on any GPIB board. Labels are placeholders until the lab fills them in, for example \"SR860 top rack\".",
   "addresses": {
-    "sr860": [
+    "sp150": [
       {
-        "address": "GPIB0::6::INSTR",
-        "label": "sr860_0 in the shipped device_config.xlsx"
-      },
-      {
-        "address": "GPIB0::7::INSTR",
-        "label": "sr860_1 in the shipped device_config.xlsx"
-      },
-      {
-        "address": "GPIB0::8::INSTR",
-        "label": "sr860_2 in the shipped device_config.xlsx"
-      }
-    ],
-    "sr830": [
-      {
-        "address": "GPIB0::9::INSTR",
-        "label": "sr830_0 in the shipped device_config.xlsx"
-      },
-      {
-        "address": "GPIB0::10::INSTR",
-        "label": "sr830_1 in the shipped device_config.xlsx"
-      },
-      {
-        "address": "GPIB0::11::INSTR",
-        "label": "sr830_2 in the shipped device_config.xlsx"
-      }
-    ],
-    "mfli": [
-      {
-        "address": "DEV30037, 192.168.141.54",
-        "label": "mfli_0 in the shipped device_config.xlsx"
-      }
-    ],
-    "keithley24xx": [
-      {
-        "address": "GPIB1::18::INSTR",
-        "label": "keithley24xx_0 in the shipped device_config.xlsx"
-      },
-      {
-        "address": "GPIB1::19::INSTR",
-        "label": "keithley24xx_1 in the shipped device_config.xlsx"
+        "address": "GPIB*::11::INSTR",
+        "label": "SP-150 factory GPIB address 11, any board"
       }
     ],
     "nidaq": [
       {
         "address": "dev1",
-        "label": "nidaq in the shipped device_config.xlsx"
+        "label": "nidaq (label to be set by the lab)"
       }
     ],
     "ni6423": [
       {
         "address": "dev2",
-        "label": "ni6423 in the shipped device_config.xlsx"
+        "label": "ni6423 (label to be set by the lab)"
       }
     ],
     "k10cr1": [
       {
         "address": "35995686",
-        "label": "k10cr1_0 in the shipped device_config.xlsx"
+        "label": "k10cr1_0 from the workbook (to check: K10CR1 serials start with 55)"
       },
       {
         "address": "43755678",
-        "label": "k10cr1_1 in the shipped device_config.xlsx"
-      }
-    ],
-    "pem100": [
-      {
-        "address": "GPIB2::10::INSTR",
-        "label": "pem100 in the shipped device_config.xlsx"
-      }
-    ],
-    "sp150": [
-      {
-        "address": "GPIB2::11::INSTR",
-        "label": "sp150 in the shipped device_config.xlsx"
-      }
-    ],
-    "hp34401a": [
-      {
-        "address": "GPIB2::12::INSTR",
-        "label": "hp34401a in the shipped device_config.xlsx"
+        "label": "k10cr1_1 from the workbook (to check: K10CR1 serials start with 55)"
       }
     ],
     "bbd30x": [
       {
         "address": "103529564",
-        "label": "bbd30x in the shipped device_config.xlsx"
+        "label": "bbd30x (label to be set by the lab)"
       }
     ],
     "four9": [
       {
         "address": "127.0.0.1:5050",
-        "label": "four9 in the shipped device_config.xlsx"
+        "label": "four9 (label to be set by the lab)"
       }
     ],
-    "mc2000b": [
+    "mfli": [
       {
-        "address": "COM3",
-        "label": "mc2000b in the shipped device_config.xlsx"
-      }
-    ],
-    "spectraphysicsx3_laser": [
-      {
-        "address": "COM4",
-        "label": "spectraphysicsx3_laser in the shipped device_config.xlsx"
-      }
-    ],
-    "arduino_steppers": [
-      {
-        "address": "COM6",
-        "label": "arduino_steppers in the shipped device_config.xlsx"
-      }
-    ],
-    "nema11_stepper": [
-      {
-        "address": "COM7",
-        "label": "nema11_stepper in the shipped device_config.xlsx"
+        "address": "DEV30037, 192.168.141.54",
+        "label": "mfli (label to be set by the lab)"
       }
     ],
     "andor": [
       {
         "address": "0,0",
-        "label": "andor in the shipped device_config.xlsx"
+        "label": "andor (label to be set by the lab)"
       }
     ]
   }

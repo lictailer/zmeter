@@ -381,9 +381,13 @@ Every registration's `DriverConfigSpec` names an `address_kind` from
 `ni_device`, `kinesis_serial`, `vendor`, `none`) and an `address_hint`, the
 short text shown next to the address field. It decides where the Device
 Manager's address suggestions come from ([ADR 005](decisions/005-device-setup-and-json-config.md),
-decision 4). The optional `identity_contains` is the part of the instrument's
-identity answer that Search instruments uses to match addresses to the driver;
-leave it empty until the lab's search log shows the real answer.
+decision 4). The optional `search_filter` narrows Search results to the
+driver's device type where Search can tell it: the serial prefix for
+`kinesis_serial` (`"55"` for K10CR1) or a part of the product type for
+`ni_device` (`"6423"`); a filter on any other kind is refused. The optional
+`identity_contains` is the part of the identity answer that Connect requires
+(declarative devices); leave it empty until a real connect has shown the
+answer.
 `tests/test_device_config_import.py` checks that every registration has a kind
 and a hint.
 

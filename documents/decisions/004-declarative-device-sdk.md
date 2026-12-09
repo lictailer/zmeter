@@ -67,7 +67,8 @@ checks, units for data files, the control panel, and the registry entry.
 - `identity_contains` (amended by ADR 005): optional text. When set, the
   identity must contain it (case-sensitive), otherwise the connect fails as
   "wrong instrument". Recommended for VISA devices; the texts come from the
-  lab's Search instruments log, not from memory.
+  identity each device shows at its first real connect, not from memory
+  (Search lists only and sends no `*IDN?`, ADR 005 decision 4).
 - The address is given only at connect (amended by ADR 005): building a
   device opens nothing, and changing the address is disconnect, then connect
   at the new address.

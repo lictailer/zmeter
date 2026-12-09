@@ -179,6 +179,19 @@ class RegistrationMetadataTests(unittest.TestCase):
         for driver_id, spec in build_default_registry().config_specs.items():
             self.assertEqual(spec.identity_contains, "", driver_id)
 
+    def test_search_filters_narrow_kinesis_and_ni_results(self):
+        specs = build_default_registry().config_specs
+        filters = {d: spec.search_filter for d, spec in specs.items() if spec.search_filter}
+        self.assertEqual(filters, {"k10cr1": "55", "bbd30x": "103", "ni6423": "6423"})
+        drivers = {info.driver_id: info for info in build_default_registry().device_config_drivers()}
+        self.assertEqual((drivers["k10cr1"].address_kind, drivers["k10cr1"].search_filter), ("kinesis_serial", "55"))
+        self.assertEqual(drivers["sr860"].address_hint, "VISA address")
+
+    def test_search_filter_only_where_search_tells_the_type(self):
+        with self.assertRaises(ValueError):
+            DriverConfigSpec(driver_id="x", connection_fields={}, address_kind="visa", search_filter="SR860")
+        DriverConfigSpec(driver_id="x", connection_fields={}, address_kind="ni_device", search_filter="6423")
+
     def test_unknown_address_kind_is_refused(self):
         with self.assertRaises(ValueError):
             DriverConfigSpec(driver_id="x", connection_fields={}, address_kind="gpib")

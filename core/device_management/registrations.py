@@ -154,6 +154,7 @@ def ni6423_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
             driver_id="ni6423", address_kind="ni_device", address_hint="NI device name, for example Dev1",
+            search_filter="6423",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.ni6423.ni6423_main", "NI6423"),
@@ -443,6 +444,7 @@ def bbd30x_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
             driver_id="bbd30x", address_kind="kinesis_serial", address_hint="Kinesis serial",
+            search_filter="103",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -475,6 +477,7 @@ def k10cr1_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
             driver_id="k10cr1", address_kind="kinesis_serial", address_hint="Kinesis serial",
+            search_filter="55",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
