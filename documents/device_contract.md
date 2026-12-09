@@ -53,6 +53,8 @@ From `devices/sim_device/sim_device.py`:
 class SimDevice(Device):
     driver_class = SimDriver
     connection = Connection(address=str, timeout_s=2.0)
+    identify = "idn"
+    identity_contains = "SimDevice"
 
     channel_A = Parameter(
         float, unit="V", limits=(-10.0, 10.0), get="read_channel_A", set="set_channel_A",
@@ -189,18 +191,25 @@ phase 5.
    migrating.
 3. Implement `stop_hardware()` when the device ramps or runs long operations,
    and only the standard actions the instrument supports.
-4. Add Qt-free tests in `devices/<device>/tests/` with a fake driver behind a
+4. Declare `identify` (mandatory, [ADR 005](decisions/005-device-setup-and-json-config.md)):
+   one real read that returns a short identity text, for example
+   `identify = "idn"` for a driver method that sends `*IDN?`, or a device
+   method. The Runner calls it inside the connect, before any parameter is
+   read. Set `identity_contains` only from a real answer (the lab's Search
+   instruments log); a connect whose identity lacks it fails as "wrong
+   instrument" unless the operator chooses Connect anyway.
+5. Add Qt-free tests in `devices/<device>/tests/` with a fake driver behind a
    real `Runner`, following `devices/sim_device/tests/`.
-5. Register the device as above and add its driver ID to
+6. Register the device as above and add its driver ID to
    `tests/registry_expectations.py`. The workbook is frozen, so a new driver
    needs no Guide or Devices row; see
    [testing.md](testing.md#registry-and-workbook-expectations).
-6. Review the `scan_range_limits.json` entries for the device's labels: each
+7. Review the `scan_range_limits.json` entries for the device's labels: each
    scan limit lies inside the declared device limit.
-7. Write the device README: dependencies, address, declarations with units and
+8. Write the device README: dependencies, address, declarations with units and
    limits, safe values, stop behavior, and a **User-executed hardware test**
    procedure.
-8. Update [device_status.md](device_status.md) and `project_structure.md`.
+9. Update [device_status.md](device_status.md) and `project_structure.md`.
 
 ## Old-style devices (legacy)
 

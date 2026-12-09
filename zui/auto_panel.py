@@ -656,6 +656,11 @@ class AutoPanel(QtWidgets.QWidget):
         text = f"State: {state_text(state)}"
         if reason:
             text += f" ({reason})"
+        # The verified identity of a connected device (ADR 005); empty while
+        # disconnected.
+        identity = getattr(self.runner, "identity", "")
+        if identity and state not in ("disconnected", "connecting", "error"):
+            text += f" | Identity: {identity}"
         self.state_label.setText(text)
 
     def _set_in_scan(self, in_scan):

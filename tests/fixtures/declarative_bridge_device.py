@@ -26,6 +26,9 @@ HOLD_S = 5.0
 
 
 class BridgeTestDriver:
+    def idn(self):
+        return 'Fake,BRIDGE-TEST,0,1.0'
+
     def __init__(self):
         self.values = {"bias": 0.0, "level": 1.5, "ramped": 0.0, "gain": 2, "note": ""}
         self.calls = []
@@ -119,6 +122,7 @@ class BridgeTestDriver:
 
 class BridgeTestDevice(Device):
     driver_class = BridgeTestDriver
+    identify = "idn"
     connection = Connection(address=str, timeout_s=2.0)
 
     bias = Parameter(float, unit="V", limits=(-5.0, 5.0), get="get_bias", set="set_bias", scan=True, safe=0.0)

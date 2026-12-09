@@ -46,6 +46,9 @@ WAIT_S = 5.0
 
 class DemoDriver:
     """Fake hardware layer; ``set_bias`` can be held to simulate a slow write."""
+    def idn(self):
+        return 'Fake,DEMO,0,1.0'
+
 
     def __init__(self):
         self.calls = []
@@ -140,6 +143,7 @@ class DemoDevice(Device):
     """Declares every type the panel maps to a widget."""
 
     driver_class = DemoDriver
+    identify = "idn"
 
     amplitude = Parameter(
         float, unit="V", limits=(0.0, 2.0), get="get_amplitude", set="set_amplitude",
@@ -564,6 +568,17 @@ class EventTests(PanelTestCase):
         panel = self.make_panel(FakeRunner(state=DeviceState.UNKNOWN))
         self.assertEqual(self.part(panel, QtWidgets.QLabel, "state").text(), "State: state unknown")
 
+    def test_state_line_shows_the_identity_of_a_connected_device(self):
+        runner = FakeRunner(state=DeviceState.IDLE)
+        runner.identity = "Fake,DEMO,0,1.0"
+        panel = self.make_panel(runner)
+        state = self.part(panel, QtWidgets.QLabel, "state")
+        self.assertEqual(state.text(), "State: idle | Identity: Fake,DEMO,0,1.0")
+        runner.identity = ""
+        runner.bus.publish(StateChanged("demo_0", "disconnected"))
+        self.wait_until(lambda: "disconnected" in state.text())
+        self.assertNotIn("Identity", state.text())
+
     def test_ramp_progress_and_stop_cancels_without_blocking(self):
         panel = self.make_panel()
         progress = self.part(panel, QtWidgets.QProgressBar, "amplitude_progress")
@@ -810,8 +825,9 @@ class RealRunnerTests(PanelTestCase):
         self.part(panel, QtWidgets.QLineEdit, "address").setText("SIM::1")
         self.button(panel, "connect").click()
         state = self.part(panel, QtWidgets.QLabel, "state")
-        self.wait_until(lambda: state.text() == "State: idle", message=state.text())
+        self.wait_until(lambda: state.text().startswith("State: idle"), message=state.text())
         self.assertIn(("connect", "SIM::1"), self.driver.calls)
+        self.assertEqual(state.text(), "State: idle | Identity: Fake,DEMO,0,1.0")
         # Connect reads every parameter once; labels and editors start filled.
         self.wait_until(lambda: self.part(panel, QtWidgets.QLabel, "bias_value").text() == "0.5 V")
         self.assertEqual(self.part(panel, QtWidgets.QDoubleSpinBox, "bias_editor").value(), 0.5)
@@ -835,7 +851,7 @@ class RealRunnerTests(PanelTestCase):
         self.part(panel, QtWidgets.QLineEdit, "address").setText("SIM::1")
         self.button(panel, "connect").click()
         state = self.part(panel, QtWidgets.QLabel, "state")
-        self.wait_until(lambda: state.text() == "State: idle", message=state.text())
+        self.wait_until(lambda: state.text().startswith("State: idle"), message=state.text())
         self.driver.hold_set = True
         self.part(panel, QtWidgets.QDoubleSpinBox, "bias_editor").setValue(1.0)
         started = time.monotonic()
@@ -845,16 +861,16 @@ class RealRunnerTests(PanelTestCase):
         # The GUI thread keeps running while the driver call is held.
         timer_fired = []
         QtCore.QTimer.singleShot(0, lambda: timer_fired.append(True))
-        self.wait_until(lambda: timer_fired and state.text() == "State: busy", message=state.text())
+        self.wait_until(lambda: timer_fired and state.text().startswith("State: busy"), message=state.text())
         self.driver.set_release.set()
         self.wait_until(lambda: self.part(panel, QtWidgets.QLabel, "bias_value").text() == "1 V")
-        self.wait_until(lambda: state.text() == "State: idle", message=state.text())
+        self.wait_until(lambda: state.text().startswith("State: idle"), message=state.text())
 
     def test_path_setting_and_reset_action(self):
         panel = self.make_real_panel()
         self.part(panel, QtWidgets.QLineEdit, "address").setText("SIM::1")
         self.button(panel, "connect").click()
-        self.wait_until(lambda: self.part(panel, QtWidgets.QLabel, "state").text() == "State: idle")
+        self.wait_until(lambda: self.part(panel, QtWidgets.QLabel, "state").text().startswith("State: idle"))
         self.part(panel, QtWidgets.QLineEdit, "reference_file_editor").setText("maps/ref.csv")
         self.button(panel, "reference_file_set").click()
         self.button(panel, "reset_button").click()
@@ -866,7 +882,7 @@ class RealRunnerTests(PanelTestCase):
         self.part(panel, QtWidgets.QLineEdit, "address").setText("SIM::1")
         self.button(panel, "connect").click()
         state = self.part(panel, QtWidgets.QLabel, "state")
-        self.wait_until(lambda: state.text() == "State: idle", message=state.text())
+        self.wait_until(lambda: state.text().startswith("State: idle"), message=state.text())
 
     def test_ramp_progress_and_stop_with_the_real_runner(self):
         panel = self.make_real_panel()

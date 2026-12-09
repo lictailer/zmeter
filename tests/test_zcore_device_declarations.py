@@ -71,9 +71,15 @@ class FakeDriver:
     not_a_method = 5
 
 
+def fake_identify(self):
+    return "Fake Instruments,F-1,0,1.0"
+
+
 def declare(*, base=Device, driver=FakeDriver, **attributes):
-    """Create a device class with the given class attributes."""
+    """Create a device class with the given class attributes (with an
+    ``identify`` unless given)."""
     namespace = dict(attributes)
+    namespace.setdefault("identify", fake_identify)
     if driver is not None or "driver_class" not in namespace:
         namespace.setdefault("driver_class", driver)
     return type("Example", (base,), namespace)
@@ -381,9 +387,11 @@ class ClassValidationTests(ErrorAssertions):
 
     def test_reserved_and_private_names(self):
         for name in ("connect", "disconnect", "driver", "spec", "stop_hardware",
-                     "write_many", "reset", "self_test", "set_display", "_value"):
+                     "write_many", "reset", "self_test", "set_display", "_value",
+                     "identify", "identity_contains", "read_identity"):
             with self.subTest(name=name), self.assertDeclarationError("reserved"):
-                type("Example", (Device,), {"driver_class": FakeDriver, name: read_write()})
+                type("Example", (Device,), {"driver_class": FakeDriver, "identify": fake_identify,
+                                            name: read_write()})
         with self.assertDeclarationError("component name 'driver' is reserved"):
             declare(pair=MultiParameter(("driver", "b"), get="read_pair"))
 
@@ -429,6 +437,7 @@ class ClassValidationTests(ErrorAssertions):
     def test_method_names_need_a_driver_class(self):
         class Driverless(Device):
             computed = Parameter(float, get=lambda device: 1.0)
+            identify = fake_identify
 
             def connect(self, address, timeout_s):
                 pass
@@ -559,6 +568,7 @@ class SpecTests(ErrorAssertions):
     def make_base(self):
         class Base(Device):
             driver_class = FakeDriver
+            identify = fake_identify
             value = read_write(scan=True, snapshot=True)
             rate = Parameter(float, get="get_rate", scan=True)
             pair = MultiParameter(("a", "b"), get="read_pair")

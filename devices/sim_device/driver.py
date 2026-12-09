@@ -41,15 +41,29 @@ class SimDriver:
         self.simulator = simulator if simulator is not None else MockDeviceSimulator(seed)
         self._clock = clock
         self._lock = threading.Lock()
+        self._address = ""
         self._reset_extras()
 
     # Lifecycle -----------------------------------------------------------
 
     def connect(self, address: str, timeout_s: float) -> None:
         self.simulator.connect(address)
+        self._address = address
 
     def disconnect(self) -> None:
         self.simulator.disconnect()
+
+    def idn(self) -> str:
+        """The identity answer, like ``*IDN?``. Fault switches in the address
+        (for tests and for trying the Device Manager without hardware): an
+        address containing ``WRONG`` answers like another instrument, and one
+        containing ``NOREPLY`` raises a timeout."""
+        self._require_connected()
+        if "NOREPLY" in self._address:
+            raise TimeoutError("simulated instrument did not answer the identity query")
+        if "WRONG" in self._address:
+            return "KEITHLEY INSTRUMENTS,MODEL 2400,SIM0001,C33 (simulated wrong instrument)"
+        return f"ZMeter,SimDevice,{self._address},1.0"
 
     @property
     def connected(self) -> bool:
