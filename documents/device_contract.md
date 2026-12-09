@@ -164,7 +164,10 @@ phase 5.
   and list it in `build_default_registry()`. The device module is imported only
   when an enabled workbook row builds the device. `address_type` must match the
   device's `Connection.address`. Pass `address_kind` and `address_hint` too
-  (see "Address kind and hint" below).
+  (see "Address kind and hint" below). The entry is built with the device
+  name and an `EventBus` (`accepts_context=True`): the Runner is named after
+  the device id, and in the Device Manager start it publishes on the
+  Session's bus (ADR 005, decision 8).
 - The generated logic facade has `get_<name>()` for scan readouts (scan
   parameters with `get` and `MultiParameter` components), snapshot parameters,
   and arrays, and `set_<name>(value)` for scan controls (scan parameters with

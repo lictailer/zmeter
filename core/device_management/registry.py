@@ -95,6 +95,9 @@ class DriverRegistration:
     close_widget: LifecycleAction | None = None
     is_busy: StateProbe | None = None
     is_connected: StateProbe | None = None
+    # True when the factory accepts the build context (``device_name`` and
+    # ``event_bus``) as keyword arguments; the declarative bridge does.
+    accepts_context: bool = False
 
     @property
     def driver_id(self) -> str:
@@ -358,7 +361,16 @@ class DriverRegistry:
                 f"driver '{driver_id}' is not registered"
             ) from None
 
-    def create(self, config: DeviceConfig, runtime_services: object) -> DriverAdapter:
+    def create(
+        self,
+        config: DeviceConfig,
+        runtime_services: object,
+        *,
+        context: Mapping[str, object] | None = None,
+    ) -> DriverAdapter:
+        """Construct ``config``'s device. ``context`` (``device_name``,
+        ``event_bus``) reaches only factories whose registration sets
+        ``accepts_context``."""
         if not config.enabled:
             raise DisabledDeviceError(
                 f"device '{config.id}' is disabled and will not be constructed"
@@ -387,6 +399,8 @@ class DriverRegistry:
                     f"driver '{config.driver}' requires runtime service "
                     f"'{service_name}'"
                 ) from None
+        if registration.accepts_context and context:
+            runtime_kwargs.update(context)
 
         instance = None
         try:

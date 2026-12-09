@@ -491,6 +491,10 @@ class DeviceManager(QtCore.QObject):
         self._generation = 0
         self._load_attempted = False
         self._loaded = False
+        # Device Manager start (ADR 005): devices are built one at a time with
+        # build_device() instead of load_profile(), until freeze().
+        self._per_device = False
+        self._frozen = False
         self._teardown_report: LifecycleReport | None = None
         self._teardown_in_progress = False
         self._teardown_operation: DeviceOperation | None = None
@@ -548,6 +552,12 @@ class DeviceManager(QtCore.QObject):
     def teardown_report(self) -> LifecycleReport | None:
         with self._lock:
             return self._teardown_report
+
+    @property
+    def frozen(self) -> bool:
+        """True once the device list is fixed (Enter ZMeter)."""
+        with self._lock:
+            return self._frozen
 
     @property
     def startup_report(self) -> StartupReport:
@@ -620,7 +630,11 @@ class DeviceManager(QtCore.QObject):
                     )
                     continue
                 try:
-                    adapter = self._registry.create(config, self._runtime_services)
+                    adapter = self._registry.create(
+                        config,
+                        self._runtime_services,
+                        context={"device_name": config.id},
+                    )
                 except (
                     DriverConfigurationError,
                     DriverConstructionError,
@@ -739,6 +753,185 @@ class DeviceManager(QtCore.QObject):
     def snapshot(self) -> DeviceSnapshot:
         with self._lock:
             return self._snapshot_locked()
+
+    # --- Device Manager start: one device at a time (ADR 005) ---------------
+    #
+    # The Session (zcore/session.py) drives these through
+    # core/device_management/session_host.py. build_device and
+    # terminate_device are allowed only before freeze(); connect_device and
+    # disconnect_device stay allowed afterwards. The workbook start does not
+    # use them.
+
+    def build_device(
+        self,
+        config: DeviceConfig,
+        *,
+        context: Mapping[str, object] | None = None,
+    ) -> DeviceRecordView:
+        """Construct one device (panel and logic); opens no connection.
+
+        Raises the registry's error if the device cannot be built; nothing
+        is kept then. ``context`` goes to registrations that accept it (the
+        declarative bridge: ``device_name`` and ``event_bus``).
+        """
+
+        self._require_owner_thread("build_device")
+        with self._lock:
+            self._require_list_editable_locked("build_device")
+            if config.id in self._records:
+                raise DeviceManagerError(f"device '{config.id}' already exists")
+            if not self._per_device:
+                self._per_device = True
+                self._load_attempted = True
+                self._loaded = True
+                self._generation = max(self._generation, 1)
+        adapter = self._registry.create(
+            config,
+            self._runtime_services,
+            context=context,
+        )
+        with self._lock:
+            record = _DeviceRecord(
+                config=config,
+                adapter=adapter,
+                ownership_order=self._take_record_order_locked(),
+            )
+            self._records[config.id] = record
+            return self._snapshot_locked().records[
+                tuple(self._records).index(config.id)
+            ]
+
+    def terminate_device(self, device_id: str) -> LifecycleReport:
+        """Force stop, stop, terminate and close one device and forget it.
+
+        Runs on the owner thread, like the synchronous ``teardown_all``. The
+        record is dropped even when a step fails; the report names the
+        failures, and a widget whose termination failed is not deleted.
+        """
+
+        self._require_owner_thread("terminate_device")
+        with self._lock:
+            self._require_list_editable_locked("terminate_device")
+            record = self._records.get(device_id)
+            if record is None:
+                raise DeviceManagerError(f"device '{device_id}' does not exist")
+            blockers = self._manager_idle_blockers_locked()
+            if blockers:
+                raise DeviceMutationBusyError(blockers)
+        report = self._teardown_records(
+            (record,),
+            operation="terminate_device",
+            skip_known_disconnected_stop=True,
+        )
+        with self._lock:
+            if self._records.get(device_id) is record:
+                del self._records[device_id]
+        return report
+
+    def connect_device(self, device_id: str) -> bool | None:
+        """Request one device's connection with its startup callback.
+
+        Returns ``True`` when the callback confirmed the connection and
+        ``None`` when it was accepted and is still in progress (poll
+        ``device_connected``). Raises when it failed at once. Allowed after
+        ``freeze()``.
+        """
+
+        self._require_owner_thread("connect_device")
+        with self._lock:
+            self._require_calls_available_locked(device_id)
+            record = self._require_record_locked(device_id)
+        try:
+            result = record.adapter.startup_connect()
+        except Exception as exc:
+            with self._lock:
+                record.state = DeviceState.ERROR
+                record.error = f"{type(exc).__name__}: {exc}"
+            raise
+        if result is False:
+            with self._lock:
+                record.state = DeviceState.DISCONNECTED
+            raise RuntimeError("the connection callback reported an immediate failure")
+        if result is not True and result is not None:
+            raise TypeError(
+                "startup connection callback must return True, False, or None; "
+                f"received {result!r}"
+            )
+        with self._lock:
+            record.error = None
+            record.state = (
+                DeviceState.CONNECTED if result is True else DeviceState.CONNECTING
+            )
+        return result
+
+    def disconnect_device(self, device_id: str) -> None:
+        """Disconnect one device on the owner thread. Refused while a scan,
+        the queue, a router request or a device call is active."""
+
+        self._require_owner_thread("disconnect_device")
+        with self._lock:
+            self._require_calls_available_locked(device_id)
+            record = self._require_record_locked(device_id)
+            blockers = self._manager_idle_blockers_locked()
+            if blockers:
+                raise DeviceMutationBusyError(blockers)
+        try:
+            record.adapter.disconnect()
+        except Exception as exc:
+            with self._lock:
+                record.state = DeviceState.ERROR
+                record.error = f"{type(exc).__name__}: {exc}"
+            raise
+        with self._lock:
+            record.state = DeviceState.DISCONNECTED
+            record.error = None
+
+    def device_connected(self, device_id: str) -> bool:
+        """The device's ``is_connected`` probe (False when it has none)."""
+
+        with self._lock:
+            record = self._require_record_locked(device_id)
+        if record.adapter.registration.is_connected is None:
+            return False
+        connected = bool(record.adapter.connected())
+        with self._lock:
+            if connected and record.state is DeviceState.CONNECTING:
+                record.state = DeviceState.CONNECTED
+        return connected
+
+    def device_instance(self, device_id: str) -> object:
+        with self._lock:
+            return self._require_record_locked(device_id).adapter.instance
+
+    def freeze(self) -> None:
+        """Fix the device list (Enter ZMeter): no build or terminate after
+        this, until the final teardown."""
+
+        self._require_owner_thread("freeze")
+        with self._lock:
+            self._frozen = True
+
+    def _require_list_editable_locked(self, operation: str) -> None:
+        if self._teardown_report is not None or self._teardown_in_progress:
+            raise DeviceManagerTerminatedError(
+                f"manager cannot run '{operation}' during or after teardown"
+            )
+        if self._shutdown_intent:
+            raise DeviceMutationBusyError(("application shutdown is reserved",))
+        if self._frozen:
+            raise DeviceManagerError(
+                f"the device list is fixed after Enter ZMeter; '{operation}' is refused"
+            )
+        if self._load_attempted and not self._per_device:
+            raise DeviceManagerLoadError(
+                f"'{operation}' is for the Device Manager start, not a profile load"
+            )
+
+    def _require_record_locked(self, device_id: str) -> _DeviceRecord:
+        record = self._records.get(device_id)
+        if record is None:
+            raise DeviceManagerError(f"device '{device_id}' does not exist")
+        return record
 
     def operation_blockers(self) -> tuple[str, ...]:
         """Return manager-owned blockers without invoking UI hooks."""

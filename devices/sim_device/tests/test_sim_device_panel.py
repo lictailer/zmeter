@@ -102,7 +102,8 @@ class SimDevicePanelTests(unittest.TestCase):
 
     def test_default_registry_builds_a_bridge_panel(self):
         self.assertIsInstance(self.widget, BridgeWidget)
-        self.assertEqual(self.widget.runner.name, "sim_device")
+        # The Runner is named after the device id (phase 2 PR 5), not the driver.
+        self.assertEqual(self.widget.runner.name, "sim_device_0")
         titles = {box.title() for box in self.widget.findChildren(QtWidgets.QGroupBox)}
         self.assertLessEqual({"Channels", "Faults", "Amplifier", "Cryostat"}, titles)
 

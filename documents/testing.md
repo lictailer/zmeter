@@ -159,6 +159,16 @@ python -B -m unittest -v tests.test_zcore_device_config tests.test_device_config
 - Proves: the JSON device config loads, saves and loads again to the same object; unknown keys are kept; each kind of bad entry is reported with its reason while the other entries load, and is written back unchanged; file-level errors (not JSON, newer schema, no `devices`) refuse the file and never overwrite it; a failed write leaves the old file intact; default names `<driver>_<n>` reuse a freed index; open scan-range bounds are `null`. The Excel import turns every driver row into an entry with its name unchanged, pre-selects the enabled rows, drops the two flags, merges `scan_range_limits.json` by device name (infinite bounds become `null`) and lists the entries that match no row (`ni6423_0` today). Every registration has an address kind and hint.
 - Does not prove: the Device Manager window (phase 2 call 2) or that the JSON config starts ZMeter (it is not on the start path yet).
 
+### Session and its host
+
+```powershell
+python -B -m unittest -v tests.test_zcore_session tests.test_session_host
+```
+
+- Hardware: none. `tests/test_zcore_session.py` is Qt-free with a fake host; `tests/test_session_host.py` runs offscreen Qt with `mock_device`, `sim_device` (its `WRONG` and `NOREPLY` address switches stand in for a wrong or silent instrument) and fake old-style drivers. Nothing searches for or opens an instrument.
+- Proves (phase 2 PR 5, ADR 005 decisions 7 and 8): loading builds every valid entry and lists a bad entry or a failed build as "build failed" without stopping the others; nothing connects by itself; each connect reports connecting, then connected (with the identity), connected (not verified), failed or wrong instrument, in that order even when the host reports at once; Connect all starts the disconnected and failed devices in list order and one failure does not stop the rest, while a wrong instrument waits for an address change or Connect anyway (logged); a report from an earlier connect or a removed device is ignored; rename and set address are refused while connected and rebuild the device; after freeze the list is fixed but connect and disconnect work; save writes every entry (bad ones too). With the manager: a declarative device's Runner is named after the device and uses the Session's bus; an old-style device is polled until connected or its connect timeout, gets a fresh instance before every connect after the first, and is not rebuilt after freeze; a failing factory of every registered driver leaves a "build failed" row and no manager record; the per-device manager calls are refused after a profile load, and build and terminate after freeze.
+- Does not prove: the Device Manager window or the main window built from the Session (phase 2 call 2).
+
 ### Queue model and manual-item tests
 
 ```powershell

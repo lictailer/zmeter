@@ -1,0 +1,233 @@
+"""The Session's host on top of ``DeviceManager`` (ADR 005, decision 8).
+
+``zcore.session.Session`` is Qt-free and reaches the devices only through this
+host. Every method runs on the GUI thread (the manager's owner thread), and
+every status report reaches the Session on the GUI thread too: Runner
+callbacks are queued to it, so a Runner thread never waits on the Session.
+
+Two kinds of device:
+
+* **Declarative** (a ``BridgeWidget`` with a ``zcore`` Runner): connect and
+  disconnect go to the Runner without waiting. The Runner reads
+  ``identify()`` and checks ``identity_contains`` (ADR 004), so the outcome
+  is ``connected`` with the identity, ``wrong instrument`` or ``failed``.
+* **Old-style**: connect calls the registration's startup callback. ``True``
+  means connected; ``None`` means accepted, and the ``is_connected`` probe is
+  polled every 0.5 s until the registration's connect timeout. Either way the
+  status is ``connected (not verified)``, because nothing checked which
+  instrument answered.
+
+Repeat connects: before freeze, an old-style device that has had a connect
+attempt is terminated and rebuilt before the next one, so each instance sees
+at most one startup callback, as with the workbook start (the callbacks were
+not written to be called twice; see the table in phase 2 PR 5). After freeze
+the list is fixed, so such a device is connected again from its own panel.
+
+An address change rebuilds the device (the Session terminates and builds it).
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+
+from PyQt6 import QtCore
+
+from zcore.device_config import DeviceEntry
+from zcore.events import EventBus
+from zcore.runner import WRONG_INSTRUMENT, Operation, Runner, Source
+from zcore.session import DeviceStatus, Reporter
+
+from .manager import DeviceLifecycleError, DeviceManager
+from .models import ChannelFilters, DeviceConfig
+
+POLL_INTERVAL_MS = 500
+
+
+def device_config_for(entry: DeviceEntry) -> DeviceConfig:
+    """The manager's configuration for one Session entry."""
+    connection = {} if entry.address in ("", None) else {"address": entry.address}
+    channels = entry.scan_channels
+    return DeviceConfig(
+        id=entry.name,
+        driver=entry.driver,
+        enabled=True,
+        connect_on_start=False,
+        connection=connection,
+        scan_channels=ChannelFilters(
+            setters=None if channels is None else channels.control,
+            getters=None if channels is None else channels.readout,
+        ),
+    )
+
+
+def runner_of(instance) -> Runner | None:
+    """The zcore Runner of a declarative device's panel, else None."""
+    runner = getattr(instance, "runner", None)
+    return runner if isinstance(runner, Runner) else None
+
+
+class _Poll:
+    __slots__ = ("timer", "deadline", "report", "timeout_s")
+
+    def __init__(self, timer, deadline, report, timeout_s):
+        self.timer = timer
+        self.deadline = deadline
+        self.report = report
+        self.timeout_s = timeout_s
+
+
+class ManagerSessionHost(QtCore.QObject):
+    """``SessionHost`` for ``zcore.session.Session``. ``bus`` is the
+    Session's bus; declarative devices are built with it and their name."""
+
+    _sig_report = QtCore.pyqtSignal(object, object, str, str)
+
+    def __init__(
+        self,
+        manager: DeviceManager,
+        *,
+        bus: EventBus,
+        poll_interval_ms: int = POLL_INTERVAL_MS,
+        parent: QtCore.QObject | None = None,
+    ):
+        super().__init__(parent)
+        self.manager = manager
+        self.bus = bus
+        self.poll_interval_ms = int(poll_interval_ms)
+        self._entries: dict[str, DeviceEntry] = {}
+        self._attempted: set[str] = set()
+        self._polls: dict[str, _Poll] = {}
+        self._sig_report.connect(self._deliver, QtCore.Qt.ConnectionType.QueuedConnection)
+
+    # --- SessionHost --------------------------------------------------------
+
+    def build(self, entry: DeviceEntry) -> None:
+        self._build(entry)
+
+    def terminate(self, name: str) -> None:
+        self._stop_poll(name)
+        self._attempted.discard(name)
+        self._entries.pop(name, None)
+        report = self.manager.terminate_device(name)
+        if not report.succeeded:
+            raise DeviceLifecycleError(report)
+
+    def connect(self, entry: DeviceEntry, accept_identity: bool, report: Reporter) -> None:
+        name = entry.name
+        instance = self.manager.device_instance(name)
+        runner = runner_of(instance)
+        if runner is not None:
+            self._connect_declarative(instance, runner, entry.address, accept_identity, report)
+            return
+        if name in self._attempted:
+            if self.manager.frozen:
+                raise RuntimeError(
+                    f"{name} was connected before; after Enter ZMeter connect it from its own panel"
+                )
+            self._rebuild(entry)
+        self._attempted.add(name)
+        result = self.manager.connect_device(name)
+        if result is True:
+            report(DeviceStatus.CONNECTED_NOT_VERIFIED)
+            return
+        self._start_poll(name, report)
+
+    def disconnect(self, name: str, report: Reporter) -> None:
+        self._stop_poll(name)
+        instance = self.manager.device_instance(name)
+        runner = runner_of(instance)
+        if runner is not None:
+            future = runner.submit(Operation.disconnect(source=Source.PANEL))
+            future.add_done_callback(lambda done: self._queue_result(report, done.result(), disconnect=True))
+            return
+        self.manager.disconnect_device(name)
+        report(DeviceStatus.DISCONNECTED)
+
+    def freeze(self) -> None:
+        self.manager.freeze()
+
+    # --- declarative devices ------------------------------------------------
+
+    def _connect_declarative(self, instance, runner, address, accept_identity, report) -> None:
+        set_address = getattr(instance, "set_address", None)
+        if callable(set_address):
+            set_address(address)  # the panel shows where it connects
+        operation = Operation.connect(address, source=Source.PANEL, accept_identity=accept_identity)
+        future = runner.submit(operation)
+        future.add_done_callback(lambda done: self._queue_result(report, done.result(), runner=runner))
+
+    def _queue_result(self, report, result, *, runner=None, disconnect=False) -> None:
+        # A Runner thread: hand the outcome to the GUI thread and return.
+        if disconnect:
+            status = DeviceStatus.DISCONNECTED if result.is_ok else DeviceStatus.FAILED
+            reason = "" if result.is_ok else f"disconnect failed: {result.reason}"
+            self._sig_report.emit(report, status, reason, "")
+            return
+        if result.is_ok:
+            self._sig_report.emit(report, DeviceStatus.CONNECTED, "", runner.identity)
+        elif str(result.reason).startswith(WRONG_INSTRUMENT):
+            self._sig_report.emit(report, DeviceStatus.WRONG_INSTRUMENT, str(result.reason), "")
+        else:
+            reason = result.reason or result.status.value
+            self._sig_report.emit(report, DeviceStatus.FAILED, str(reason), "")
+
+    @QtCore.pyqtSlot(object, object, str, str)
+    def _deliver(self, report, status, reason, identity) -> None:
+        report(status, reason, identity)
+
+    # --- old-style devices --------------------------------------------------
+
+    def _start_poll(self, name: str, report: Reporter) -> None:
+        timeout_s = self._connect_timeout_s(name)
+        timer = QtCore.QTimer(self)
+        timer.setInterval(self.poll_interval_ms)
+        poll = _Poll(timer, time.monotonic() + timeout_s, report, timeout_s)
+        self._polls[name] = poll
+        timer.timeout.connect(lambda name=name, poll=poll: self._poll(name, poll))
+        timer.start()
+
+    def _poll(self, name: str, poll: _Poll) -> None:
+        if self._polls.get(name) is not poll:
+            return
+        try:
+            connected = self.manager.device_connected(name)
+        except Exception as exc:
+            self._stop_poll(name)
+            poll.report(DeviceStatus.FAILED, f"connection check failed: {exc}")
+            return
+        if connected:
+            self._stop_poll(name)
+            poll.report(DeviceStatus.CONNECTED_NOT_VERIFIED)
+        elif time.monotonic() >= poll.deadline:
+            self._stop_poll(name)
+            poll.report(DeviceStatus.FAILED, f"not connected within {poll.timeout_s:g} s")
+
+    def _stop_poll(self, name: str) -> None:
+        poll = self._polls.pop(name, None)
+        if poll is not None:
+            poll.timer.stop()
+            poll.timer.deleteLater()
+
+    def _connect_timeout_s(self, name: str) -> float:
+        entry = self._entries.get(name)
+        timeout_ms = 10_000
+        if entry is not None:
+            registry = getattr(self.manager, "_registry", None)
+            if registry is not None:
+                timeout_ms = registry.registration(entry.driver).connect_timeout_ms
+        return timeout_ms / 1000.0
+
+    # --- building -----------------------------------------------------------
+
+    def _build(self, entry: DeviceEntry) -> None:
+        context: Mapping[str, object] = {"device_name": entry.name, "event_bus": self.bus}
+        self.manager.build_device(device_config_for(entry), context=context)
+        self._entries[entry.name] = entry
+
+    def _rebuild(self, entry: DeviceEntry) -> None:
+        report = self.manager.terminate_device(entry.name)
+        self._entries.pop(entry.name, None)
+        if not report.succeeded:
+            raise DeviceLifecycleError(report)
+        self._build(entry)
