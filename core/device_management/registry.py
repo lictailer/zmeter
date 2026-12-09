@@ -5,6 +5,8 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Callable, Mapping
 
+from zcore.device_config import DriverInfo
+
 from .models import DeviceConfig, DriverConfigSpec
 
 
@@ -336,6 +338,21 @@ class DriverRegistry:
                 for driver_id, registration in self._registrations.items()
             }
         )
+
+    def device_config_drivers(self) -> tuple[DriverInfo, ...]:
+        """The drivers as the JSON device config sees them (ADR 005)."""
+        drivers = []
+        for driver_id, registration in self._registrations.items():
+            spec = registration.config_spec
+            address = spec.connection_fields.get("address")
+            drivers.append(
+                DriverInfo(
+                    driver_id=driver_id,
+                    aliases=spec.aliases,
+                    address_types=tuple(address.value_types) if address is not None else (str,),
+                )
+            )
+        return tuple(drivers)
 
     def registration(self, driver_id: str) -> DriverRegistration:
         normalized = driver_id.strip().casefold() if isinstance(driver_id, str) else ""

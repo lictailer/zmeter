@@ -161,7 +161,8 @@ phase 5.
   `core/device_management/registrations.py` (see `sim_device_registration`)
   and list it in `build_default_registry()`. The device module is imported only
   when an enabled workbook row builds the device. `address_type` must match the
-  device's `Connection.address`.
+  device's `Connection.address`. Pass `address_kind` and `address_hint` too
+  (see "Address kind and hint" below).
 - The generated logic facade has `get_<name>()` for scan readouts (scan
   parameters with `get` and `MultiParameter` components), snapshot parameters,
   and arrays, and `set_<name>(value)` for scan controls (scan parameters with
@@ -362,7 +363,7 @@ Router availability does not bypass device validation. A target write still trav
 2. Verify getter/setter signatures and units; ensure helpers are not accidentally discovered.
 3. Define connect/disconnect, scan start/stop, force stop, termination, and partial-failure behavior.
 4. Make optional imports safe when the device is not enabled.
-5. Register a stable driver ID and constructor, then select stable instance labels and exact connection configuration in a local startup profile.
+5. Register a stable driver ID and constructor with its `address_kind` and `address_hint` (see "Address kind and hint"), then select stable instance labels and exact connection configuration in a local startup profile.
 6. Add channel filters only when that profile needs a subset.
 7. Review `scan_range_limits.json` and device-local limits for matching labels, channels, units, and precedence.
 8. Use the router for any cross-device operation.
@@ -371,6 +372,19 @@ Router availability does not bypass device validation. A target write still trav
    tested explicitly.
 10. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
 11. Update environment, safety, structure, and device documentation where affected.
+
+### Address kind and hint
+
+Every registration's `DriverConfigSpec` names an `address_kind` from
+`ADDRESS_KINDS` in `core/device_management/models.py` (`visa`, `com_port`,
+`ni_device`, `kinesis_serial`, `vendor`, `none`) and an `address_hint`, the
+short text shown next to the address field. It decides where the Device
+Manager's address suggestions come from ([ADR 005](decisions/005-device-setup-and-json-config.md),
+decision 4). The optional `identity_contains` is the part of the instrument's
+identity answer that Search instruments uses to match addresses to the driver;
+leave it empty until the lab's search log shows the real answer.
+`tests/test_device_config_import.py` checks that every registration has a kind
+and a hint.
 
 ## Channel filters and catalog changes
 

@@ -131,7 +131,7 @@ def _mock_is_connected(instance) -> bool:
 def mock_device_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="mock_device",
+            driver_id="mock_device", address_kind="none", address_hint="Built-in mock panel; address optional",
             aliases=("mockDevice",),
             connection_fields={
                 "address": ConnectionFieldSpec((str,)),
@@ -154,7 +154,7 @@ def mock_device_registration() -> DriverRegistration:
 def ni6423_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="ni6423",
+            driver_id="ni6423", address_kind="ni_device", address_hint="NI device name, for example Dev1",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.ni6423.ni6423_main", "NI6423"),
@@ -175,7 +175,7 @@ def ni6423_registration() -> DriverRegistration:
 def nidaq_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="nidaq",
+            driver_id="nidaq", address_kind="ni_device", address_hint="NI device name, for example Dev1",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.nidaq.nidaq_main", "NIDAQ"),
@@ -200,7 +200,7 @@ def _pem100_connect(instance, connection, _timeout_ms: int) -> bool:
 def pem100_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="pem100",
+            driver_id="pem100", address_kind="visa", address_hint="Instrument address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -230,7 +230,7 @@ def _sp150_connect(instance, connection, _timeout_ms: int) -> bool:
 def sp150_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="sp150",
+            driver_id="sp150", address_kind="visa", address_hint="Instrument address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -266,7 +266,7 @@ def _visa_logic_connect(instance, connection, _timeout_ms: int) -> bool:
 def hp34401a_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="hp34401a",
+            driver_id="hp34401a", address_kind="visa", address_hint="VISA address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -307,7 +307,7 @@ def _keithley_startup_connect(instance, connection, _timeout_ms: int) -> None:
 def keithley24xx_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="keithley24xx",
+            driver_id="keithley24xx", address_kind="visa", address_hint="VISA address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -331,7 +331,7 @@ def keithley24xx_registration() -> DriverRegistration:
 def sr860_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="sr860",
+            driver_id="sr860", address_kind="visa", address_hint="VISA address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -360,7 +360,7 @@ def mfli_registration() -> DriverRegistration:
     """Startup-only Zurich client with worker-owned I/O and scalar scan channels."""
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="mfli", connection_fields={"address": _address_spec()},
+            driver_id="mfli", address_kind="vendor", address_hint="DEV30037, 192.168.141.54 or DEV30037; brackets optional", connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.mfli.MFLI_main", "MFLI"),
         configure_instance=lambda instance, connection: instance.configure_address(
@@ -386,7 +386,7 @@ def mfli_registration() -> DriverRegistration:
 def sr830_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="sr830",
+            driver_id="sr830", address_kind="visa", address_hint="VISA address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -430,7 +430,7 @@ def demo_device_registration() -> DriverRegistration:
     """
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="demo_device",
+            driver_id="demo_device", address_kind="none", address_hint="Retired demo panel; cannot be built",
             connection_fields={"address": _address_spec()},
             available=False,
             unavailable_reason=DEMO_DEVICE_UNAVAILABLE_REASON,
@@ -443,7 +443,7 @@ def demo_device_registration() -> DriverRegistration:
 def bbd30x_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="bbd30x",
+            driver_id="bbd30x", address_kind="kinesis_serial", address_hint="Kinesis serial",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -475,7 +475,7 @@ def bbd30x_registration() -> DriverRegistration:
 def k10cr1_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="k10cr1",
+            driver_id="k10cr1", address_kind="kinesis_serial", address_hint="Kinesis serial",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -544,7 +544,7 @@ def _four9_startup_connect(instance, _connection, _timeout_ms: int) -> None | bo
 def four9_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="four9",
+            driver_id="four9", address_kind="vendor", address_hint="host:port",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.four9.four9_main", "Four9"),
@@ -575,7 +575,7 @@ def _montana2_startup_connect(instance, _connection, _timeout_ms: int):
 def montana2_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="montana2",
+            driver_id="montana2", address_kind="vendor", address_hint="Instrument address",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.montana2.montana2_main", "Montana2"),
@@ -599,7 +599,7 @@ def _pending_widget_connect(instance, _connection, _timeout_ms: int):
 def opticool_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="opticool",
+            driver_id="opticool", address_kind="none", address_hint="Address may be blank",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.opticool.opticool_main", "OptiCool"),
@@ -615,7 +615,7 @@ def attodry_registration() -> DriverRegistration:
     """Startup-only attoDRY2100; the optional vendor API stays lazy."""
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="attodry",
+            driver_id="attodry", address_kind="vendor", address_hint="Controller host/IP; optional vendor API",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.attodry.attodry_main", "AttoDry"),
@@ -644,7 +644,7 @@ def _tlpm_startup_connect(instance, _connection, _timeout_ms: int):
 def tlpm_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="tlpm",
+            driver_id="tlpm", address_kind="none", address_hint="Address may be blank",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.tlpm.tlpm_main", "TLPM"),
@@ -672,7 +672,7 @@ def mc2000b_registration() -> DriverRegistration:
 
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="mc2000b",
+            driver_id="mc2000b", address_kind="com_port", address_hint="Explicit COM port",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.mc2000b.mc2000b_main", "MC2000B"),
@@ -699,7 +699,7 @@ def spectraphysicsx3_laser_registration() -> DriverRegistration:
 
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="spectraphysicsx3_laser",
+            driver_id="spectraphysicsx3_laser", address_kind="com_port", address_hint="Explicit COM port; wavelength and shutter",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory(
@@ -732,7 +732,7 @@ def auto_focus_registration() -> DriverRegistration:
     """Configurable autofocus coordinator, with explicit Z connection."""
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="auto_focus",
+            driver_id="auto_focus", address_kind="none", address_hint="Routed Z and focus measurement; address blank",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.auto_focus.autofocus_main", "AutofocusMain"),
@@ -753,7 +753,7 @@ def auto_focus_registration() -> DriverRegistration:
 
 def auto_position_registration() -> DriverRegistration:
     return DriverRegistration(
-        config_spec=DriverConfigSpec(driver_id="auto_position", connection_fields={"address": _address_spec()}),
+        config_spec=DriverConfigSpec(driver_id="auto_position", address_kind="none", address_hint="Routed reference-map alignment; address blank", connection_fields={"address": _address_spec()}),
         factory=_widget_factory("devices.auto_position.position_main", "AutoPositionMain"),
         configure_instance=lambda instance, connection: instance.configure_profile(connection),
         connect=lambda instance, connection, _timeout_ms: instance.logic.check_ready(),
@@ -770,7 +770,7 @@ def auto_position_registration() -> DriverRegistration:
 
 def arduino_steppers_registration() -> DriverRegistration:
     return DriverRegistration(
-        config_spec=DriverConfigSpec(driver_id="arduino_steppers", connection_fields={"address": _address_spec()}),
+        config_spec=DriverConfigSpec(driver_id="arduino_steppers", address_kind="com_port", address_hint="Explicit COM port; three stepper motors", connection_fields={"address": _address_spec()}),
         factory=_widget_factory("devices.arduino_steppers.stepper_main", "ArduinoSteppers"),
         configure_instance=lambda instance, connection: _prefill_text(instance, "address_lineEdit", connection),
         connect=lambda instance, connection, _timeout_ms: instance.logic.connect(_connection_address(connection)),
@@ -788,7 +788,7 @@ def arduino_steppers_registration() -> DriverRegistration:
 
 def nema11_stepper_registration() -> DriverRegistration:
     return DriverRegistration(
-        config_spec=DriverConfigSpec(driver_id="nema11_stepper", connection_fields={"address": _address_spec()}),
+        config_spec=DriverConfigSpec(driver_id="nema11_stepper", address_kind="com_port", address_hint="Explicit COM port; closed-loop NEMA 11 Z stepper with encoder", connection_fields={"address": _address_spec()}),
         factory=_widget_factory("devices.nema11_stepper.nema11_main", "Nema11Stepper"),
         configure_instance=lambda instance, connection: _prefill_text(instance, "address_lineEdit", connection),
         connect=lambda instance, connection, _timeout_ms: instance.logic.connect(_connection_address(connection)),
@@ -807,7 +807,7 @@ def nema11_stepper_registration() -> DriverRegistration:
 def breakout_4x8_registration() -> DriverRegistration:
     """4x8 relay breakout box (protocol-3 firmware); connecting sends no relay command."""
     return DriverRegistration(
-        config_spec=DriverConfigSpec(driver_id="breakout_4x8", connection_fields={"address": _address_spec()}),
+        config_spec=DriverConfigSpec(driver_id="breakout_4x8", address_kind="com_port", address_hint="Explicit COM port; 4x8 relay breakout box", connection_fields={"address": _address_spec()}),
         factory=_widget_factory("devices.breakout_4x8.breakout_main", "Breakout4x8"),
         configure_instance=lambda instance, connection: _prefill_text(instance, "address_lineEdit", connection),
         connect=lambda instance, connection, _timeout_ms: instance.logic.connect(_connection_address(connection)),
@@ -835,7 +835,7 @@ def andor_registration() -> DriverRegistration:
     """
     return DriverRegistration(
         config_spec=DriverConfigSpec(
-            driver_id="andor",
+            driver_id="andor", address_kind="vendor", address_hint="Camera index[,spectrograph index or none]; blank = 0,0",
             connection_fields={"address": _address_spec()},
         ),
         factory=_widget_factory("devices.andor.andor_main", "Andor"),
@@ -886,4 +886,6 @@ def sim_device_registration() -> DriverRegistration:
         "SimDevice",
         address_type=str,
         connect_timeout_ms=2_000,
+        address_kind="none",
+        address_hint="Any non-empty text, for example SIM::INSTR",
     )
