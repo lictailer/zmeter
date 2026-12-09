@@ -979,5 +979,88 @@ class AutofocusQtTests(unittest.TestCase):
             connect.assert_not_called()
 
 
+class FinalOffsetTests(unittest.TestCase):
+    """The final move goes to the selected focus Z plus ``search.final_offset``."""
+
+    def test_offset_is_added_to_the_final_move_for_every_method(self):
+        cases = (
+            ("adaptive_brent", {}),
+            ("grid", {}),
+            ("sweep_maximum", {"sweep_points": 41}),
+            ("sweep_gaussian", {"sweep_points": 21}),
+        )
+        for method, extra in cases:
+            with self.subTest(method=method):
+                axis = FakeAxis()
+                source = FakeSource(axis, lambda p: 2 + 5 * np.exp(-0.5 * ((p - 2.3) / 2) ** 2))
+                result = run_focus(axis, source, quick_settings(method=method, final_offset=1.5, **extra),
+                                   threading.Event())
+                self.assertEqual(result.status, "complete")
+                self.assertTrue(result.applied)
+                # The selected position stays the measured or fitted best; only the move is offset.
+                self.assertAlmostEqual(axis.moves[-1], result.selected_position + 1.5)
+                self.assertAlmostEqual(result.final_position, result.selected_position + 1.5)
+                self.assertAlmostEqual(axis.position(), result.selected_position + 1.5)
+
+    def test_zero_offset_keeps_the_previous_final_move(self):
+        axis = FakeAxis()
+        result = run_focus(axis, FakeSource(axis), quick_settings(), threading.Event())
+        self.assertEqual(SearchSettings().final_offset, 0.0)
+        self.assertAlmostEqual(result.final_position, result.selected_position)
+
+    def test_offset_target_outside_z_limits_makes_no_final_move(self):
+        axis = FakeAxis()
+        source = FakeSource(axis)
+        with self.assertRaisesRegex(ValueError, "no final move made"):
+            run_focus(axis, source, quick_settings(final_offset=25), threading.Event())
+        # The search itself ran; the out-of-limit final target was never commanded.
+        self.assertTrue(axis.moves)
+        self.assertTrue(all(-20 <= move <= 20 for move in axis.moves))
+
+    def test_offset_is_not_used_when_no_final_move_is_made(self):
+        axis = FakeAxis()
+        result = run_focus(axis, FakeSource(axis), quick_settings(move_to_best=False, final_offset=25),
+                           threading.Event())
+        self.assertFalse(result.applied)
+        self.assertTrue(all(-20 <= move <= 20 for move in axis.moves))
+
+    def test_offset_must_be_finite_and_round_trips_in_setup_json(self):
+        for bad in (float("nan"), float("inf")):
+            with self.subTest(offset=bad), self.assertRaises(ValueError):
+                replace(SearchSettings(), final_offset=bad).validate()
+        settings = quick_settings(final_offset=-0.75)
+        loaded = AutofocusSettings.from_dict(json.loads(json.dumps(settings.to_dict())))
+        self.assertEqual(loaded.search.final_offset, -0.75)
+        old = settings.to_dict()
+        del old["search"]["final_offset"]
+        self.assertEqual(AutofocusSettings.from_dict(old).search.final_offset, 0.0)
+
+    @unittest.skipIf(QtWidgets is None, "PyQt6 unavailable")
+    def test_panel_field_pushes_only_the_offset_into_live_settings(self):
+        from devices.auto_focus.autofocus_logic import AutofocusLogic
+        from devices.auto_focus.autofocus_main import AutofocusMain
+        # Kept on the class so the application outlives the panel cleanup.
+        type(self).app = app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        axis = FakeAxis()
+        logic = AutofocusLogic(
+            z_factories={"routed": ("Fake device channel", lambda settings, io: axis)},
+            source_factories={"point": ("Fake reflection", lambda settings, io: FakeSource(axis))},
+        )
+        logic.apply_settings(quick_settings())
+        panel = AutofocusMain(logic)
+        self.addCleanup(panel.close)
+        before = logic.settings
+        # An unapplied edit of another field must stay unapplied.
+        panel.fields["search.sweep_points"].setValue(before.search.sweep_points + 4)
+        panel.fields["search.final_offset"].setValue(0.4)
+        panel.fields["search.final_offset"].editingFinished.emit()
+        app.processEvents()
+        self.assertEqual(logic.settings.search.final_offset, 0.4)
+        self.assertEqual(logic.settings.search.sweep_points, before.search.sweep_points)
+        self.assertEqual(replace(logic.settings, search=replace(logic.settings.search, final_offset=0.0)), before)
+        self.assertIn("Final position offset", panel.status_label.text())
+        self.assertEqual(axis.moves, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -164,7 +164,19 @@ without a final best move; inspect them before unattended measurements. A comple
 interior selection can be applied when **Move to selected focus Z** is checked.
 The selected position is the measured best for all methods except Gaussian mode,
 which uses the accepted fitted center. Its readback is confirmed, but no extra
-focus acquisition is performed there. Exceptions propagate
+focus acquisition is performed there.
+
+**Final position offset** (Z search tab, default 0, in the selected Z unit) is
+added to the selected focus Z for the final move only: final Z = selected focus
+Z + offset. The selected position (and the `auto_focus_focus` scan value) stays
+the measured or fitted best; `final_position` in the result includes the offset.
+The target must lie inside the Z limits and the setter's own limits, but not
+necessarily inside the search interval; otherwise the run raises an error and
+makes no final move. The field applies as soon as editing finishes (Enter or
+leaving the field), so scan-triggered runs use it without pressing a panel
+button; other unapplied panel edits stay unapplied. A setup JSON saved with
+this field cannot be loaded by a ZMeter version older than v1.0-beta.6 (unknown
+key). Exceptions propagate
 to scan error handling. No implicit grid fallback or search-range expansion is added.
 
 Stop/error retains completed samples and the last completed position, with no
@@ -300,5 +312,8 @@ board upload, physical mechanics tests or native Windows PowerPoint validation.
    Inspect the raw curve and fit, center/width and any fit failure message.
    Export the result and check measured values versus fitted parameters.
 4. After reviewing the result and travel path, enable the final focus move if
-   wanted; independently verify the achieved focus/position. Test Stop on a
+   wanted; independently verify the achieved focus/position. Then set a small
+   final position offset (for example 1 Z unit), run again and verify that the
+   final Z is the selected focus Z plus the offset; set an offset that would
+   leave the Z limits and verify the error and that no final move is made. Test Stop on a
    reviewed small-range sweep: no automatic return/home move should occur.
