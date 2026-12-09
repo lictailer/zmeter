@@ -138,16 +138,9 @@ sanitized. Asynchronous
 Keithley24xx, BBD30X, K10CR1, Four9, Montana2, OptiCool, and TLPM requests may still be completing when it opens;
 use the corresponding device panel for the final result and manual retry.
 
-Runtime device changes are session-only and do not rewrite the selected Excel
-workbook. The manager can add, disconnect, or remove only a driver whose
-registration explicitly opts into runtime mutation and provides a reviewed
-busy-state probe; the checked-in registry currently grants that capability only
-to `mock_device`. A change is refused while a scan, queue, manual operation,
-router request, device call, or device-owned job is active, or while a stored
-scan/manual/artificial configuration still references a device proposed for
-removal. Successful changes rebuild device buttons and every channel/catalog
-consumer together. A removed device's older callable handles fail closed, and
-the next launch still uses the unchanged workbook.
+The device list stays fixed while ZMeter runs: to add or remove a device,
+close ZMeter, edit the workbook and start again. Device panels keep their own
+connect and disconnect controls.
 
 Before enabling hardware:
 

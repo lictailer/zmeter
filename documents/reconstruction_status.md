@@ -5,9 +5,9 @@
 The behavior-preserving reconstruction is implemented. It was merged into
 `release/beta` by commit `574b186` and is present in the maintained beta line.
 The active architecture now uses a validated Excel device configuration, a lazy driver registry,
-manager-owned devices and shared runtimes, transactional catalogs, guarded
-session-only runtime mutation, the flat `devices/` namespace, and the Main
-Window System Log.
+manager-owned devices and shared runtimes, transactional catalogs, the flat
+`devices/` namespace, and the Main Window System Log. The mock-only runtime
+add, disconnect and remove was removed in v2 phase 2 (ADR 005).
 
 The checked default is the root `device_config.xlsx` workbook. It is the single
 active startup configuration and may contain enabled real-device rows.
@@ -22,8 +22,6 @@ active startup configuration and may contain enabled real-device rows.
   activity leases, shutdown sealing, and cleanup reporting.
 - Atomic channel-catalog, router, menu, device-button, artificial-channel, and
   range-view reconciliation.
-- Session-only add, disconnect, and remove architecture, currently approved
-  only for the mock driver.
 - Mechanical relocation of all device/source packages under `devices/`, with
   one canonical maintained SR830 package.
 - Regression coverage for scalar scan behavior, persistence, autosave, queue
@@ -38,7 +36,6 @@ active startup configuration and may contain enabled real-device rows.
 | Real-device commissioning | Pending for every real driver | One device at a time, reviewed workbook, exact environment/runtime/model/configuration, observed logs, cleanup, and independently verified final physical state |
 | Office/PPT integration | Pending | User-executed disposable presentation/COM validation on the target Windows installation |
 | Stable promotion | Pending | Integrate the reviewed beta line into `release/main`, run the release validation matrix, and publish only through the maintained release workflow |
-| Real-driver runtime mutation | Pending and disabled | Per-driver busy/lifecycle/reference review, deterministic fake coverage, and user bench approval |
 
 These actions do not reopen the completed structural implementation. They are
 release, environment, or driver-validation gates. See

@@ -354,7 +354,6 @@ class RegistrationTests(QtCase):
             reg = registration()
             self.assertNotIn(FIXTURE_MODULE, sys.modules)
             self.assertEqual(reg.driver_id, "bridge_test")
-            self.assertFalse(reg.runtime_mutation_allowed)
             self.assertEqual(set(reg.config_spec.connection_fields), {"address"})
         finally:
             import tests.fixtures.declarative_bridge_device  # noqa: F401  restore for other tests

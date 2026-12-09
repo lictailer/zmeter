@@ -8,8 +8,8 @@ It is registered under driver ID `k10cr1` with one optional text `address`,
 interpreted as the existing controller serial. For first commissioning keep `connect_on_start=false`; a later
 reviewed startup request calls the existing asynchronous panel connection and
 reports pending without waiting for completion. The panel remains authoritative
-for the final result and manual retry. Runtime mutation remains disabled, and
-registration does not resolve the incomplete force-stop behavior.
+for the final result and manual retry. Registration does not resolve the
+incomplete force-stop behavior.
 
 Importing the module or constructing the widget does not load a DLL or discover devices. Lazy proxies resolve against `core/shared_runtime/vendor/thorlabs_kinesis/` only during explicit connection. K10CR1 and BBD30X must receive the same `RuntimeServices.kinesis` instance.
 

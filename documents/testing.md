@@ -135,7 +135,7 @@ python -B -m unittest -v tests.test_sim_device_parity tests.test_example_declara
 ```
 
 - Hardware: none; offscreen Qt, the in-process simulator of both devices, and the test-only `tests/fixtures/example_declarative_device.py` with a fake driver, registered only in a temporary registry.
-- Proves (phase 1 acceptance): with the same simulator seed, 1D scans through the real scan engine and `MainWindow` (channel_A swept; channel_A, channel_B, random_channel, spectrum and frame read) record identical data on `mock_device` and `sim_device`; array readouts and their axis metadata are identical; the router catalog of `sim_device` is the mock's plus the PR 8 extras; setup capture reads `sim_device`'s `gain` and `temperature`; the array engine tests, the artificial-channel pair scan, profile-device discovery and the Shift Compensation `MainWindow` tests pass on both devices (`tests/simulated_devices.py` builds either logic); the 30-line example device runs in a 1D scan and shows its parameters and action in its `AutoPanel`. Runtime add/remove stays mock-only, because declarative registrations refuse it.
+- Proves (phase 1 acceptance): with the same simulator seed, 1D scans through the real scan engine and `MainWindow` (channel_A swept; channel_A, channel_B, random_channel, spectrum and frame read) record identical data on `mock_device` and `sim_device`; array readouts and their axis metadata are identical; the router catalog of `sim_device` is the mock's plus the PR 8 extras; setup capture reads `sim_device`'s `gain` and `temperature`; the array engine tests, the artificial-channel pair scan, profile-device discovery and the Shift Compensation `MainWindow` tests pass on both devices (`tests/simulated_devices.py` builds either logic); the 30-line example device runs in a 1D scan and shows its parameters and action in its `AutoPanel`.
 - Not compared: command logs, because Runner ramps issue a different number of simulator commands than the simulator's own ramp. The Runner reads every parameter on connect, so the tests reseed both simulators before comparing.
 - Overhead report (not a test of timing): `ZMETER_MEASURE_OVERHEAD=1 python -B -m unittest -v tests.test_sim_device_parity.ScanOverheadMeasurement` prints the per-point time of a 100-point 1D scan on both devices.
 
@@ -163,7 +163,7 @@ python -B -m unittest -v tests.test_zcore_device_config tests.test_device_config
 
 ```powershell
 python -B -m unittest tests.test_queue_model -v
-python -B -m unittest -v tests.test_manual_set_item tests.test_scan_queue_configuration_lock tests.test_scanlist_live_queue tests.test_scan_regression tests.test_scanlist_shutdown tests.test_scan_catalog_consumers tests.test_runtime_device_ui
+python -B -m unittest -v tests.test_manual_set_item tests.test_scan_queue_configuration_lock tests.test_scanlist_live_queue tests.test_scan_regression tests.test_scanlist_shutdown tests.test_scan_catalog_consumers tests.test_mainwindow_shutdown
 ```
 
 These hardware-independent tests use deterministic barriers, fake setters, and
@@ -174,21 +174,21 @@ responsiveness, sequential completion, and the single outer queue activity
 lease. They must not import OptiCool or another vendor runtime, invent a device
 timeout, or hard-terminate a `QThread`.
 
-Phase 6 manager/UI coverage is available independently with:
+Manager teardown and Main Window shutdown coverage is available independently with:
 
 ```powershell
-python -B -m unittest tests.test_device_manager_runtime_mutation -v
-python -B -m unittest tests.test_runtime_device_ui -v
+python -B -m unittest tests.test_device_manager_teardown -v
+python -B -m unittest tests.test_mainwindow_shutdown -v
 ```
 
-These suites use fakes and the in-process mock only. They cover generation-bound
-call rejection, whole-router-request and scan/queue activity leases (including
-queued manual work under the outer queue lease),
-idle/busy refusal, session-only add/disconnect/remove, slow lifecycle worker UI
-responsiveness and thread affinity, exact reference refusal, two-phase catalog
-acknowledgement/reconciliation, cleanup quarantine and delete retry, injected
-worker-dispatch failures, and asynchronous application teardown. They do not
-load a vendor runtime or validate physical equipment.
+These suites use fakes and the in-process mock only. They cover stale-call
+rejection after teardown, whole-router-request and scan/queue activity leases
+(including queued manual work under the outer queue lease), busy refusal of
+shutdown, slow teardown worker UI responsiveness and thread affinity, injected
+worker-dispatch and thread-cleanup failures, the shutdown UI seal and retry, and
+asynchronous application teardown. Runtime add, disconnect and remove no longer
+exist (phase 2 PR 4, ADR 005); `test_runtime_add_and_remove_are_gone` keeps them
+out. They do not load a vendor runtime or validate physical equipment.
 
 ### Core import test
 
@@ -294,9 +294,8 @@ Main Window System Log. Its focused coverage verifies timestamp/severity
 formatting, enabled-device order, disabled-device totals, identifier
 sanitization, bottom-of-window placement, read-only/auto-scroll/500-line
 presentation, message normalization, scan-range summary routing, and stderr
-fallback before a Main Window exists. `tests.test_runtime_device_ui` also
-checks one request/final result per runtime mutation and proves that a denied
-scan write remains local to the Scan Range log. Run these before the family
+fallback before a Main Window exists. `tests.test_mainwindow_shutdown` also
+proves that a denied scan write remains local to the Scan Range log. Run these before the family
 fake suites.
 
 Phase 2 registry coverage is in `tests.test_phase2_device_registrations`. It

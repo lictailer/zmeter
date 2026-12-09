@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
-import re
 from threading import Event, RLock, get_ident
 from types import MappingProxyType
 from typing import Callable, Iterable, Mapping
@@ -12,7 +11,7 @@ import weakref
 
 from PyQt6 import QtCore
 
-from .models import ChannelFilters, DeviceConfig, ProfileConfig
+from .models import DeviceConfig, ProfileConfig
 from .registry import (
     DriverAdapter,
     DriverConfigurationError,
@@ -20,11 +19,6 @@ from .registry import (
     DriverRegistry,
     DriverUnavailableError,
 )
-
-
-_RUNTIME_DEVICE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_RUNTIME_DRIVER_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
-_RUNTIME_RESERVED_DEVICE_IDS = frozenset({"artificial_channel", "default"})
 
 
 class DeviceState(str, Enum):
@@ -131,74 +125,18 @@ class DeviceManagerThreadError(DeviceManagerError):
 
 
 class DeviceMutationError(DeviceManagerError):
-    """Base class for a refused or failed runtime session mutation."""
+    """Base class for a refused or failed manager lifecycle operation."""
 
 
 class DeviceMutationHooksError(DeviceMutationError):
-    """Raised when runtime mutation is attempted without complete UI hooks."""
-
-
-class DeviceCatalogDesynchronizedError(DeviceMutationError):
-    """Raised until a failed post-commit UI acknowledgement is reconciled."""
-
-    def __init__(self, cause: Exception) -> None:
-        self.cause = cause
-        super().__init__(
-            "manager and UI catalogs require reconciliation after a failed "
-            f"commit ({type(cause).__name__}: {cause})"
-        )
-
-
-class DuplicateDeviceIdError(DeviceMutationError):
-    def __init__(self, device_id: str) -> None:
-        self.device_id = device_id
-        super().__init__(f"device '{device_id}' already exists in this session")
-
-
-class UnknownDeviceIdError(DeviceMutationError):
-    def __init__(self, device_id: str) -> None:
-        self.device_id = device_id
-        super().__init__(f"device '{device_id}' is not present in this session")
-
-
-class RuntimeMutationDriverError(DeviceMutationError):
-    def __init__(self, device_id: str, driver_id: str) -> None:
-        self.device_id = device_id
-        self.driver_id = driver_id
-        super().__init__(
-            f"driver '{driver_id}' is not reviewed for runtime mutation; "
-            f"device '{device_id}' was not changed"
-        )
+    """Raised when teardown is attempted without the UI shutdown hooks."""
 
 
 class DeviceMutationBusyError(DeviceMutationError):
     def __init__(self, blockers: Iterable[str]) -> None:
         self.blockers = tuple(dict.fromkeys(str(item) for item in blockers if item))
         detail = ", ".join(self.blockers) or "unknown active work"
-        super().__init__(f"runtime device mutation requires an idle session: {detail}")
-
-
-class DeviceMutationLifecycleError(DeviceMutationError):
-    def __init__(
-        self,
-        operation: str,
-        device_id: str | None,
-        phase: str,
-        failures: Iterable[LifecycleFailure],
-        *,
-        quarantined: bool = False,
-    ) -> None:
-        self.operation = operation
-        self.device_id = device_id
-        self.phase = phase
-        self.failures = tuple(failures)
-        self.quarantined = bool(quarantined)
-        details = "; ".join(failure.describe() for failure in self.failures)
-        suffix = "; device quarantined" if self.quarantined else ""
-        super().__init__(
-            f"runtime operation '{operation}' failed during {phase}: "
-            f"{details}{suffix}"
-        )
+        super().__init__(f"the device manager requires an idle session: {detail}")
 
 
 class DeviceHookCallbackError(DeviceMutationError):
@@ -219,7 +157,7 @@ class DeviceHookCallbackError(DeviceMutationError):
             else ""
         )
         super().__init__(
-            f"runtime operation '{operation}' {hook_name} hook failed "
+            f"manager operation '{operation}' {hook_name} hook failed "
             f"({type(hook_error).__name__}: {hook_error}){prior}"
         )
 
@@ -326,18 +264,6 @@ class DeviceSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
-class CatalogMutationProposal:
-    operation: str
-    device_id: str
-    base_generation: int
-    proposed_generation: int
-    before: DeviceSnapshot
-    proposed: DeviceSnapshot
-    operation_id: int = 0
-    operation_nonce: object | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class DeviceOperationResult:
     operation: str
     device_id: str | None
@@ -348,7 +274,6 @@ class DeviceOperationResult:
     failures: tuple[LifecycleFailure, ...] = ()
     committed: bool = False
     acknowledged: bool = False
-    quarantined: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "failures", tuple(self.failures))
@@ -366,12 +291,8 @@ class DeviceOperationResult:
         if self.error is not None:
             raise self.error
         if self.failures:
-            raise DeviceMutationLifecycleError(
-                self.operation,
-                self.device_id,
-                "lifecycle",
-                self.failures,
-                quarantined=self.quarantined,
+            raise DeviceLifecycleError(
+                LifecycleReport(self.operation, self.failures)
             )
         return self
 
@@ -429,7 +350,7 @@ class DeviceOperation(QtCore.QObject):
 
 
 class DeviceActivityReservation:
-    """Explicit activity token serialized with runtime mutation."""
+    """Explicit activity token; shutdown waits until it is released."""
 
     def __init__(
         self,
@@ -493,26 +414,11 @@ class _DeviceRecord:
     adapter: DriverAdapter
     state: DeviceState = DeviceState.DISCONNECTED
     error: str | None = None
-    generation: int = 0
     in_flight: int = 0
     removing: bool = False
     delete_scheduled: bool = False
     delete_error: Exception | None = None
     ownership_order: int = 0
-
-
-@dataclass(slots=True)
-class _MutationContext:
-    operation: DeviceOperation
-    kind: str
-    device_id: str
-    base_generation: int
-    record: _DeviceRecord
-    proposal: CatalogMutationProposal | None = None
-    prepared: object | None = None
-    previous_state: DeviceState = DeviceState.DISCONNECTED
-    primary_error: Exception | None = None
-    manager_committed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,12 +437,6 @@ class _AsyncTeardownContext:
     previous_public_state: tuple[tuple[DeviceState, str | None, bool], ...]
     next_terminate_index: int = 0
     preamble_complete: bool = False
-
-
-@dataclass(slots=True)
-class _CatalogReconcileContext:
-    operation: DeviceOperation
-    proposal: CatalogMutationProposal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,18 +463,20 @@ class _LifecycleWorker(QtCore.QObject):
 
 
 BlockersHook = Callable[[], Iterable[str]]
-PrepareHook = Callable[[CatalogMutationProposal], object]
-CommitHook = Callable[[object, DeviceSnapshot], None]
 SealHook = Callable[[DeviceOperation], None]
 UnsealHook = Callable[[DeviceOperationResult], None]
 
 
 class DeviceManager(QtCore.QObject):
-    """Own device instances, generation-gated calls, and lifecycle mutation."""
+    """Own device instances, gated calls, scan lifecycle and teardown.
+
+    The device list is fixed once a profile loads: there is no runtime add,
+    disconnect or remove (ADR 005). The only manager operation is the final
+    teardown, which runs its slow driver callbacks on worker threads.
+    """
 
     sig_operation_started = QtCore.pyqtSignal(object)
     sig_operation_finished = QtCore.pyqtSignal(object)
-    sig_catalog_changed = QtCore.pyqtSignal(object)
     _sig_worker_thread_stopped = QtCore.pyqtSignal(int)
 
     def __init__(self, registry: DriverRegistry, runtime_services: object) -> None:
@@ -583,8 +485,6 @@ class DeviceManager(QtCore.QObject):
         self._runtime_services = runtime_services
         self._lock = RLock()
         self._records: dict[str, _DeviceRecord] = {}
-        self._quarantined_records: dict[str, _DeviceRecord] = {}
-        self._removed_operations: dict[str, DeviceOperation] = {}
         self._profile_name = ""
         self._startup_results: tuple[StartupDeviceResult, ...] = ()
         self._startup_connections_requested = False
@@ -594,25 +494,16 @@ class DeviceManager(QtCore.QObject):
         self._teardown_report: LifecycleReport | None = None
         self._teardown_in_progress = False
         self._teardown_operation: DeviceOperation | None = None
-        self._last_acknowledged_snapshot: DeviceSnapshot | None = None
-        self._catalog_desynchronized_error: Exception | None = None
         self._shutdown_intent = False
         self._shutdown_nonce: object | None = None
         self._owner_thread_id = get_ident()
 
         self._blockers_hook: BlockersHook | None = None
-        self._prepare_hook: PrepareHook | None = None
-        self._commit_hook: CommitHook | None = None
         self._seal_hook: SealHook | None = None
         self._unseal_hook: UnsealHook | None = None
 
-        self._mutation_active = False
-        self._active_operation: (
-            _MutationContext
-            | _AsyncTeardownContext
-            | _CatalogReconcileContext
-            | None
-        ) = None
+        self._operation_active = False
+        self._active_operation: _AsyncTeardownContext | None = None
         self._next_operation_id = 1
         self._session_calls = 0
         self._device_calls = 0
@@ -642,9 +533,11 @@ class DeviceManager(QtCore.QObject):
         return self.generation
 
     @property
-    def mutation_in_progress(self) -> bool:
+    def operation_in_progress(self) -> bool:
+        """True while the final teardown runs."""
+
         with self._lock:
-            return self._mutation_active or self._teardown_in_progress
+            return self._operation_active or self._teardown_in_progress
 
     @property
     def shutdown_started(self) -> bool:
@@ -657,59 +550,32 @@ class DeviceManager(QtCore.QObject):
             return self._teardown_report
 
     @property
-    def quarantined_device_ids(self) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(self._quarantined_records)
-
-    @property
     def startup_report(self) -> StartupReport:
         with self._lock:
             return StartupReport(self._profile_name, self._startup_results)
 
-    def set_runtime_hooks(
+    def set_shutdown_hooks(
         self,
         blockers: BlockersHook,
-        prepare: PrepareHook,
-        commit: CommitHook,
         seal: SealHook,
         unseal: UnsealHook,
     ) -> None:
-        """Install the complete synchronous UI transaction boundary."""
+        """Install the UI boundary that the final teardown runs inside.
 
-        self._require_owner_thread("set_runtime_hooks")
-        callbacks = (blockers, prepare, commit, seal, unseal)
+        ``blockers`` lists UI work that must finish first, ``seal`` disables
+        the UI before the teardown starts and ``unseal`` receives the result.
+        """
+
+        self._require_owner_thread("set_shutdown_hooks")
+        callbacks = (blockers, seal, unseal)
         if not all(callable(callback) for callback in callbacks):
-            raise TypeError(
-                "runtime blockers, prepare, commit, seal, and unseal hooks "
-                "must be callable"
-            )
+            raise TypeError("shutdown blockers, seal, and unseal hooks must be callable")
         with self._lock:
-            if self._mutation_active or self._teardown_in_progress:
+            if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             self._blockers_hook = blockers
-            self._prepare_hook = prepare
-            self._commit_hook = commit
             self._seal_hook = seal
             self._unseal_hook = unseal
-
-    def validate_active_proposal(self, proposal: CatalogMutationProposal) -> None:
-        """Reject copied or forged catalog capabilities, even with a leaked nonce."""
-
-        self._require_owner_thread("validate_active_proposal")
-        with self._lock:
-            active = self._active_operation
-            active_proposal = getattr(active, "proposal", None)
-            active_operation = getattr(active, "operation", None)
-            if (
-                proposal is not active_proposal
-                or active_operation is None
-                or proposal.operation_id != active_operation.operation_id
-                or proposal.operation_nonce is not active_operation.operation_nonce
-                or not self._mutation_active
-            ):
-                raise DeviceMutationHooksError(
-                    "catalog proposal is not the manager's exact active capability"
-                )
 
     def load_profile(self, profile: ProfileConfig) -> DeviceSnapshot:
         """Construct enabled entries once, skipping independent device failures."""
@@ -785,12 +651,8 @@ class DeviceManager(QtCore.QObject):
 
             self._startup_results = tuple(startup_results)
             self._generation += 1
-            for record in self._records.values():
-                record.generation = self._generation
             self._loaded = True
-            snapshot = self._snapshot_locked()
-            self._last_acknowledged_snapshot = snapshot
-            return snapshot
+            return self._snapshot_locked()
 
     def request_startup_connections(self) -> StartupReport:
         """Issue each opted-in profile connection once without rolling back.
@@ -878,13 +740,11 @@ class DeviceManager(QtCore.QObject):
         with self._lock:
             return self._snapshot_locked()
 
-    def runtime_mutation_blockers(self) -> tuple[str, ...]:
+    def operation_blockers(self) -> tuple[str, ...]:
         """Return manager-owned blockers without invoking UI hooks."""
 
         with self._lock:
             blockers: list[str] = []
-            if self._mutation_active:
-                blockers.append("runtime device mutation in progress")
             if self._teardown_in_progress:
                 blockers.append("device teardown in progress")
             blockers.extend(self._manager_idle_blockers_locked())
@@ -972,11 +832,13 @@ class DeviceManager(QtCore.QObject):
                 in (DeviceState.ERROR, DeviceState.REMOVING, DeviceState.REMOVED)
             ):
                 raise DeviceUnavailableError(device_id, "removed or being removed")
-            if int(generation) != record.generation:
+            # The list is fixed after load, so every record shares the one
+            # catalog generation; a binding made before the teardown is stale.
+            if int(generation) != self._generation:
                 raise StaleDeviceGenerationError(
                     device_id,
                     int(generation),
-                    record.generation,
+                    self._generation,
                 )
             record.in_flight += 1
             self._device_calls += 1
@@ -986,210 +848,6 @@ class DeviceManager(QtCore.QObject):
             with self._lock:
                 record.in_flight -= 1
                 self._device_calls -= 1
-
-    def add_device(self, config: DeviceConfig) -> DeviceOperation:
-        """Construct on the owner thread and connect or clean up off it."""
-
-        self._require_owner_thread("add_device")
-        config = self._canonical_runtime_config(config)
-        registration = self._precheck_add(config)
-        self._check_external_blockers()
-        operation = self._reserve_operation("add", config.id)
-        if not self._seal_operation(operation):
-            return operation
-        self.sig_operation_started.emit(operation)
-
-        try:
-            adapter = self._registry.create(config, self._runtime_services)
-        except Exception as exc:
-            self._finish_uncommitted_operation(operation, exc)
-            return operation
-
-        record = _DeviceRecord(
-            config=config,
-            adapter=adapter,
-            state=(
-                DeviceState.CONNECTING
-                if config.connect_on_start
-                else DeviceState.DISCONNECTED
-            ),
-            generation=self.generation + 1,
-            ownership_order=self._take_record_order(),
-        )
-        context = _MutationContext(
-            operation=operation,
-            kind="add",
-            device_id=config.id,
-            base_generation=self.generation,
-            record=record,
-        )
-        with self._lock:
-            self._active_operation = context
-        try:
-            with self._lock:
-                proposed_records = dict(self._records)
-                proposed_records[config.id] = record
-                context.proposal = self._proposal_locked(
-                    operation,
-                    config.id,
-                    proposed_records,
-                    state_overrides={
-                        config.id: (
-                            DeviceState.CONNECTED
-                            if config.connect_on_start
-                            else DeviceState.DISCONNECTED
-                        )
-                    },
-                )
-        except Exception as exc:
-            context.primary_error = exc
-            self._dispatch_worker(operation, lambda: self._cleanup_staged(record))
-            return operation
-
-        try:
-            self._prepare_twice_for_dispatch(context)
-        except Exception as exc:
-            context.primary_error = exc
-            self._dispatch_worker(operation, lambda: self._cleanup_staged(record))
-            return operation
-
-        assert registration.runtime_mutation_allowed
-        self._dispatch_worker(operation, lambda: self._worker_add(record))
-        return operation
-
-    def disconnect_device(self, device_id: str) -> DeviceOperation:
-        self._require_owner_thread("disconnect_device")
-        record = self._precheck_existing_mutation(device_id)
-        self._check_external_blockers()
-        operation = self._reserve_operation("disconnect", device_id)
-        if not self._seal_operation(operation):
-            return operation
-        with self._lock:
-            proposal = self._proposal_locked(
-                operation,
-                device_id,
-                self._records,
-                state_overrides={device_id: DeviceState.DISCONNECTED},
-            )
-            context = _MutationContext(
-                operation=operation,
-                kind="disconnect",
-                device_id=device_id,
-                base_generation=proposal.base_generation,
-                record=record,
-                proposal=proposal,
-                previous_state=record.state,
-            )
-            self._active_operation = context
-        self.sig_operation_started.emit(operation)
-        try:
-            self._prepare_twice_for_dispatch(context)
-        except Exception as exc:
-            self._finish_uncommitted_operation(operation, exc)
-            return operation
-        self._dispatch_worker(operation, lambda: self._worker_disconnect(record))
-        return operation
-
-    def remove_device(self, device_id: str) -> DeviceOperation:
-        self._require_owner_thread("remove_device")
-        with self._lock:
-            previous = self._removed_operations.get(device_id)
-            if previous is not None:
-                return previous
-            active = self._active_operation
-            if (
-                isinstance(active, _MutationContext)
-                and active.kind == "remove"
-                and active.device_id == device_id
-            ):
-                return active.operation
-
-        record = self._precheck_existing_mutation(device_id)
-        self._check_external_blockers()
-        operation = self._reserve_operation("remove", device_id)
-        if not self._seal_operation(operation):
-            return operation
-        with self._lock:
-            proposed_records = {
-                label: candidate
-                for label, candidate in self._records.items()
-                if label != device_id
-            }
-            proposal = self._proposal_locked(
-                operation,
-                device_id,
-                proposed_records,
-            )
-            context = _MutationContext(
-                operation=operation,
-                kind="remove",
-                device_id=device_id,
-                base_generation=proposal.base_generation,
-                record=record,
-                proposal=proposal,
-                previous_state=record.state,
-            )
-            record.removing = True
-            record.state = DeviceState.REMOVING
-            self._active_operation = context
-        self.sig_operation_started.emit(operation)
-        try:
-            self._prepare_twice_for_dispatch(context)
-        except Exception as exc:
-            with self._lock:
-                record.removing = False
-                record.state = context.previous_state
-            self._finish_uncommitted_operation(operation, exc)
-            return operation
-        self._dispatch_worker(operation, lambda: self._worker_remove(record))
-        return operation
-
-    def reconcile_catalog(self) -> DeviceOperation:
-        """Retry a failed UI acknowledgement without repeating lifecycle work."""
-
-        self._require_owner_thread("reconcile_catalog")
-        with self._lock:
-            self._require_loaded_locked("reconcile_catalog")
-            self._require_runtime_hooks_locked()
-            if self._shutdown_intent:
-                raise DeviceMutationBusyError(("application shutdown is reserved",))
-            if self._mutation_active or self._teardown_in_progress:
-                raise DeviceMutationBusyError(("manager operation in progress",))
-            blockers = self._manager_idle_blockers_locked()
-            if blockers:
-                raise DeviceMutationBusyError(blockers)
-        self._check_external_blockers()
-        operation = self._reserve_operation("reconcile", "catalog")
-        with self._lock:
-            self._active_operation = _CatalogReconcileContext(operation)
-        if not self._seal_operation(operation):
-            return operation
-        self.sig_operation_started.emit(operation)
-        with self._lock:
-            base_generation = (
-                self._last_acknowledged_snapshot.generation
-                if self._last_acknowledged_snapshot is not None
-                else self._generation
-            )
-        acknowledged, error, snapshot, cleanup_failures = (
-            self._attempt_reconciliation(operation)
-        )
-        result = DeviceOperationResult(
-            operation="reconcile",
-            device_id=None,
-            base_generation=base_generation,
-            generation=snapshot.generation,
-            snapshot=snapshot,
-            error=error,
-            failures=cleanup_failures,
-            committed=True,
-            acknowledged=acknowledged,
-            quarantined=bool(self.quarantined_device_ids),
-        )
-        if acknowledged:
-            self.sig_catalog_changed.emit(snapshot)
-        self._complete_operation(operation, result)
-        return operation
 
     def stop_for_scan(
         self,
@@ -1233,7 +891,7 @@ class DeviceManager(QtCore.QObject):
         self._require_owner_thread("begin_shutdown")
         with self._lock:
             self._require_loaded_locked("begin_shutdown")
-            if self._mutation_active or self._teardown_in_progress:
+            if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             if self._shutdown_intent:
                 raise DeviceMutationBusyError(("application shutdown is reserved",))
@@ -1256,7 +914,7 @@ class DeviceManager(QtCore.QObject):
 
         with self._lock:
             self._require_loaded_locked("begin_shutdown")
-            if self._mutation_active or self._teardown_in_progress:
+            if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             if self._shutdown_intent:
                 raise DeviceMutationBusyError(("application shutdown is reserved",))
@@ -1321,7 +979,7 @@ class DeviceManager(QtCore.QObject):
                 return operation
 
         if guard is None:
-            self._precheck_general_mutation()
+            self._precheck_teardown()
         else:
             with self._lock:
                 if guard.released or guard._nonce is not self._shutdown_nonce:
@@ -1331,15 +989,15 @@ class DeviceManager(QtCore.QObject):
                 if not self._shutdown_intent:
                     raise DeviceMutationError("shutdown reservation is no longer active")
                 self._require_loaded_locked("teardown_all_async")
-                self._require_runtime_hooks_locked()
-                if self._mutation_active or self._teardown_in_progress:
+                self._require_shutdown_hooks_locked()
+                if self._operation_active or self._teardown_in_progress:
                     raise DeviceMutationBusyError(("manager operation in progress",))
         self._check_external_blockers()
         with self._lock:
             blockers = self._manager_idle_blockers_locked()
             if blockers:
                 raise DeviceMutationBusyError(blockers)
-            self._mutation_active = True
+            self._operation_active = True
             self._load_attempted = True
             operation = self._new_operation_locked("teardown_all", None)
             self._teardown_operation = operation
@@ -1394,7 +1052,7 @@ class DeviceManager(QtCore.QObject):
             if self._teardown_report is not None:
                 return self._teardown_report
             self._require_owner_thread("teardown_all")
-            if self._mutation_active or self._teardown_in_progress:
+            if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             blockers = self._manager_idle_blockers_locked()
             if blockers:
@@ -1413,20 +1071,9 @@ class DeviceManager(QtCore.QObject):
             return report
 
     def _ordered_teardown_records_locked(self) -> tuple[_DeviceRecord, ...]:
-        records = (*self._records.values(), *self._quarantined_records.values())
-        seen: set[int] = set()
-        ordered = []
-        for record in records:
-            if id(record) in seen:
-                continue
-            seen.add(id(record))
-            ordered.append(record)
-        ordered.sort(key=lambda record: record.ownership_order)
-        return tuple(ordered)
-
-    def _take_record_order(self) -> int:
-        with self._lock:
-            return self._take_record_order_locked()
+        return tuple(
+            sorted(self._records.values(), key=lambda record: record.ownership_order)
+        )
 
     def _take_record_order_locked(self) -> int:
         order = self._next_record_order
@@ -1449,112 +1096,24 @@ class DeviceManager(QtCore.QObject):
                 f"manager cannot run '{operation}' before a profile loads"
             )
 
-    def _require_runtime_hooks_locked(self) -> None:
-        callbacks = (
-            self._blockers_hook,
-            self._prepare_hook,
-            self._commit_hook,
-            self._seal_hook,
-            self._unseal_hook,
-        )
+    def _require_shutdown_hooks_locked(self) -> None:
+        callbacks = (self._blockers_hook, self._seal_hook, self._unseal_hook)
         if any(callback is None for callback in callbacks):
             raise DeviceMutationHooksError(
-                "runtime mutation requires blockers, prepare, commit, seal, "
-                "and unseal UI hooks"
+                "teardown requires the blockers, seal, and unseal UI hooks"
             )
 
-    def _prepare_hook_required(self) -> PrepareHook:
+    def _precheck_teardown(self) -> None:
         with self._lock:
-            self._require_runtime_hooks_locked()
-            assert self._prepare_hook is not None
-            return self._prepare_hook
-
-    def _precheck_general_mutation(self) -> None:
-        with self._lock:
-            self._require_loaded_locked("runtime mutation")
-            self._require_runtime_hooks_locked()
+            self._require_loaded_locked("teardown_all_async")
+            self._require_shutdown_hooks_locked()
             if self._shutdown_intent:
                 raise DeviceMutationBusyError(("application shutdown is reserved",))
-            if self._catalog_desynchronized_error is not None:
-                raise DeviceCatalogDesynchronizedError(
-                    self._catalog_desynchronized_error
-                )
-            if self._mutation_active or self._teardown_in_progress:
+            if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             blockers = self._manager_idle_blockers_locked()
             if blockers:
                 raise DeviceMutationBusyError(blockers)
-
-    def _precheck_add(self, config: DeviceConfig):
-        if not isinstance(config, DeviceConfig):
-            raise TypeError("add_device requires a validated DeviceConfig")
-        if not config.enabled:
-            raise DeviceMutationError(
-                f"device '{config.id}' is disabled; session add requires enabled=true"
-            )
-        self._precheck_general_mutation()
-        with self._lock:
-            if config.id in self._records or config.id in self._quarantined_records:
-                raise DuplicateDeviceIdError(config.id)
-        registration = self._registry.registration(config.driver)
-        if not registration.runtime_mutation_allowed:
-            raise RuntimeMutationDriverError(config.id, config.driver)
-        return registration
-
-    @staticmethod
-    def _canonical_runtime_config(config: DeviceConfig) -> DeviceConfig:
-        """Validate and detach all public mutable inputs before admission."""
-
-        if not isinstance(config, DeviceConfig):
-            raise TypeError("add_device requires a validated DeviceConfig")
-        if (
-            not isinstance(config.id, str)
-            or config.id != config.id.strip()
-            or _RUNTIME_DEVICE_ID_PATTERN.fullmatch(config.id) is None
-            or config.id in _RUNTIME_RESERVED_DEVICE_IDS
-        ):
-            raise ValueError(
-                "runtime device id must be a non-reserved identifier containing "
-                "only letters, digits, underscores, and hyphens"
-            )
-        if (
-            not isinstance(config.driver, str)
-            or config.driver != config.driver.strip()
-            or _RUNTIME_DRIVER_ID_PATTERN.fullmatch(config.driver) is None
-        ):
-            raise ValueError("runtime driver must be a lowercase registry identifier")
-        if type(config.enabled) is not bool:
-            raise TypeError("device enabled must be a boolean")
-        if type(config.connect_on_start) is not bool:
-            raise TypeError("device connect_on_start must be a boolean")
-        if config.connect_on_start and not config.enabled:
-            raise ValueError("a disabled runtime device cannot connect on startup")
-        if not isinstance(config.connection, Mapping):
-            raise TypeError("device connection must be a mapping")
-        filters = config.scan_channels
-        if not isinstance(filters, ChannelFilters):
-            raise TypeError("device scan_channels must be ChannelFilters")
-        return DeviceConfig(
-            id=config.id,
-            driver=config.driver,
-            enabled=config.enabled,
-            connect_on_start=config.connect_on_start,
-            connection=config.connection,
-            scan_channels=ChannelFilters(
-                setters=filters.setters,
-                getters=filters.getters,
-            ),
-        )
-
-    def _precheck_existing_mutation(self, device_id: str) -> _DeviceRecord:
-        self._precheck_general_mutation()
-        with self._lock:
-            record = self._records.get(device_id)
-            if record is None:
-                raise UnknownDeviceIdError(device_id)
-            if not record.adapter.registration.runtime_mutation_allowed:
-                raise RuntimeMutationDriverError(device_id, record.adapter.driver_id)
-            return record
 
     def _manager_idle_blockers_locked(self) -> tuple[str, ...]:
         blockers: list[str] = []
@@ -1569,25 +1128,14 @@ class DeviceManager(QtCore.QObject):
         return tuple(blockers)
 
     def _check_external_blockers(self) -> None:
-        self._require_owner_thread("runtime preflight")
+        self._require_owner_thread("teardown preflight")
         with self._lock:
-            self._require_runtime_hooks_locked()
+            self._require_shutdown_hooks_locked()
             assert self._blockers_hook is not None
             blockers_hook = self._blockers_hook
         blockers = tuple(blockers_hook())
         if blockers:
             raise DeviceMutationBusyError(blockers)
-
-    def _reserve_operation(self, operation: str, device_id: str) -> DeviceOperation:
-        with self._lock:
-            self._require_loaded_locked(operation)
-            if self._mutation_active or self._teardown_in_progress:
-                raise DeviceMutationBusyError(("manager operation in progress",))
-            blockers = self._manager_idle_blockers_locked()
-            if blockers:
-                raise DeviceMutationBusyError(blockers)
-            self._mutation_active = True
-            return self._new_operation_locked(operation, device_id)
 
     def _new_operation_locked(
         self,
@@ -1599,9 +1147,9 @@ class DeviceManager(QtCore.QObject):
         return DeviceOperation(operation_id, operation, device_id, self)
 
     def _seal_operation(self, operation: DeviceOperation) -> bool:
-        self._require_owner_thread("seal runtime mutation")
+        self._require_owner_thread("seal manager operation")
         with self._lock:
-            self._require_runtime_hooks_locked()
+            self._require_shutdown_hooks_locked()
             assert self._seal_hook is not None
             seal_hook = self._seal_hook
         try:
@@ -1611,59 +1159,12 @@ class DeviceManager(QtCore.QObject):
             return False
         return True
 
-    def _proposal_locked(
-        self,
-        operation: DeviceOperation,
-        device_id: str,
-        records: Mapping[str, _DeviceRecord],
-        *,
-        state_overrides: Mapping[str, DeviceState] | None = None,
-    ) -> CatalogMutationProposal:
-        base = self._snapshot_locked()
-        proposed_generation = self._generation + 1
-        proposed = self._snapshot_from_records_locked(
-            records,
-            generation=proposed_generation,
-            state_overrides=state_overrides,
-            allow_equipment=True,
-        )
-        return CatalogMutationProposal(
-            operation=operation.operation,
-            device_id=device_id,
-            base_generation=self._generation,
-            proposed_generation=proposed_generation,
-            before=base,
-            proposed=proposed,
-            operation_id=operation.operation_id,
-            operation_nonce=operation.operation_nonce,
-        )
-
-    def _prepare_twice_for_dispatch(self, context: _MutationContext) -> None:
-        assert context.proposal is not None
-        self._prepare_hook_required()(context.proposal)
-        self._prepare_for_dispatch(context)
-
-    def _prepare_for_dispatch(self, context: _MutationContext) -> None:
-        assert context.proposal is not None
-        self._check_external_blockers()
-        busy_blockers = self._device_busy_blockers()
-        if busy_blockers:
-            raise DeviceMutationBusyError(busy_blockers)
-        context.prepared = self._prepare_hook_required()(context.proposal)
-
     def _device_busy_blockers(self) -> tuple[str, ...]:
         """Probe reviewed device busy callbacks at the final dispatch boundary."""
 
         blockers = []
         with self._lock:
-            candidates = (*self._records.items(), *self._quarantined_records.items())
-            seen: set[int] = set()
-            records = []
-            for device_id, record in candidates:
-                if id(record) in seen:
-                    continue
-                seen.add(id(record))
-                records.append((device_id, record))
+            records = tuple(self._records.items())
         for device_id, record in records:
             if record.adapter.terminated:
                 continue
@@ -1815,256 +1316,11 @@ class DeviceManager(QtCore.QObject):
             return
         with self._lock:
             active = self._active_operation
-        if isinstance(active, _AsyncTeardownContext):
-            if active.operation.operation_id == envelope.operation_id:
-                self._finish_async_teardown_phase(active, envelope.payload)
-            return
-        if not isinstance(active, _MutationContext):
-            return
-        if active.operation.operation_id != envelope.operation_id:
-            return
-        payload = envelope.payload
-        if isinstance(payload, Exception):
-            payload = _WorkerOutcome(
-                "worker boundary",
-                (
-                    LifecycleFailure.from_exception(
-                        active.device_id,
-                        "worker execution",
-                        payload,
-                    ),
-                ),
-            )
-        if not isinstance(payload, _WorkerOutcome):
-            payload = _WorkerOutcome(
-                "worker boundary",
-                (
-                    LifecycleFailure(
-                        active.device_id,
-                        "worker execution",
-                        "InvalidWorkerResult",
-                        repr(payload),
-                    ),
-                ),
-            )
-        if active.kind == "add":
-            self._finish_add(active, payload)
-        elif active.kind == "disconnect":
-            self._finish_disconnect(active, payload)
-        elif active.kind == "remove":
-            self._finish_remove(active, payload)
-
-    def _worker_add(self, record: _DeviceRecord) -> _WorkerOutcome:
-        failures: list[LifecycleFailure] = []
-        if not record.config.connect_on_start:
-            return _WorkerOutcome("connection")
-        try:
-            self._connect_and_confirm(record)
-        except Exception as exc:
-            failures.append(
-                LifecycleFailure.from_exception(record.config.id, "connection", exc)
-            )
-            cleanup = self._cleanup_staged(record)
-            return _WorkerOutcome(
-                "connection and rollback",
-                (*failures, *cleanup.failures),
-                terminate_attempted=cleanup.terminate_attempted,
-            )
-        return _WorkerOutcome("connection")
-
-    def _cleanup_staged(self, record: _DeviceRecord) -> _WorkerOutcome:
-        failures: list[LifecycleFailure] = []
-        self._call_adapter(record, "force stop", "force_stop", failures)
-        if not self._is_known_disconnected(record):
-            self._call_adapter(record, "stop scan activity", "stop_scan", failures)
-        self._call_adapter(record, "termination", "terminate", failures)
-        return _WorkerOutcome(
-            "staged cleanup",
-            tuple(failures),
-            terminate_attempted=True,
-        )
-
-    def _worker_disconnect(self, record: _DeviceRecord) -> _WorkerOutcome:
-        try:
-            record.adapter.disconnect()
-        except Exception as exc:
-            return _WorkerOutcome(
-                "disconnection",
-                (
-                    LifecycleFailure.from_exception(
-                        record.config.id,
-                        "disconnection",
-                        exc,
-                    ),
-                ),
-            )
-        return _WorkerOutcome("disconnection")
-
-    def _worker_remove(self, record: _DeviceRecord) -> _WorkerOutcome:
-        failures: list[LifecycleFailure] = []
-        self._call_adapter(record, "force stop", "force_stop", failures)
-        if not self._is_known_disconnected(record):
-            self._call_adapter(record, "stop scan activity", "stop_scan", failures)
-        if failures:
-            return _WorkerOutcome("pre-termination", tuple(failures))
-        self._call_adapter(record, "termination", "terminate", failures)
-        return _WorkerOutcome(
-            "termination",
-            tuple(failures),
-            terminate_attempted=True,
-        )
-
-    def _finish_add(
-        self,
-        context: _MutationContext,
-        outcome: _WorkerOutcome,
-    ) -> None:
-        failures = list(outcome.failures)
-        if outcome.terminate_attempted:
-            self._close_record(context.record, failures)
-        if context.primary_error is not None or failures:
-            error = context.primary_error or DeviceMutationLifecycleError(
-                "add",
-                context.device_id,
-                outcome.phase,
-                failures,
-                quarantined=outcome.terminate_attempted and bool(failures),
-            )
-            cleanup_never_dispatched = bool(failures) and not outcome.terminate_attempted
-            quarantined = (
-                cleanup_never_dispatched
-                or self._has_unresolved_cleanup(context.record)
-            )
-            if quarantined:
-                with self._lock:
-                    context.record.state = DeviceState.ERROR
-                    context.record.error = failures[0].describe()
-                    self._quarantined_records[context.device_id] = context.record
-            if context.manager_committed:
-                self._finish_committed_add_cleanup(context, failures)
-                return
-            self._finish_uncommitted_operation(
-                context.operation,
-                error,
-                failures=failures,
-                quarantined=quarantined,
-            )
-            return
-
-        context.record.state = (
-            DeviceState.CONNECTED
-            if context.record.config.connect_on_start
-            else DeviceState.DISCONNECTED
-        )
-        context.record.error = None
-        self._commit_mutation(context, context.record)
-
-    def _finish_disconnect(
-        self,
-        context: _MutationContext,
-        outcome: _WorkerOutcome,
-    ) -> None:
-        if outcome.failures:
-            context.record.state = DeviceState.ERROR
-            context.record.error = outcome.failures[0].describe()
-            error: Exception | None = DeviceMutationLifecycleError(
-                "disconnect",
-                context.device_id,
-                outcome.phase,
-                outcome.failures,
-            )
-        else:
-            context.record.state = DeviceState.DISCONNECTED
-            context.record.error = None
-            error = None
-        self._commit_mutation(
-            context,
-            context.record,
-            primary_error=error,
-            failures=outcome.failures,
-        )
-
-    def _finish_remove(
-        self,
-        context: _MutationContext,
-        outcome: _WorkerOutcome,
-    ) -> None:
-        record = context.record
-        failures = list(outcome.failures)
-        if not outcome.terminate_attempted:
-            with self._lock:
-                record.removing = False
-                record.state = DeviceState.ERROR
-                record.error = failures[0].describe()
-            error = DeviceMutationLifecycleError(
-                "remove",
-                context.device_id,
-                outcome.phase,
-                failures,
-            )
-            with self._lock:
-                self._generation += 1
-                context.manager_committed = True
-                self._catalog_desynchronized_error = error
-            acknowledged, recovery_error, snapshot, cleanup_failures = (
-                self._attempt_reconciliation(context.operation)
-            )
-            failures.extend(cleanup_failures)
-            result_error: Exception = error
-            if recovery_error is not None:
-                result_error = DeviceHookCallbackError(
-                    "remove",
-                    error,
-                    "reconcile",
-                    recovery_error,
-                )
-            result = DeviceOperationResult(
-                operation="remove",
-                device_id=context.device_id,
-                base_generation=context.base_generation,
-                generation=snapshot.generation,
-                snapshot=snapshot,
-                error=result_error,
-                failures=tuple(failures),
-                committed=True,
-                acknowledged=acknowledged,
-                quarantined=False,
-            )
-            if acknowledged:
-                self.sig_catalog_changed.emit(snapshot)
-            self._complete_operation(context.operation, result)
-            return
-
-        self._close_record(record, failures, schedule_delete=False)
-        quarantined = self._has_unresolved_cleanup(record)
-        with self._lock:
-            self._records.pop(context.device_id, None)
-            record.removing = False
-            if quarantined:
-                record.state = DeviceState.ERROR
-                record.error = failures[0].describe()
-                self._quarantined_records[context.device_id] = record
-            else:
-                record.state = DeviceState.REMOVED
-                record.error = None
-        error = (
-            DeviceMutationLifecycleError(
-                "remove",
-                context.device_id,
-                outcome.phase,
-                failures,
-                quarantined=True,
-            )
-            if failures
-            else None
-        )
-        self._commit_mutation(
-            context,
-            None,
-            primary_error=error,
-            failures=failures,
-            quarantined=quarantined,
-        )
+        if (
+            isinstance(active, _AsyncTeardownContext)
+            and active.operation.operation_id == envelope.operation_id
+        ):
+            self._finish_async_teardown_phase(active, envelope.payload)
 
     def _close_record(
         self,
@@ -2110,301 +1366,12 @@ class DeviceManager(QtCore.QObject):
                     )
                 )
 
-    def _schedule_delete_if_resolved(
-        self,
-        record: _DeviceRecord,
-        failures: list[LifecycleFailure],
-    ) -> None:
-        self._close_record(record, failures, schedule_delete=True)
-
-    @staticmethod
-    def _has_unresolved_cleanup(record: _DeviceRecord) -> bool:
-        return (
-            record.adapter.termination_error is not None
-            or record.adapter.close_error is not None
-            or record.delete_error is not None
-        )
-
-    def _commit_mutation(
-        self,
-        context: _MutationContext,
-        added_record: _DeviceRecord | None,
-        *,
-        primary_error: Exception | None = None,
-        failures: Iterable[LifecycleFailure] = (),
-        quarantined: bool = False,
-    ) -> None:
-        self._require_owner_thread("commit runtime mutation")
-        failures = list(failures)
-        with self._lock:
-            if self._generation != context.base_generation:
-                raise RuntimeError(
-                    "manager generation changed during a serialized mutation"
-                )
-            if context.kind == "add":
-                assert added_record is not None
-                self._records[context.device_id] = added_record
-                self._removed_operations.pop(context.device_id, None)
-            self._generation += 1
-            context.manager_committed = True
-            if context.kind == "add" and added_record is not None:
-                added_record.generation = self._generation
-            committed_snapshot = self._snapshot_locked()
-            prepared = context.prepared
-            assert self._commit_hook is not None
-            commit_hook = self._commit_hook
-
-        try:
-            commit_hook(prepared, committed_snapshot)
-        except Exception as commit_error:
-            with self._lock:
-                self._catalog_desynchronized_error = commit_error
-
-            if context.kind == "add":
-                with self._lock:
-                    self._records.pop(context.device_id, None)
-                    context.record.state = DeviceState.REMOVING
-                    context.record.error = (
-                        f"catalog commit failed: {type(commit_error).__name__}: "
-                        f"{commit_error}"
-                    )
-                context.primary_error = commit_error
-                self._dispatch_worker(
-                    context.operation,
-                    lambda: self._cleanup_staged(context.record),
-                )
-                return
-
-            if context.kind == "remove":
-                with self._lock:
-                    context.record.state = DeviceState.ERROR
-                    context.record.error = (
-                        f"catalog commit failed: {type(commit_error).__name__}: "
-                        f"{commit_error}"
-                    )
-                    self._quarantined_records[context.device_id] = context.record
-                quarantined = True
-
-            acknowledged, recovery_error, committed_snapshot, cleanup_failures = (
-                self._attempt_reconciliation(context.operation)
-            )
-            failures.extend(cleanup_failures)
-            if acknowledged and context.kind == "remove" and not (
-                self._has_unresolved_cleanup(context.record)
-            ):
-                with self._lock:
-                    self._quarantined_records.pop(context.device_id, None)
-                self._schedule_delete_if_resolved(context.record, failures)
-                quarantined = False
-                committed_snapshot = self.snapshot()
-            elif context.kind == "remove":
-                quarantined = self._has_unresolved_cleanup(context.record)
-            result_error: Exception = commit_error
-            if recovery_error is not None:
-                result_error = DeviceHookCallbackError(
-                    context.kind,
-                    commit_error,
-                    "reconcile",
-                    recovery_error,
-                )
-            result = DeviceOperationResult(
-                operation=context.kind,
-                device_id=context.device_id,
-                base_generation=context.base_generation,
-                generation=committed_snapshot.generation,
-                snapshot=committed_snapshot,
-                error=result_error,
-                failures=tuple(failures),
-                committed=True,
-                acknowledged=acknowledged,
-                quarantined=quarantined,
-            )
-            with self._lock:
-                if context.kind == "remove":
-                    self._removed_operations[context.device_id] = context.operation
-            if acknowledged:
-                self.sig_catalog_changed.emit(committed_snapshot)
-            self._complete_operation(context.operation, result)
-            return
-
-        with self._lock:
-            self._last_acknowledged_snapshot = committed_snapshot
-            self._catalog_desynchronized_error = None
-            if context.kind == "remove":
-                self._removed_operations[context.device_id] = context.operation
-        if context.kind == "remove" and not quarantined:
-            self._schedule_delete_if_resolved(context.record, failures)
-            if self._has_unresolved_cleanup(context.record):
-                quarantined = True
-                context.record.state = DeviceState.ERROR
-                if failures:
-                    context.record.error = failures[-1].describe()
-                with self._lock:
-                    self._quarantined_records[context.device_id] = context.record
-                if primary_error is None:
-                    primary_error = DeviceMutationLifecycleError(
-                        "remove",
-                        context.device_id,
-                        "widget deletion",
-                        failures,
-                        quarantined=True,
-                    )
-            committed_snapshot = self.snapshot()
-
-        result = DeviceOperationResult(
-            operation=context.kind,
-            device_id=context.device_id,
-            base_generation=context.base_generation,
-            generation=committed_snapshot.generation,
-            snapshot=committed_snapshot,
-            error=primary_error,
-            failures=tuple(failures),
-            committed=True,
-            acknowledged=True,
-            quarantined=quarantined,
-        )
-        self.sig_catalog_changed.emit(committed_snapshot)
-        self._complete_operation(context.operation, result)
-
-    def _attempt_reconciliation(
-        self,
-        operation: DeviceOperation,
-    ) -> tuple[
-        bool,
-        Exception | None,
-        DeviceSnapshot,
-        tuple[LifecycleFailure, ...],
-    ]:
-        """Try to acknowledge the manager's current safe snapshot while sealed."""
-
-        self._require_owner_thread("reconcile device catalog")
-        with self._lock:
-            before = self._last_acknowledged_snapshot
-            current = self._snapshot_locked()
-            if before is None:
-                before = current
-            proposal = CatalogMutationProposal(
-                operation="reconcile",
-                device_id=str(operation.device_id or "catalog"),
-                base_generation=before.generation,
-                proposed_generation=current.generation,
-                before=before,
-                proposed=current,
-                operation_id=operation.operation_id,
-                operation_nonce=operation.operation_nonce,
-            )
-            active = self._active_operation
-            if getattr(active, "operation", None) is not operation:
-                raise RuntimeError("reconciliation lost its active manager operation")
-            active.proposal = proposal
-            assert self._prepare_hook is not None
-            assert self._commit_hook is not None
-            prepare_hook = self._prepare_hook
-            commit_hook = self._commit_hook
-        try:
-            prepare_hook(proposal)
-            self._check_external_blockers()
-            busy_blockers = self._device_busy_blockers()
-            if busy_blockers:
-                raise DeviceMutationBusyError(busy_blockers)
-            prepared = prepare_hook(proposal)
-            commit_hook(prepared, current)
-        except Exception as exc:
-            with self._lock:
-                self._catalog_desynchronized_error = exc
-            return False, exc, current, ()
-
-        with self._lock:
-            self._last_acknowledged_snapshot = current
-            self._catalog_desynchronized_error = None
-        cleanup_failures = self._release_resolved_quarantines()
-        return True, None, current, cleanup_failures
-
-    def _release_resolved_quarantines(self) -> tuple[LifecycleFailure, ...]:
-        failures: list[LifecycleFailure] = []
-        with self._lock:
-            candidates = tuple(self._quarantined_records.items())
-        for device_id, record in candidates:
-            if (
-                not record.adapter.terminated
-                or not record.adapter.closed
-                or record.adapter.termination_error is not None
-                or record.adapter.close_error is not None
-            ):
-                continue
-            delete_failures: list[LifecycleFailure] = []
-            self._schedule_delete_if_resolved(record, delete_failures)
-            if delete_failures:
-                failures.extend(delete_failures)
-                record.state = DeviceState.ERROR
-                record.error = delete_failures[0].describe()
-                continue
-            with self._lock:
-                if self._quarantined_records.get(device_id) is record:
-                    self._quarantined_records.pop(device_id, None)
-        return tuple(failures)
-
-    def _finish_committed_add_cleanup(
-        self,
-        context: _MutationContext,
-        failures: list[LifecycleFailure],
-    ) -> None:
-        with self._lock:
-            already_quarantined = (
-                self._quarantined_records.get(context.device_id) is context.record
-            )
-        quarantined = (
-            already_quarantined
-            or self._has_unresolved_cleanup(context.record)
-        )
-        if quarantined:
-            with self._lock:
-                context.record.state = DeviceState.ERROR
-                if failures:
-                    context.record.error = failures[0].describe()
-                self._quarantined_records[context.device_id] = context.record
-
-        acknowledged, recovery_error, snapshot, cleanup_failures = (
-            self._attempt_reconciliation(context.operation)
-        )
-        failures.extend(cleanup_failures)
-        with self._lock:
-            quarantined = (
-                self._quarantined_records.get(context.device_id) is context.record
-                or self._has_unresolved_cleanup(context.record)
-            )
-        error: Exception = context.primary_error or RuntimeError(
-            "catalog commit failed"
-        )
-        if recovery_error is not None:
-            error = DeviceHookCallbackError(
-                "add",
-                context.primary_error,
-                "reconcile",
-                recovery_error,
-            )
-        result = DeviceOperationResult(
-            operation="add",
-            device_id=context.device_id,
-            base_generation=context.base_generation,
-            generation=snapshot.generation,
-            snapshot=snapshot,
-            error=error,
-            failures=tuple(failures),
-            committed=True,
-            acknowledged=acknowledged,
-            quarantined=quarantined,
-        )
-        if acknowledged:
-            self.sig_catalog_changed.emit(snapshot)
-        self._complete_operation(context.operation, result)
     def _finish_uncommitted_operation(
         self,
         operation: DeviceOperation,
         error: Exception,
         *,
         failures: Iterable[LifecycleFailure] = (),
-        quarantined: bool = False,
     ) -> None:
         with self._lock:
             snapshot = self._snapshot_locked()
@@ -2418,7 +1385,6 @@ class DeviceManager(QtCore.QObject):
             failures=tuple(failures),
             committed=False,
             acknowledged=False,
-            quarantined=quarantined,
         )
         self._complete_operation(operation, result)
 
@@ -2448,10 +1414,9 @@ class DeviceManager(QtCore.QObject):
                     failures=result.failures,
                     committed=result.committed,
                     acknowledged=result.acknowledged,
-                    quarantined=result.quarantined,
                 )
         with self._lock:
-            self._mutation_active = False
+            self._operation_active = False
             self._active_operation = None
             if operation.operation == "teardown_all":
                 self._teardown_in_progress = False
@@ -2634,7 +1599,7 @@ class DeviceManager(QtCore.QObject):
                 setter_filter=record.config.scan_channels.setters,
                 getter_filter=record.config.scan_channels.getters,
                 error=record.error,
-                generation=record.generation,
+                generation=generation,
             )
             for device_id, record in records.items()
         )
@@ -2667,10 +1632,8 @@ class DeviceManager(QtCore.QObject):
             raise DeviceUnavailableError(device_id, "manager profile is not loaded")
         if self._shutdown_intent:
             raise DeviceUnavailableError(device_id, "application shutdown is reserved")
-        if self._catalog_desynchronized_error is not None:
-            raise DeviceUnavailableError(device_id, "device catalog needs reconciliation")
-        if self._mutation_active:
-            raise DeviceUnavailableError(device_id, "runtime mutation is in progress")
+        if self._operation_active:
+            raise DeviceUnavailableError(device_id, "device teardown is starting")
 
     @staticmethod
     def _first_duplicate_id(profile: ProfileConfig) -> str | None:
@@ -2692,8 +1655,8 @@ class DeviceManager(QtCore.QObject):
         selected_ids = None if device_ids is None else frozenset(device_ids)
         with self._lock:
             self._require_loaded_locked(operation)
-            if self._mutation_active:
-                raise DeviceMutationBusyError(("runtime device mutation in progress",))
+            if self._operation_active:
+                raise DeviceMutationBusyError(("device teardown in progress",))
             failures: list[LifecycleFailure] = []
             for record in self._records.values():
                 if selected_ids is not None and record.config.id not in selected_ids:
@@ -2762,22 +1725,6 @@ class DeviceManager(QtCore.QObject):
             )
 
         return LifecycleReport(operation, tuple(failures))
-
-    @staticmethod
-    def _connect_and_confirm(record: _DeviceRecord) -> None:
-        result = record.adapter.connect()
-        if result is not True:
-            raise RuntimeError(
-                "connection callback must return literal True after a successful "
-                f"bounded connection; received {result!r}"
-            )
-        if (
-            record.adapter.registration.is_connected is not None
-            and not record.adapter.connected()
-        ):
-            raise RuntimeError(
-                "connection callback returned True without reporting a connected device"
-            )
 
     @staticmethod
     def _is_known_disconnected(record: _DeviceRecord) -> bool:

@@ -20,9 +20,6 @@ What each registry callback does:
 * ``disconnect``, ``stop_scan``, ``start_scan``, ``force_stop``,
   ``terminate``, ``is_busy``, ``is_connected``: the ``BridgeWidget`` methods
   of the same meaning, which only call the Runner.
-
-``runtime_mutation_allowed`` stays False: runtime add and remove is a
-mock-only feature that phase 2 deletes.
 """
 
 from __future__ import annotations
@@ -124,5 +121,4 @@ def declarative_registration(
         terminate=lambda instance: instance.terminate_dev(),
         is_busy=lambda instance: instance.is_busy(),
         is_connected=lambda instance: instance.is_connected(),
-        runtime_mutation_allowed=False,
     )

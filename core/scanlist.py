@@ -282,7 +282,7 @@ class ScanItem(QtWidgets.QLabel):
                 "scan start refused because scan-list shutdown is in progress"
             )
             return
-        if bool(getattr(scan_list, "runtime_mutation_sealed", False)):
+        if bool(getattr(scan_list, "ui_sealed", False)):
             self._scan_start_error = RuntimeError(
                 "scan start refused while a runtime device mutation is pending"
             )
@@ -769,7 +769,7 @@ class ManualSetItem(QtWidgets.QFrame):
                 "manual operation refused because scan-list shutdown is in progress"
             )
             return
-        if bool(getattr(scan_list, "runtime_mutation_sealed", False)):
+        if bool(getattr(scan_list, "ui_sealed", False)):
             self._manual_start_error = RuntimeError(
                 "manual operation refused while a runtime device mutation is pending"
             )
@@ -1114,9 +1114,9 @@ class ScanList(QtWidgets.QWidget):
         self._shutdown_sealed = False
         self._queue_run_started = False
         self._queue_completion_delivered = True
-        self._runtime_mutation_sealed = False
-        self._runtime_mutation_reason = ""
-        self._runtime_mutation_widget_states = ()
+        self._ui_sealed = False
+        self._ui_seal_reason = ""
+        self._ui_seal_widget_states = ()
         self._active_manual_operations = {}
         self._queue_activity_reservation = None
 
@@ -1233,7 +1233,7 @@ class ScanList(QtWidgets.QWidget):
         if bool(getattr(self, "_shutdown_sealed", False)):
             self._log_warning("Queue add ignored: scan list is shutting down.")
             return False
-        if bool(getattr(self, "_runtime_mutation_sealed", False)):
+        if bool(getattr(self, "_ui_sealed", False)):
             self._log_warning(
                 "Queue add ignored: a runtime device mutation is pending."
             )
@@ -1289,9 +1289,9 @@ class ScanList(QtWidgets.QWidget):
 
     def start_scan(self, info):
         if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_runtime_mutation_sealed", False)
+            getattr(self, "_ui_sealed", False)
         ):
-            if bool(getattr(self, "_runtime_mutation_sealed", False)):
+            if bool(getattr(self, "_ui_sealed", False)):
                 self._log_warning(
                     "Scan start ignored: a runtime device mutation is pending."
                 )
@@ -1412,7 +1412,7 @@ class ScanList(QtWidgets.QWidget):
         if bool(getattr(self, "_shutdown_sealed", False)):
             self._log_warning("Queue start ignored: scan list is shutting down.")
             return
-        if bool(getattr(self, "_runtime_mutation_sealed", False)):
+        if bool(getattr(self, "_ui_sealed", False)):
             self._log_warning(
                 "Queue start ignored: a runtime device mutation is pending."
             )
@@ -1698,7 +1698,7 @@ class ScanList(QtWidgets.QWidget):
     def add_slack_notification_item(self):
         """Add a default_slack_notification manual set (a queue checkpoint)."""
         if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_runtime_mutation_sealed", False)
+            getattr(self, "_ui_sealed", False)
         ):
             return
         item = ManualSetItem(
@@ -1773,7 +1773,7 @@ class ScanList(QtWidgets.QWidget):
             layout_obj.removeWidget(widget)
 
     def on_item_cloned_between_lists(self, item, target_list):
-        if bool(getattr(self, "_runtime_mutation_sealed", False)):
+        if bool(getattr(self, "_ui_sealed", False)):
             target_list.layout.removeWidget(item)
             item.deleteLater()
             self._log_warning(
@@ -1791,7 +1791,7 @@ class ScanList(QtWidgets.QWidget):
 
     def add_empty_scan_item(self):
         if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_runtime_mutation_sealed", False)
+            getattr(self, "_ui_sealed", False)
         ):
             return
         si = ScanItem(
@@ -1806,7 +1806,7 @@ class ScanList(QtWidgets.QWidget):
 
     def add_empty_manual_set_item(self):
         if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_runtime_mutation_sealed", False)
+            getattr(self, "_ui_sealed", False)
         ):
             return
         item = ManualSetItem("default_wait", 0.0, main_window=self.main_window)
@@ -1814,7 +1814,7 @@ class ScanList(QtWidgets.QWidget):
 
     def add_manual_set_item_from_ui(self):
         if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_runtime_mutation_sealed", False)
+            getattr(self, "_ui_sealed", False)
         ):
             return
         channel_name = str(getattr(self.manual_set_menu, "name", "")).strip()
@@ -2307,8 +2307,8 @@ class ScanList(QtWidgets.QWidget):
         return tuple(blockers)
 
     @property
-    def runtime_mutation_sealed(self):
-        return bool(getattr(self, "_runtime_mutation_sealed", False))
+    def ui_sealed(self):
+        return bool(getattr(self, "_ui_sealed", False))
 
     def _begin_manual_operation(self, item):
         operations = getattr(self, "_active_manual_operations", None)
@@ -2320,7 +2320,7 @@ class ScanList(QtWidgets.QWidget):
     def _end_manual_operation(self, item):
         getattr(self, "_active_manual_operations", {}).pop(id(item), None)
 
-    def set_runtime_mutation_sealed(self, sealed, reason=""):
+    def set_ui_sealed(self, sealed, reason=""):
         """Prevent new scan/manual work while the manager mutates its catalog.
 
         Mutation is admitted only from an idle state, so disabling the current
@@ -2329,16 +2329,16 @@ class ScanList(QtWidgets.QWidget):
         """
 
         sealed = bool(sealed)
-        if sealed == bool(getattr(self, "_runtime_mutation_sealed", False)):
+        if sealed == bool(getattr(self, "_ui_sealed", False)):
             if sealed and reason:
-                self._runtime_mutation_reason = str(reason)
+                self._ui_seal_reason = str(reason)
             return
 
-        self._runtime_mutation_sealed = sealed
-        self._runtime_mutation_reason = str(reason) if sealed else ""
+        self._ui_sealed = sealed
+        self._ui_seal_reason = str(reason) if sealed else ""
         if sealed:
             states = []
-            self._runtime_mutation_widget_states = ()
+            self._ui_seal_widget_states = ()
             try:
                 for item in self.iter_scan_items():
                     scan = item.scan
@@ -2363,23 +2363,23 @@ class ScanList(QtWidgets.QWidget):
                     except Exception as restore_error:
                         if "wrapped C/C++ object" not in str(restore_error):
                             rollback_failures.append(restore_error)
-                self._runtime_mutation_sealed = False
-                self._runtime_mutation_reason = ""
+                self._ui_sealed = False
+                self._ui_seal_reason = ""
                 if rollback_failures:
                     details = "; ".join(
                         f"{type(error).__name__}: {error}"
                         for error in rollback_failures
                     )
                     raise RuntimeError(
-                        "runtime mutation scan-list seal failed and rollback "
+                        "scan-list UI seal failed and rollback "
                         f"was incomplete: {details}"
                     ) from seal_error
                 raise
-            self._runtime_mutation_widget_states = tuple(states)
+            self._ui_seal_widget_states = tuple(states)
             return
 
-        states = getattr(self, "_runtime_mutation_widget_states", ())
-        self._runtime_mutation_widget_states = ()
+        states = getattr(self, "_ui_seal_widget_states", ())
+        self._ui_seal_widget_states = ()
         restore_failures = []
         shutdown_sealed = bool(getattr(self, "_shutdown_sealed", False))
         for widget, was_enabled, previous_shutdown_requested in states:
@@ -2399,7 +2399,7 @@ class ScanList(QtWidgets.QWidget):
                 f"{type(error).__name__}: {error}" for error in restore_failures
             )
             raise RuntimeError(
-                f"runtime mutation UI restoration failed: {details}"
+                f"scan-list UI restoration failed: {details}"
             )
 
     def is_idle_for_catalog_mutation(self):

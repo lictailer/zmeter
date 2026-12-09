@@ -27,7 +27,7 @@ devices. The panel's existing serial/host/port fields remain editable.
 `device_config.xlsx` includes `mfli_0`, enabled with manual connection
 (`connect_on_start=FALSE`). Blank scan filters expose all 25 channels. The registry
 also supports optional asynchronous startup connection. Driver imports are lazy;
-Zurich Core is imported only when connecting. Runtime addition/removal is disabled.
+Zurich Core is imported only when connecting.
 
 Use the existing `zmeter-v1.0-beta.1` environment, from the repository root:
 

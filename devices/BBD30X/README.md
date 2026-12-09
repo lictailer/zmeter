@@ -18,7 +18,7 @@ interpreted as the existing controller serial. For first commissioning keep `con
 reviewed startup request queues the existing asynchronous panel connection and
 reports pending without waiting for completion. The panel remains authoritative
 for the final result and manual retry. The adapter injects
-`RuntimeServices.kinesis`; runtime mutation remains disabled.
+`RuntimeServices.kinesis`.
 
 ## Dependencies and configuration
 

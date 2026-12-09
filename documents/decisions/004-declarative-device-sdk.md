@@ -372,7 +372,8 @@ in `zui/bridge/` and has three parts:
   timeout. `startup_connect` runs on the UI thread, submits to the Runner, and
   returns `None`. `is_busy` and `is_connected` read the Runner state;
   `terminate` applies safe values and shuts the Runner down with a bound.
-  `runtime_mutation_allowed` stays `False`.
+  (The `runtime_mutation_allowed` flag this paragraph used to mention was
+  removed with runtime add and remove in phase 2 PR 4, ADR 005.)
 
 The generated `get_`/`set_` methods, the class tables, and the old-style
 lifecycle methods of `BridgeWidget` exist only so that the old core can use

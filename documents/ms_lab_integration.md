@@ -47,7 +47,7 @@ The workbook retains upstream beta.4 rows rather than importing the lab's rename
 devices, addresses and auto-connect selections. Six added rows are disabled with
 `connect_on_start=FALSE`. Coordinator addresses are blank; COM ports are editable
 examples, not discovery. Guide entries and table/check formulas include all
-registered drivers. Runtime add/remove remains disabled for the new integrations.
+registered drivers.
 
 Matching global attoDRY `T`, `T_stable`, `B` and `B_stable` limits are added without
 changing existing global limits. They describe the lab's 9 T installation, not

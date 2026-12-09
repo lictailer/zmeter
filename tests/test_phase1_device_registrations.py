@@ -200,7 +200,6 @@ print("phase1 registry remained lazy")
 
     def test_all_registered_drivers_support_profile_startup_requests(self):
         registry = build_default_registry()
-        self.assertTrue(registry.registration("mock_device").runtime_mutation_allowed)
         for driver_id in (
             *ACTIVE_PHASE1_DRIVER_IDS,
             "four9",
@@ -214,8 +213,6 @@ print("phase1 registry remained lazy")
                     registry.config_specs[driver_id].supports_startup_connection
                 )
                 self.assertIsNotNone(registration.startup_connect)
-                if driver_id != "mock_device":
-                    self.assertFalse(registration.runtime_mutation_allowed)
 
     def test_reviewed_synchronous_visa_connection_mapping(self):
         registry = build_default_registry()

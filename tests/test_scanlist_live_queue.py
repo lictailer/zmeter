@@ -160,7 +160,7 @@ class _QueueUiHarness(ScanList):
         self.logic = ScanListLogic(self.queue_model)
         self.main_window = main_window
         self._shutdown_sealed = False
-        self._runtime_mutation_sealed = False
+        self._ui_sealed = False
         self._queue_run_started = False
         self._queue_completion_delivered = True
         self._queue_activity_reservation = None

@@ -9,7 +9,7 @@ widget/logic/hardware protocol behavior, identity checking, logging, and monitor
 coordination. Shared-session lifecycle and offscreen construction have fake
 coverage; bench validation remains pending.
 
-The registration requires connection field `address`. Keep `connect_on_start=false` for first commissioning and use explicit numeric scan filters. Runtime mutation remains disabled.
+The registration requires connection field `address`. Keep `connect_on_start=false` for first commissioning and use explicit numeric scan filters.
 
 After construction, the widget schedules one VISA enumeration on the next Qt event-loop turn. Discovery runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session. The operator can still click **Refresh VISA**. Disconnect closes only its session lease.
 

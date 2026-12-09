@@ -380,7 +380,6 @@ class PositionWorkflowTests(unittest.TestCase):
         from core.device_management.registry import build_default_registry
         registry = build_default_registry()
         self.assertIn("auto_position", registry.driver_ids)
-        self.assertFalse(registry.registration("auto_position").runtime_mutation_allowed)
         script = "import sys; from core.device_management.registry import build_default_registry; build_default_registry(); assert not any(k == 'devices' or k.startswith('devices.') for k in sys.modules)"
         result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

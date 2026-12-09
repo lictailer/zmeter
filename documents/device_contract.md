@@ -175,8 +175,6 @@ phase 5.
 - A call through the facade that does not succeed (failed, timeout, cancelled,
   or unknown) raises `DeviceOperationError` naming the status, so the scan stops
   with an error instead of recording a value.
-- Declarative registrations do not allow runtime add or remove from the Main
-  Window (`runtime_mutation_allowed` is `False`).
 - The registration has no shared vendor runtime argument yet (ADR 004,
   decision 7), so a declarative device cannot receive `VisaRuntime` or
   `KinesisRuntime` from `RuntimeServices`.
@@ -284,10 +282,10 @@ The mock device's `spectrum` and `frame` getters are the reference implementatio
 - Serialize access to transports that cannot safely accept concurrent UI, monitor, scan, or router operations.
 - A long operation must have a bounded stop path and publish the actual completed state, especially after a partial ramp.
 - Exceptions must preserve context and reach the UI/scan controller; do not silently convert an uncertain hardware state into success.
-- A registration marked `runtime_mutation_allowed=True` must provide a fast,
-  side-effect-free, reviewed `is_busy(instance)` probe covering every
-  device-owned worker, ramp, discovery, monitor, and other operation that would
-  make disconnect/removal unsafe. A missing or failed probe must fail closed.
+- A registered `is_busy(instance)` probe must be fast, side-effect-free and
+  reviewed, and cover every device-owned worker, ramp, discovery, monitor, and
+  other operation that would make the final teardown unsafe. Shutdown is
+  refused while it reports work, and a failed probe fails closed.
 
 ### Lifecycle contract
 
@@ -308,8 +306,8 @@ and cleanup retain their existing calling threads. Scan-specific stop, force-sto
 and restart calls are filtered to the immutable physical-device set used by that
 scan; `None` retains the all-device compatibility behavior, and application
 shutdown continues to force-stop and tear down every device. Missing optional
-scan hooks are successful no-ops. Runtime connect, disconnect,
-force-stop, stop-scan, and termination callbacks run on manager lifecycle
+scan hooks are successful no-ops. The final teardown's force-stop,
+stop-scan, and termination callbacks run on manager lifecycle
 workers and must not mutate a `QWidget` directly; publish UI changes through
 signals or use a bounded owner-thread slot for Qt timer/widget state. Device I/O
 and worker waits remain off the UI thread. A registered `stop_scan`/`start_scan`
@@ -330,15 +328,9 @@ device as connected. An asynchronous widget method must therefore be wrapped by
 a bounded adapter that waits for its completion result; merely scheduling work
 is not successful connection. The manager does not force-kill vendor threads.
 
-Runtime mutation eligibility is a separate code-review decision from startup
-registration. Before enabling it, the adapter must define coherent
-add/connect/disconnect/remove behavior, the busy probe above, bounded stop and
-termination behavior, reversible router attachment, and complete stored catalog
-reference reporting. The checked-in registry currently enables runtime mutation
-only for the mock driver; real drivers require separate user-executed bench
-review after these contracts are satisfied. Current driver readiness is indexed
-in [device_status.md](device_status.md), and the partial operator workflow is
-recorded in [known_issues.md](known_issues.md).
+The device list is fixed once the Main Window opens: there is no runtime add,
+disconnect, or remove ([ADR 005](decisions/005-device-setup-and-json-config.md)).
+Current driver readiness is indexed in [device_status.md](device_status.md).
 
 ### Cross-device commands
 
@@ -348,7 +340,7 @@ If `configure_command_router(...)` creates clients, signal connections, or other
 state, the device must also provide an idempotent `detach_command_router()` that
 closes those clients and reverses the attachment. A driver with additional
 stored cross-device selections must expose them through its reviewed catalog
-reference provider before runtime removal can be enabled for that driver.
+reference provider.
 
 A composite device may expose `command_router_children()` so catalog rollback
 can checkpoint and detach its full object graph. When an object implements
@@ -376,11 +368,8 @@ Router availability does not bypass device validation. A target write still trav
 6. Add channel filters only when that profile needs a subset.
 7. Review `scan_range_limits.json` and device-local limits for matching labels, channels, units, and precedence.
 8. Use the router for any cross-device operation.
-9. Leave runtime mutation disabled unless the busy, lifecycle-worker,
-   reference-provider, and router-detach contracts above have been reviewed and
-   tested explicitly.
-10. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
-11. Update environment, safety, structure, and device documentation where affected.
+9. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
+10. Update environment, safety, structure, and device documentation where affected.
 
 ### Address kind and hint
 
@@ -399,7 +388,8 @@ and a hint.
 
 The startup profile may supply setter/getter allowlists. `None` exposes all valid methods; unknown requested names are ignored. Support profile filtering rather than removing useful public methods for one lab.
 
-Runtime catalog changes are definition preserving. A device or channel must not
+Catalog changes (artificial-channel and Shift Compensation edits) are
+definition preserving. A device or channel must not
 be removed from the active session while it is referenced by an executable
 available/queued/manual/active scan configuration, detached queue worker, an
 artificial-channel configuration, or a device-owned reference. Completed Past
@@ -426,7 +416,7 @@ The Main Window System Log is a separate application-level surface. Device
 widgets must not forward routine connection chatter, commands, readbacks,
 polling, ramps, or repeated device status into it. Core may record only events
 that affect the application session as a whole, such as enabled-device startup
-outcomes, catalog or runtime-mutation failures, global configuration errors,
+outcomes, catalog failures, global configuration errors,
 and unsafe lifecycle/shutdown results. Device panels remain authoritative for
 manual connection results and device-specific diagnosis.
 
@@ -446,8 +436,8 @@ manual connection results and device-specific diagnosis.
   confirmed synchronous connection, `False` means immediate failure, and
   `None` means an existing asynchronous request was accepted. Profile startup
   catches per-device construction and connection failures and continues in
-  order. The strict `connect` callback used by runtime add remains transactional
-  and is not replaced by this best-effort path.
+  order. The strict `connect` callback remains transactional and is not
+  replaced by this best-effort path.
 - For a declarative device, `declarative_registration` supplies both hooks:
   `configure_instance` shows the address in the panel, and `startup_connect`
   submits the connect to the Runner and returns `None`.

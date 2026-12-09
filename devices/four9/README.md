@@ -63,8 +63,7 @@ The configured `host:port` endpoint is copied into the existing panel without op
 socket. A startup connection uses the same asynchronous logic job as the
 Connect button, so the System Log reports pending and the panel owns the final
 result and manual retry. Socket timeout remains the driver default rather than
-a workbook setting. Runtime add, manager disconnect, and removal remain disabled
-pending a separate busy/lifecycle bench review.
+a workbook setting.
 
 The UI performs network work on its `Four9Logic` thread. Scan calls already
 run on ZMeter's scan worker and call the same logic methods directly. The
