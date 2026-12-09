@@ -101,7 +101,8 @@ replaces both `device_config.xlsx` and `scan_range_limits.json`.
 - `scan_ranges` (optional): per control channel name, `[low, high]` in the
   channel's unit. `null` means no bound on that side (decision 7 of the phase 2
   plan); the Excel import turns today's `"-inf"` and `"+inf"` into `null`. A
-  finite pair needs `low < high`. A channel without an entry has no scan range.
+  finite pair needs `low <= high`, as in `scan_range_limits.json` today (equal
+  bounds allow one value). A channel without an entry has no scan range.
 - `scan_channels` (optional): `control` and `readout` lists that restrict the
   channels offered to scans (today's `scan set` and `scan get` columns). Left
   out, every channel is offered. A list may be left out on its own.
