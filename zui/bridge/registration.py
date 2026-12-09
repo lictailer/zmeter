@@ -55,6 +55,9 @@ def declarative_registration(
     address_type: type = str,
     connect_timeout_ms: int = 10_000,
     aliases: tuple[str, ...] = (),
+    address_kind: str = "",
+    address_hint: str = "",
+    identity_contains: str = "",
 ) -> DriverRegistration:
     """Registration of the declarative device ``module.class_name``.
 
@@ -62,7 +65,9 @@ def declarative_registration(
     custom display). ``address_type`` (``str`` or ``int``) must match the
     device's ``Connection.address``; it is repeated here because the registry
     must not import the device to build its configuration contract, and the
-    factory checks that both agree.
+    factory checks that both agree. ``address_kind``, ``address_hint`` and
+    ``identity_contains`` describe the address for the Device Manager
+    (ADR 005); see ``DriverConfigSpec``.
     """
     if address_type not in (str, int):
         raise ValueError(f"address_type must be str or int, got {address_type!r}")
@@ -103,6 +108,9 @@ def declarative_registration(
             driver_id=driver_id,
             aliases=tuple(aliases),
             connection_fields={"address": ConnectionFieldSpec((address_type,))},
+            address_kind=address_kind,
+            address_hint=address_hint,
+            identity_contains=identity_contains,
         ),
         factory=create,
         configure_instance=lambda instance, connection: instance.set_address(_address(connection)),

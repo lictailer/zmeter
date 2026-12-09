@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "devices": [
+    {
+      "name": "mock_device_0",
+      "driver": "mock_device",
+      "address": ""
+    },
+    {
+      "name": "sim_device_0",
+      "driver": "sim_device",
+      "address": "SIM::INSTR",
+      "scan_ranges": {
+        "channel_A": [-5.0, 5.0]
+      }
+    }
+  ]
+}

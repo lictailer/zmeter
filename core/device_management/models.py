@@ -41,9 +41,26 @@ class ConnectionFieldSpec:
         return " or ".join(names)
 
 
+# Where the Device Manager's address suggestions come from (ADR 005, decision 4).
+ADDRESS_KINDS = (
+    "visa",  # VISA resource; listed, and identified by Search instruments
+    "com_port",  # serial port; listed, never opened by a search
+    "ni_device",  # NI-DAQ device name; known addresses only
+    "kinesis_serial",  # Thorlabs Kinesis serial number; known addresses only
+    "vendor",  # network address or vendor id; known addresses only
+    "none",  # no address needed
+)
+
+
 @dataclass(frozen=True, slots=True)
 class DriverConfigSpec:
-    """Side-effect-free configuration contract published by a registry entry."""
+    """Side-effect-free configuration contract published by a registry entry.
+
+    ``address_kind`` (one of ``ADDRESS_KINDS``), ``address_hint`` (the text
+    shown next to the address field) and the optional ``identity_contains``
+    (expected part of the instrument's identity answer, used by Search
+    instruments) describe the address for the Device Manager (ADR 005).
+    """
 
     driver_id: str
     connection_fields: Mapping[str, ConnectionFieldSpec]
@@ -51,8 +68,18 @@ class DriverConfigSpec:
     unavailable_reason: str = ""
     supports_startup_connection: bool = True
     aliases: tuple[str, ...] = ()
+    address_kind: str = ""
+    address_hint: str = ""
+    identity_contains: str = ""
 
     def __post_init__(self) -> None:
+        if self.address_kind and self.address_kind not in ADDRESS_KINDS:
+            raise ValueError(
+                f"driver '{self.driver_id}' has unknown address kind '{self.address_kind}'"
+            )
+        for name in ("address_hint", "identity_contains"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"driver '{self.driver_id}' {name} must be text")
         aliases = self.aliases
         if isinstance(aliases, (str, bytes)):
             raise TypeError("driver aliases must be an iterable of names")

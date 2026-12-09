@@ -20,6 +20,10 @@ from .device_catalog import (
     DeviceCatalogRollbackError,
     DeviceCatalogSnapshot,
 )
+from .device_management.scan_range_limits import (
+    SCAN_RANGE_CONFIG_FILENAME,
+    parse_scan_range_entries,
+)
 from .device_management import (
     DeviceLifecycleError,
     DeviceManagerError,
@@ -89,7 +93,7 @@ class _NullActivityReservation:
 class MainWindow(QtWidgets.QWidget):
     sig_system_message = QtCore.pyqtSignal(str, str)
     sig_scan_range_log = QtCore.pyqtSignal(str, str)
-    SCAN_RANGE_CONFIG_FILENAME = "scan_range_limits.json"
+    SCAN_RANGE_CONFIG_FILENAME = SCAN_RANGE_CONFIG_FILENAME
     SYSTEM_LOG_LEVELS = frozenset({"INFO", "WARNING", "ERROR"})
 
     def __init__(
@@ -974,70 +978,6 @@ class MainWindow(QtWidgets.QWidget):
     def reset_skip_next_scan_read_from_global_limit(self) -> None:
         self._skip_next_scan_read_from_global_limit = False
 
-    def _parse_scan_range_bound(self, value, default):
-        if value is None:
-            return float(default)
-
-        if isinstance(value, str):
-            text = value.strip().lower()
-            if text == "":
-                return float(default)
-            if text in {"+inf", "inf", "+infinity", "infinity"}:
-                return float("inf")
-            if text in {"-inf", "-infinity"}:
-                return float("-inf")
-            return float(text)
-
-        return float(value)
-
-    def _parse_scan_range_entries(self, payload):
-        if isinstance(payload, dict):
-            entries = payload.get("limits", [])
-        elif isinstance(payload, list):
-            entries = payload
-        else:
-            raise ValueError("scan-range JSON must be a list or a dict with a 'limits' list.")
-
-        if not isinstance(entries, list):
-            raise ValueError("'limits' must be a list.")
-
-        parsed_limits = {}
-        warnings = []
-
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                warnings.append(f"entry[{index}] ignored: not an object.")
-                continue
-
-            device_name = str(entry.get("device_name", "")).strip()
-            channel = str(entry.get("channel", "")).strip()
-            if device_name == "" or channel == "":
-                warnings.append(
-                    f"entry[{index}] ignored: device_name/channel is required."
-                )
-                continue
-
-            try:
-                low_limit = self._parse_scan_range_bound(
-                    entry.get("low_limit"), default=float("-inf")
-                )
-                high_limit = self._parse_scan_range_bound(
-                    entry.get("high_limit"), default=float("inf")
-                )
-            except (TypeError, ValueError) as exc:
-                warnings.append(f"entry[{index}] ignored: invalid bound value ({exc}).")
-                continue
-
-            if low_limit > high_limit:
-                warnings.append(
-                    f"entry[{index}] ignored: low_limit {low_limit} > high_limit {high_limit}."
-                )
-                continue
-
-            parsed_limits[(device_name, channel)] = (low_limit, high_limit)
-
-        return parsed_limits, warnings
-
     def _set_scan_range_status(self, message):
         if hasattr(self, "scan_range_window"):
             self.scan_range_window.set_status(message)
@@ -1076,7 +1016,7 @@ class MainWindow(QtWidgets.QWidget):
             return False
 
         try:
-            parsed_limits, warnings = self._parse_scan_range_entries(payload)
+            parsed_limits, warnings = parse_scan_range_entries(payload)
         except Exception as exc:
             message = (
                 f"[ScanRange] Invalid config format in '{file_path}': {exc}. "

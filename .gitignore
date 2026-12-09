@@ -35,3 +35,7 @@ data/
 *.inspect.ndjson
 *.whl
 outputs/
+
+# Machine-local device config (ADR 005); only the example is tracked
+/config/*
+!/config/device_config.example.json
