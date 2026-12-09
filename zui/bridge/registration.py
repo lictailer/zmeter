@@ -69,7 +69,11 @@ def declarative_registration(
     if address_type not in (str, int):
         raise ValueError(f"address_type must be str or int, got {address_type!r}")
 
-    def create(**_runtime_services):
+    def create(device_name=None, event_bus=None, **_runtime_services):
+        """Build the device. ``device_name`` (the configured name, such as
+        ``sim_device_0``) labels the Runner's events; ``event_bus`` is the
+        Session's bus, shared by every device (ADR 005, decision 8). Without
+        them the Runner is named after the driver and has its own bus."""
         from .widget import BridgeWidget  # the panel only when a device is built
 
         device_cls = getattr(import_module(module), class_name)
@@ -84,7 +88,7 @@ def declarative_registration(
         panel_cls = BridgeWidget if panel is None else _import(panel)
         if not (isinstance(panel_cls, type) and issubclass(panel_cls, BridgeWidget)):
             raise TypeError(f"{panel!r} is not a BridgeWidget subclass")
-        runner = Runner(device_cls(), name=driver_id)
+        runner = Runner(device_cls(), name=device_name or driver_id, bus=event_bus)
         try:
             return panel_cls(runner)
         except BaseException:
@@ -121,4 +125,5 @@ def declarative_registration(
         terminate=lambda instance: instance.terminate_dev(),
         is_busy=lambda instance: instance.is_busy(),
         is_connected=lambda instance: instance.is_connected(),
+        accepts_context=True,
     )

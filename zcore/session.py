@@ -1,0 +1,528 @@
+"""The Session: the device list and its connections (ADR 005, decision 8).
+
+The Session owns the ordered device entries of the JSON device config and the
+status of each device, before any window exists. The Device Manager window
+(phase 2 call 2) calls its operations and follows its events; the main window
+is built from the same devices after ``freeze()`` (Enter ZMeter).
+
+Qt-free: the Session reaches the device lifecycle only through a
+``SessionHost`` (``core/device_management/session_host.py`` implements it on
+top of ``DeviceManager``).
+
+Rules:
+
+* Every valid entry is built when it is loaded or added; building opens no
+  connection. A bad entry keeps its reason, is shown as ``build failed`` and
+  is never built. Nothing connects by itself.
+* ``connect_all`` connects every built device that is disconnected or failed,
+  in list order, without waiting for the previous one; one failure does not
+  stop the others. A wrong instrument is left alone until its address
+  changes or the operator chooses Connect anyway.
+* After ``freeze()`` the list is fixed: add, remove, rename, set address and
+  replace are refused. Connect and disconnect stay allowed.
+* A device that is connecting or connected must be disconnected before it is
+  renamed or its address changes.
+* Status reports from the host may arrive on any thread. A report for an
+  earlier connect or disconnect of the same device is ignored.
+
+Events go to one ``EventBus`` (``bus``): ``DeviceListChanged``,
+``DeviceStatusChanged``, ``SessionFrozen`` and ``LogEntry`` for failures the
+operator should see. Each declarative device's Runner is built with the same
+bus, so the window and the panels see one stream, told apart by device name.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import deque
+from collections.abc import Callable, Iterable
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import Any, Protocol
+
+from .device_config import (
+    DeviceConfig,
+    DeviceEntry,
+    default_device_name,
+    new_name_problem,
+    save_device_config,
+)
+from .events import ERROR, WARNING, EventBus, LogEntry
+
+
+class DeviceStatus(str, Enum):
+    """The status of one device (ADR 005, decision 7)."""
+
+    BUILD_FAILED = "build failed"
+    DISCONNECTED = "disconnected"
+    CONNECTING = "connecting"
+    CONNECTED = "connected"
+    CONNECTED_NOT_VERIFIED = "connected (not verified)"
+    FAILED = "failed"
+    WRONG_INSTRUMENT = "wrong instrument"
+
+
+CONNECTED_STATUSES = frozenset({DeviceStatus.CONNECTED, DeviceStatus.CONNECTED_NOT_VERIFIED})
+# Statuses in which the device may hold a connection.
+LIVE_STATUSES = CONNECTED_STATUSES | {DeviceStatus.CONNECTING}
+# Statuses from which Connect starts a new connection.
+CONNECTABLE_STATUSES = frozenset(
+    {DeviceStatus.DISCONNECTED, DeviceStatus.FAILED, DeviceStatus.WRONG_INSTRUMENT}
+)
+
+
+@dataclass(frozen=True)
+class DeviceStatusChanged:
+    """A device's status changed. ``identity`` is what the instrument
+    answered (empty unless connected and verified)."""
+
+    device: str
+    status: str
+    reason: str = ""
+    identity: str = ""
+
+
+@dataclass(frozen=True)
+class DeviceListChanged:
+    """Devices were added, removed, renamed or the whole list was replaced."""
+
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SessionFrozen:
+    """Enter ZMeter: the list is fixed from now on."""
+
+    names: tuple[str, ...]
+
+
+class SessionError(RuntimeError):
+    """An operation the Session refuses; nothing was changed."""
+
+
+@dataclass(frozen=True)
+class SessionDevice:
+    """One device as the Session sees it."""
+
+    entry: DeviceEntry
+    status: DeviceStatus
+    reason: str = ""
+    identity: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.entry.name
+
+    @property
+    def driver(self) -> str:
+        return self.entry.driver
+
+    @property
+    def address(self) -> Any:
+        return self.entry.address
+
+
+# The host calls report(status, reason="", identity="") when a connect or a
+# disconnect it started has an outcome.
+Reporter = Callable[..., None]
+
+
+class SessionHost(Protocol):
+    """What the Session needs from the device lifecycle.
+
+    ``build`` and ``terminate`` raise when they fail. ``connect`` and
+    ``disconnect`` may report their outcome later, from any thread, through
+    ``report``; raising means the operation failed at once.
+    """
+
+    def build(self, entry: DeviceEntry) -> None: ...
+
+    def terminate(self, name: str) -> None: ...
+
+    def connect(self, entry: DeviceEntry, accept_identity: bool, report: Reporter) -> None: ...
+
+    def disconnect(self, name: str, report: Reporter) -> None: ...
+
+    def freeze(self) -> None: ...
+
+
+class _Item:
+    __slots__ = ("entry", "status", "reason", "identity", "built", "attempt")
+
+    def __init__(self, entry: DeviceEntry):
+        self.entry = entry
+        self.status = DeviceStatus.DISCONNECTED
+        self.reason = ""
+        self.identity = ""
+        self.built = False
+        self.attempt = 0
+
+    def view(self) -> SessionDevice:
+        return SessionDevice(self.entry, self.status, self.reason, self.identity)
+
+    def event(self) -> DeviceStatusChanged:
+        return DeviceStatusChanged(self.entry.name, self.status.value, self.reason, self.identity)
+
+
+def _text(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
+
+
+class Session:
+    """The ordered device list and the status of each device.
+
+    ``drivers``, when given, are the driver ids that ``add`` accepts. Call
+    the operations from one thread (the GUI thread); status reports from the
+    host may come from any thread.
+    """
+
+    def __init__(self, host: SessionHost, *, bus: EventBus | None = None, drivers: Iterable[str] = ()):
+        self.host = host
+        self.bus = bus if bus is not None else EventBus()
+        self._drivers = frozenset(drivers)
+        self._lock = threading.RLock()
+        self._items: list[_Item] = []
+        self._config = DeviceConfig()
+        self._frozen = False
+        self._dirty = False
+        self._outbox: deque = deque()
+        self._operation_thread: int | None = None
+        self._flush_lock = threading.RLock()
+        self._flushing = False
+
+    # --- reading ------------------------------------------------------------
+
+    @property
+    def frozen(self) -> bool:
+        with self._lock:
+            return self._frozen
+
+    @property
+    def dirty(self) -> bool:
+        """True when the list changed since the last load or save."""
+        with self._lock:
+            return self._dirty
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(item.entry.name for item in self._items)
+
+    def devices(self) -> tuple[SessionDevice, ...]:
+        with self._lock:
+            return tuple(item.view() for item in self._items)
+
+    def device(self, name: str) -> SessionDevice:
+        with self._lock:
+            return self._item(name).view()
+
+    def connected_names(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(item.entry.name for item in self._items if item.status in CONNECTED_STATUSES)
+
+    def unconnected_names(self) -> tuple[str, ...]:
+        """Every device that is not connected, in list order (the warning
+        line at Enter ZMeter)."""
+        with self._lock:
+            return tuple(item.entry.name for item in self._items if item.status not in CONNECTED_STATUSES)
+
+    def config(self) -> DeviceConfig:
+        """The list as a device config, bad entries included, for saving."""
+        with self._lock:
+            return replace(self._config, devices=tuple(item.entry for item in self._items))
+
+    # --- the list (refused after freeze) ------------------------------------
+
+    def replace(self, config: DeviceConfig) -> None:
+        """Load: tear down every device, then build ``config``'s list.
+        Connects nothing. The Session is clean afterwards."""
+        with self._operation():
+            self._require_editable("load a device list")
+            old = list(self._items)
+            self._items = []
+            for item in old:
+                self._terminate(item)
+            self._config = replace(config, devices=())
+            for entry in config.devices:
+                item = _Item(entry)
+                self._items.append(item)
+                self._build(item)
+            self._dirty = False
+            self._emit(DeviceListChanged(self._names()))
+
+    def add(self, driver: str, *, name: str | None = None, address: Any = "") -> SessionDevice:
+        """Add a device at the end of the list and build it. ``name``
+        defaults to ``<driver>_<n>`` with the smallest free ``n``."""
+        with self._operation():
+            self._require_editable("add a device")
+            if self._drivers and driver not in self._drivers:
+                raise SessionError(f"unknown driver {driver!r}")
+            taken = self._names()
+            if name is None:
+                name = default_device_name(driver, taken)
+            problem = new_name_problem(name, taken)
+            if problem:
+                raise SessionError(problem)
+            item = _Item(DeviceEntry(name=name, driver=driver, address=address))
+            self._items.append(item)
+            self._build(item)
+            self._dirty = True
+            self._emit(DeviceListChanged(self._names()))
+            view = item.view()
+        return view
+
+    def remove(self, name: str) -> None:
+        """Tear the device down and drop it from the list."""
+        with self._operation():
+            self._require_editable("remove a device")
+            item = self._item(name)
+            self._items.remove(item)
+            item.attempt += 1  # a late report for it is ignored
+            self._terminate(item)
+            self._dirty = True
+            self._emit(DeviceListChanged(self._names()))
+
+    def rename(self, name: str, new_name: str) -> SessionDevice:
+        """Give a disconnected device a new name (it is rebuilt)."""
+        with self._operation():
+            self._require_editable("rename a device")
+            item = self._item(name)
+            self._require_valid(item, "renamed")
+            self._require_idle(item, "renaming it")
+            if new_name == name:
+                return item.view()
+            problem = new_name_problem(new_name, [n for n in self._names() if n != name])
+            if problem:
+                raise SessionError(problem)
+            self._rebuild(item, replace(item.entry, name=new_name))
+            self._dirty = True
+            self._emit(DeviceListChanged(self._names()))
+            view = item.view()
+        return view
+
+    def set_address(self, name: str, address: Any) -> SessionDevice:
+        """Change a disconnected device's address. The device is rebuilt, so
+        the next connect starts on a fresh instance, and a failed or wrong
+        instrument status is cleared."""
+        with self._operation():
+            self._require_editable("change an address")
+            item = self._item(name)
+            self._require_valid(item, "given an address")
+            self._require_idle(item, "changing its address")
+            if address == item.entry.address and item.built:
+                return item.view()
+            self._rebuild(item, replace(item.entry, address=address))
+            self._dirty = True
+            view = item.view()
+        return view
+
+    def save(self, path) -> None:
+        """Write the list to ``path`` (atomic). The Session is clean after."""
+        config = self.config()
+        save_device_config(config, path)
+        with self._lock:
+            self._dirty = False
+
+    def freeze(self) -> None:
+        """Enter ZMeter: fix the list. Connect and disconnect stay allowed."""
+        with self._operation():
+            if self._frozen:
+                return
+            self.host.freeze()
+            self._frozen = True
+            self._emit(SessionFrozen(self._names()))
+
+    # --- connections (allowed after freeze) ---------------------------------
+
+    def connect(self, name: str, *, accept_identity: bool = False) -> SessionDevice:
+        """Start connecting one device. ``accept_identity`` is Connect
+        anyway: connect once with the identity check skipped."""
+        with self._operation():
+            item = self._item(name)
+            if not item.built:
+                raise SessionError(f"{name} is not built: {item.reason or item.status.value}")
+            if item.status not in CONNECTABLE_STATUSES:
+                raise SessionError(f"{name} is {item.status.value}")
+            self._start_connect(item, accept_identity)
+            view = item.view()
+        return view
+
+    def connect_all(self) -> tuple[str, ...]:
+        """Connect every built device that is disconnected or failed, in list
+        order. Returns the names it started."""
+        started = []
+        with self._operation():
+            for item in list(self._items):
+                if item.built and item.status in (DeviceStatus.DISCONNECTED, DeviceStatus.FAILED):
+                    started.append(item.entry.name)
+                    self._start_connect(item, False)
+        return tuple(started)
+
+    def disconnect(self, name: str) -> SessionDevice:
+        with self._operation():
+            item = self._item(name)
+            if item.status not in LIVE_STATUSES:
+                raise SessionError(f"{name} is {item.status.value}")
+            self._start_disconnect(item)
+            view = item.view()
+        return view
+
+    def disconnect_all(self) -> tuple[str, ...]:
+        started = []
+        with self._operation():
+            for item in list(self._items):
+                if item.status in LIVE_STATUSES:
+                    started.append(item.entry.name)
+                    self._start_disconnect(item)
+        return tuple(started)
+
+    # --- internals (called with the lock held) ------------------------------
+
+    def _names(self) -> tuple[str, ...]:
+        return tuple(item.entry.name for item in self._items)
+
+    def _item(self, name: str) -> _Item:
+        for item in self._items:
+            if item.entry.name == name:
+                return item
+        raise SessionError(f"no device named {name!r}")
+
+    def _require_editable(self, what: str) -> None:
+        if self._frozen:
+            raise SessionError(f"cannot {what}: the device list is fixed after Enter ZMeter")
+
+    @staticmethod
+    def _require_valid(item: _Item, what: str) -> None:
+        if item.entry.problem:
+            raise SessionError(
+                f"{item.entry.name} cannot be {what}: {item.entry.problem}; remove it or fix the file"
+            )
+
+    @staticmethod
+    def _require_idle(item: _Item, what: str) -> None:
+        if item.status in LIVE_STATUSES:
+            raise SessionError(f"disconnect {item.entry.name} before {what}")
+
+    def _set(self, item: _Item, status: DeviceStatus, reason: str, identity: str) -> None:
+        item.status = status
+        item.reason = reason
+        item.identity = identity
+        self._emit(item.event())
+
+    def _build(self, item: _Item) -> None:
+        item.built = False
+        if item.entry.problem:
+            self._set(item, DeviceStatus.BUILD_FAILED, item.entry.problem, "")
+            return
+        try:
+            self.host.build(item.entry)
+        except Exception as exc:
+            self._set(item, DeviceStatus.BUILD_FAILED, _text(exc), "")
+            self._emit(LogEntry(item.entry.name, ERROR, f"Could not build {item.entry.name}: {_text(exc)}"))
+            return
+        item.built = True
+        self._set(item, DeviceStatus.DISCONNECTED, "", "")
+
+    def _terminate(self, item: _Item) -> None:
+        if not item.built:
+            return
+        item.built = False
+        try:
+            self.host.terminate(item.entry.name)
+        except Exception as exc:
+            self._emit(
+                LogEntry(item.entry.name, ERROR, f"Teardown of {item.entry.name} failed: {_text(exc)}")
+            )
+
+    def _rebuild(self, item: _Item, entry: DeviceEntry) -> None:
+        item.attempt += 1
+        self._terminate(item)
+        item.entry = entry
+        self._build(item)
+
+    def _start_connect(self, item: _Item, accept_identity: bool) -> None:
+        item.attempt += 1
+        report = self._reporter(item, item.attempt)
+        self._set(item, DeviceStatus.CONNECTING, "", "")
+        if accept_identity:
+            self._emit(
+                LogEntry(
+                    item.entry.name,
+                    WARNING,
+                    f"Connect anyway: {item.entry.name} connects once without the identity check",
+                )
+            )
+        try:
+            self.host.connect(item.entry, accept_identity, report)
+        except Exception as exc:
+            if item.attempt == report.attempt:
+                self._set(item, DeviceStatus.FAILED, _text(exc), "")
+
+    def _start_disconnect(self, item: _Item) -> None:
+        item.attempt += 1
+        report = self._reporter(item, item.attempt)
+        try:
+            self.host.disconnect(item.entry.name, report)
+        except Exception as exc:
+            if item.attempt == report.attempt:
+                self._set(item, DeviceStatus.FAILED, f"disconnect failed: {_text(exc)}", "")
+
+    def _reporter(self, item: _Item, attempt: int) -> Reporter:
+        session = self
+
+        def report(status, reason: str = "", identity: str = "") -> None:
+            status = DeviceStatus(status)
+            with session._lock:
+                if item.attempt != attempt or item not in session._items:
+                    return  # an earlier connect or disconnect, or removed
+                if (
+                    status is item.status
+                    and reason == item.reason
+                    and identity == item.identity
+                ):
+                    return
+                session._set(item, status, reason, identity)
+                # During an operation on this thread (a host that reports at
+                # once), the operation publishes when it ends, in order.
+                in_operation = session._operation_thread == threading.get_ident()
+            if not in_operation:
+                session._flush()
+
+        report.attempt = attempt
+        return report
+
+    @contextmanager
+    def _operation(self):
+        """Hold the lock for one operation, then publish its events."""
+        try:
+            with self._lock:
+                outer = self._operation_thread
+                self._operation_thread = threading.get_ident()
+                try:
+                    yield
+                finally:
+                    self._operation_thread = outer
+        finally:
+            self._flush()
+
+    def _emit(self, event) -> None:
+        self._outbox.append(event)
+
+    def _flush(self) -> None:
+        """Publish queued events in order, outside the lock. A subscriber
+        that calls back into the Session only queues more events; the loop
+        here publishes them."""
+        with self._flush_lock:
+            if self._flushing:
+                return
+            self._flushing = True
+            try:
+                while True:
+                    with self._lock:
+                        if not self._outbox:
+                            return
+                        event = self._outbox.popleft()
+                    self.bus.publish(event)
+            finally:
+                self._flushing = False

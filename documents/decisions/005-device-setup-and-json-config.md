@@ -230,6 +230,26 @@ bad config entry is shown with its reason and is never built.
   `EventBus`, so two devices of one driver are told apart in events.
 - From phase 2 call 4 the Session also owns the channel catalog.
 
+Made precise in phase 2 PR 5:
+
+- Rename and set address are refused while the device is connecting or
+  connected (disconnect first). Both terminate and rebuild the device, for
+  declarative devices too, so the next connect starts on a fresh instance and
+  a failed or wrong instrument status is cleared.
+- An old-style device that has had a connect attempt is terminated and rebuilt
+  before the next connect, because the startup callbacks were written to run
+  once per instance. After Enter ZMeter nothing is rebuilt; such a device is
+  connected again from its own panel.
+- `terminate_device` runs synchronously on the owner thread (as
+  `teardown_all` does), and the Session ignores a status report from an
+  earlier connect or disconnect of the same device. Host reports from a
+  Runner thread are queued to the GUI thread, so a Runner never waits on the
+  Session.
+- The Runner of a declarative device is named after the device id in the
+  workbook start too, not after the driver id.
+- Setup capture keeps reading the manager's record states until the main
+  window holds the Session (phase 2 call 2).
+
 `DeviceManager` is reduced, not rewritten:
 
 | Manager API | In phase 2 |
