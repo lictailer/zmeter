@@ -109,12 +109,19 @@ class ManagerSessionHost(QtCore.QObject):
         self._stop_poll(name)
         self._attempted.discard(name)
         self._entries.pop(name, None)
+        if not self._has_record(name):
+            return  # an old-style rebuild failed; nothing is left to tear down
         report = self.manager.terminate_device(name)
         if not report.succeeded:
             raise DeviceLifecycleError(report)
 
     def connect(self, entry: DeviceEntry, accept_identity: bool, report: Reporter) -> None:
         name = entry.name
+        if not self._has_record(name):
+            # An earlier old-style rebuild terminated the device and then
+            # failed to build it; try the build again.
+            self._attempted.discard(name)
+            self._build(entry)
         instance = self.manager.device_instance(name)
         runner = runner_of(instance)
         if runner is not None:
@@ -219,6 +226,9 @@ class ManagerSessionHost(QtCore.QObject):
         return timeout_ms / 1000.0
 
     # --- building -----------------------------------------------------------
+
+    def _has_record(self, name: str) -> bool:
+        return any(record.device_id == name for record in self.manager.snapshot().records)
 
     def _build(self, entry: DeviceEntry) -> None:
         context: Mapping[str, object] = {"device_name": entry.name, "event_bus": self.bus}

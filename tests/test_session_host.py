@@ -22,7 +22,7 @@ from core.device_management.registry import DriverRegistration, DriverRegistry, 
 from core.device_management.session_host import ManagerSessionHost, device_config_for, runner_of
 from core.shared_runtime import RuntimeServices
 from zcore.device_config import DeviceConfig, DeviceEntry, ScanChannels
-from zcore.events import EventBus
+from zcore.events import EventBus, LogEntry
 from zcore.session import DeviceStatus, DeviceStatusChanged, Session
 
 WAIT_S = 5.0
@@ -46,9 +46,13 @@ class OldStyleDriver:
         self.polls = polls
         self.timeout_ms = timeout_ms
         self.built: list[OldStyleWidget] = []
+        self.fail_next_build = ""
         self.terminated: list[OldStyleWidget] = []
 
     def factory(self):
+        if self.fail_next_build:
+            reason, self.fail_next_build = self.fail_next_build, ""
+            raise RuntimeError(reason)
         widget = OldStyleWidget(self)
         self.built.append(widget)
         return widget
@@ -240,6 +244,32 @@ class OldStyleDeviceTests(HostTestCase):
         self.assertEqual(len(self.driver.built), 2)
         self.assertEqual([w.connect_calls for w in self.driver.built], [1, 1])
         self.assertEqual(self.driver.terminated, self.driver.built[:1])
+
+    def test_a_failed_rebuild_is_retried_on_the_next_connect(self):
+        self.make(mode="refuse")
+        self.session.connect("old")
+        self.driver.fail_next_build = "port vanished"
+        self.session.connect("old")
+        device = self.session.device("old")
+        self.assertEqual(device.status, DeviceStatus.FAILED)
+        self.assertIn("port vanished", device.reason)
+        self.assertEqual(self.manager.snapshot().records, ())
+        self.driver.mode = "sync"
+        self.session.connect("old")
+        self.assertEqual(self.session.device("old").status, DeviceStatus.CONNECTED_NOT_VERIFIED)
+        self.session.disconnect("old")
+        self.session.remove("old")
+        self.assertEqual(self.manager.snapshot().records, ())
+
+    def test_removing_after_a_failed_rebuild_logs_nothing(self):
+        self.make(mode="refuse")
+        logs = []
+        self.bus.subscribe(logs.append, LogEntry)
+        self.session.connect("old")
+        self.driver.fail_next_build = "port vanished"
+        self.session.connect("old")
+        self.session.remove("old")
+        self.assertEqual(logs, [])
 
     def test_after_freeze_a_second_connect_is_refused_not_rebuilt(self):
         self.make(mode="refuse")
