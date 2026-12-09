@@ -5,7 +5,7 @@ DAQ/stage/input connection and performs no instrument discovery on construction.
 The profile address is blank and startup connection is disabled. Connect the
 selected physical devices in their own panels first.
 
-## Beta.5 hot patch: what changed
+## Fallback and last-run status (beta.5 hot patch, in release/beta since v1.0-beta.6)
 
 - **One rule for every trigger (scan or button):** scan the map and compare it
   with the reference. Accepted match: move to the corrected point. Rejected
@@ -102,7 +102,7 @@ The image model is **translation only**. Rotation, magnification changes,
 deformation, illumination changes, repeated patterns and featureless maps can
 make registration unreliable. Gradient features can help with some intensity
 changes; they do not solve arbitrary changes. A failed match does not command a
-corrected point; it moves to the last good point instead (see the hot patch
+corrected point; it moves to the last good point instead (see the fallback
 section above). There is no silent method fallback,
 automatic window expansion or reference replacement.
 
@@ -146,7 +146,7 @@ the corrected point normally; leave them untouched if measuring at that point.
 The numeric `position` setter accepts any finite numeric value (including 0);
 its magnitude/sign are ignored. It returns 1 after an accepted match and 0
 after a fallback move; Stop and device/saving errors propagate and stop the
-scan. NaN retains the scan engine's existing skip semantics. See the hot patch
+scan. NaN retains the scan engine's existing skip semantics. See the fallback
 section above for the `status`, `x`, `y`, `shift_x`, `shift_y` and
 `correlation` getters. X/Y are **commanded coordinates**, not independent
 actuator position feedback. Underlying
