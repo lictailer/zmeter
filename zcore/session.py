@@ -234,21 +234,34 @@ class Session:
 
     # --- the list (refused after freeze) ------------------------------------
 
-    def replace(self, config: DeviceConfig) -> None:
+    def replace(
+        self,
+        config: DeviceConfig,
+        *,
+        dirty: bool = False,
+        progress: Callable[[int, int, str], None] | None = None,
+    ) -> None:
         """Load: tear down every device, then build ``config``'s list.
-        Connects nothing. The Session is clean afterwards."""
+        Connects nothing. Afterwards the Session is clean, or ``dirty`` when
+        the list did not come from the working file (Load from another file,
+        an Excel import). ``progress(index, count, name)`` is called before
+        each build (the start's progress bar)."""
         with self._operation():
             self._require_editable("load a device list")
             old = list(self._items)
             self._items = []
             for item in old:
+                item.attempt += 1  # a late report for it is ignored
                 self._terminate(item)
             self._config = replace(config, devices=())
-            for entry in config.devices:
+            count = len(config.devices)
+            for index, entry in enumerate(config.devices):
+                if progress is not None:
+                    progress(index, count, entry.name)
                 item = _Item(entry)
                 self._items.append(item)
                 self._build(item)
-            self._dirty = False
+            self._dirty = bool(dirty)
             self._emit(DeviceListChanged(self._names()))
 
     def add(self, driver: str, *, name: str | None = None, address: Any = "") -> SessionDevice:
@@ -376,6 +389,37 @@ class Session:
                     started.append(item.entry.name)
                     self._start_disconnect(item)
         return tuple(started)
+
+    def observe(self, name: str, connected: bool, identity: str = "") -> None:
+        """A device's own state changed outside a Session operation, for
+        example Connect or Disconnect in its panel. The host reports it; the
+        status follows so the window and setup capture stay right.
+
+        Ignored while a Session connect is running (``connecting``) and for
+        an unknown or unbuilt device. A connected report makes a device that
+        is not connected ``connected`` (with an identity) or ``connected (not
+        verified)``; a disconnected report makes a connected device
+        ``disconnected``. An outcome of an earlier Session connect or
+        disconnect that arrives later is ignored."""
+        with self._operation():
+            item = next((i for i in self._items if i.entry.name == name), None)
+            if item is None or not item.built or item.status is DeviceStatus.CONNECTING:
+                return
+            if connected:
+                if identity:
+                    status = DeviceStatus.CONNECTED
+                elif item.status in CONNECTED_STATUSES:
+                    return
+                else:
+                    status = DeviceStatus.CONNECTED_NOT_VERIFIED
+                if status is item.status and identity == item.identity:
+                    return
+            else:
+                if item.status not in CONNECTED_STATUSES:
+                    return
+                status = DeviceStatus.DISCONNECTED
+            item.attempt += 1
+            self._set(item, status, "", identity if connected else "")
 
     # --- internals (called with the lock held) ------------------------------
 

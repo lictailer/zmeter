@@ -711,3 +711,14 @@ def address_choices(
             )
         )
     return tuple(choices)
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """What one Search click found. ``lines`` are ``(level, text)`` for the
+    log (level ``info``, ``warning`` or ``error``), one per kind at least.
+    ``finished_at`` is a ``time.time()`` value."""
+
+    found: tuple[FoundAddress, ...] = ()
+    lines: tuple[tuple[str, str], ...] = ()
+    finished_at: float = 0.0

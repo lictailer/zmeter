@@ -1,0 +1,759 @@
+"""The Device Manager window (ADR 005, decisions 1, 3 and 4).
+
+The window is a view of a ``zcore.session.Session``: every button calls a
+Session operation and the table follows the Session's events. It imports
+only ``zcore`` and Qt; the start code injects what needs ``core``:
+
+* ``search``: a callable returning a ``SearchResult`` (Search lists only; it
+  runs off the GUI thread),
+* ``open_panel(name)``: shows a device's own window,
+* ``import_workbook(path)``: reads a ``device_config.xlsx`` into an import
+  object for the import list.
+
+Working-file model: ``working_path`` is the file that Save and the automatic
+save on Enter ZMeter write. Load... only reads the chosen file and replaces
+the list; Save as... writes a copy. Quit asks Save / Discard / Cancel when
+the list has unsaved changes.
+
+Enter ZMeter saves, freezes the Session and emits ``entered``; the start
+code builds the main window from the same devices. It connects nothing and
+never waits for a device.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+from PyQt6 import QtCore, QtWidgets
+
+from zcore.device_config import (
+    DeviceConfigFileError,
+    DriverInfo,
+    FoundAddress,
+    KnownAddress,
+    SearchResult,
+    address_choices,
+    default_address,
+    load_device_config,
+    save_device_config,
+)
+from zcore.events import LogEntry
+from zcore.session import (
+    CONNECTED_STATUSES,
+    LIVE_STATUSES,
+    DeviceListChanged,
+    DeviceStatus,
+    DeviceStatusChanged,
+    Session,
+    SessionDevice,
+    SessionError,
+    SessionFrozen,
+)
+from zui.device_log import append_device_log, configure_device_log
+from zui.event_bridge import QtEventBridge
+
+from .add_dialog import AddDeviceDialog
+from .address_box import AddressBox, style_status
+from .import_dialog import ImportDialog
+
+NAME_COLUMN, DRIVER_COLUMN, ADDRESS_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN, ACTIONS_COLUMN = range(6)
+COLUMNS = ("Name", "Driver", "Address", "Identity", "Status", "Actions")
+
+SAVE, DISCARD, CANCEL, YES, NO = "save", "discard", "cancel", "yes", "no"
+IMPORT, PREVIOUS, EMPTY = "import", "previous", "empty"
+
+RENAME_WARNING = (
+    "Saved scans, queue files, Shift Compensation mappings and artificial channel "
+    "formulas that use the old name will not find the device."
+)
+
+
+def _status_text(status: str) -> str:
+    return status[:1].upper() + status[1:] if status else ""
+
+
+class _RowActions(QtWidgets.QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(2, 0, 2, 0)
+        self.connect_button = QtWidgets.QPushButton("Connect", self)
+        self.panel_button = QtWidgets.QPushButton("Panel", self)
+        self.remove_button = QtWidgets.QPushButton("Remove", self)
+        for button in (self.connect_button, self.panel_button, self.remove_button):
+            layout.addWidget(button)
+        # Wide enough for every label the first button takes.
+        metrics = self.connect_button.fontMetrics()
+        self.connect_button.setMinimumWidth(metrics.horizontalAdvance("Connect anyway…") + 24)
+
+
+class DeviceManagerWindow(QtWidgets.QMainWindow):
+    """See the module docstring. Signals: ``entered`` after Enter ZMeter
+    (list saved and frozen), ``quit_requested`` after Quit."""
+
+    entered = QtCore.pyqtSignal()
+    quit_requested = QtCore.pyqtSignal()
+    _search_finished = QtCore.pyqtSignal(object)
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        drivers: Sequence[DriverInfo],
+        working_path: str | Path,
+        addable_drivers: Sequence[str] | None = None,
+        known: Mapping[str, Sequence[KnownAddress]] | None = None,
+        search: Callable[[], SearchResult] | None = None,
+        open_panel: Callable[[str], None] | None = None,
+        import_workbook: Callable[[Path], object] | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.session = session
+        self.drivers = {info.driver_id: info for info in drivers}
+        # Drivers offered by Add (available ones); every driver still loads.
+        self.addable_drivers = tuple(addable_drivers) if addable_drivers is not None else tuple(self.drivers)
+        self.working_path = Path(working_path)
+        self.known = {driver: tuple(items) for driver, items in (known or {}).items()}
+        self._search = search
+        self._open_panel = open_panel
+        self._import_workbook = import_workbook
+        self.found: tuple[FoundAddress, ...] | None = None
+        self.last_search_at: float | None = None
+        self._search_thread: threading.Thread | None = None
+        self._entered = False
+        self._quitting = False
+        self._updating = False
+        self._rows: dict[str, int] = {}
+
+        self.setWindowTitle("ZMeter Device Manager")
+        self.resize(1100, 560)
+        self._build_ui()
+        self._search_finished.connect(self._apply_search, QtCore.Qt.ConnectionType.QueuedConnection)
+        self._bridge = QtEventBridge(session.bus, parent=self)
+        self._bridge.event.connect(self._on_event)
+        self.refresh_table()
+
+    # --- layout -------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        central = QtWidgets.QWidget(self)
+        layout = QtWidgets.QVBoxLayout(central)
+        bar = QtWidgets.QHBoxLayout()
+        self.add_button = QtWidgets.QPushButton("Add device…", central)
+        self.search_button = QtWidgets.QPushButton("Search", central)
+        self.search_button.setToolTip(
+            "List VISA resources, COM ports, Kinesis serials and NI devices. "
+            "Sends nothing to any instrument and opens no port."
+        )
+        self.connect_all_button = QtWidgets.QPushButton("Connect all", central)
+        self.disconnect_all_button = QtWidgets.QPushButton("Disconnect all", central)
+        self.load_button = QtWidgets.QPushButton("Load…", central)
+        self.save_button = QtWidgets.QPushButton("Save", central)
+        self.save_as_button = QtWidgets.QPushButton("Save as…", central)
+        self.enter_button = QtWidgets.QPushButton("Enter ZMeter", central)
+        self.enter_button.setDefault(True)
+        self.quit_button = QtWidgets.QPushButton("Quit", central)
+        for button in (
+            self.add_button, self.search_button, self.connect_all_button, self.disconnect_all_button,
+            self.load_button, self.save_button, self.save_as_button,
+        ):
+            bar.addWidget(button)
+        bar.addStretch(1)
+        bar.addWidget(self.enter_button)
+        bar.addWidget(self.quit_button)
+        layout.addLayout(bar)
+
+        info = QtWidgets.QHBoxLayout()
+        self.file_label = QtWidgets.QLabel(central)
+        self.search_label = QtWidgets.QLabel("Last search: never", central)
+        info.addWidget(self.file_label, 1)
+        info.addWidget(self.search_label)
+        layout.addLayout(info)
+
+        self.table = QtWidgets.QTableWidget(0, len(COLUMNS), central)
+        self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setEditTriggers(
+            QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked
+            | QtWidgets.QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(IDENTITY_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.itemChanged.connect(self._on_item_changed)
+        layout.addWidget(self.table, 3)
+
+        self.log = QtWidgets.QPlainTextEdit(central)
+        configure_device_log(self.log, visible_lines=6)
+        layout.addWidget(self.log, 1)
+        self.setCentralWidget(central)
+
+        self.add_button.clicked.connect(self.add_device)
+        self.search_button.clicked.connect(self.start_search)
+        self.connect_all_button.clicked.connect(self.connect_all)
+        self.disconnect_all_button.clicked.connect(self.disconnect_all)
+        self.load_button.clicked.connect(self.load)
+        self.save_button.clicked.connect(self.save)
+        self.save_as_button.clicked.connect(self.save_as)
+        self.enter_button.clicked.connect(self.enter)
+        self.quit_button.clicked.connect(self.request_quit)
+        self.search_button.setEnabled(self._search is not None)
+
+    # --- prompts (tests replace these) ----------------------------------------
+
+    def ask(self, title: str, text: str, choices: Sequence[tuple[str, str]], default: str) -> str:
+        """Ask one question; ``choices`` are ``(key, button text)``."""
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        buttons = {}
+        for key, label in choices:
+            role = QtWidgets.QMessageBox.ButtonRole.RejectRole if key == CANCEL else QtWidgets.QMessageBox.ButtonRole.AcceptRole
+            buttons[box.addButton(label, role)] = key
+            if key == default:
+                box.setDefaultButton(list(buttons)[-1])
+        box.exec()
+        return buttons.get(box.clickedButton(), CANCEL)
+
+    def choose_open_file(self, title: str, file_filter: str) -> str:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, title, str(self.working_path.parent), file_filter)
+        return path
+
+    def choose_save_file(self, title: str, file_filter: str) -> str:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, str(self.working_path.parent), file_filter)
+        return path
+
+    def choose_folder(self, title: str) -> str:
+        return QtWidgets.QFileDialog.getExistingDirectory(self, title, str(self.working_path.parent.parent))
+
+    def run_dialog(self, dialog: QtWidgets.QDialog) -> bool:
+        return dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+
+    # --- log ------------------------------------------------------------------
+
+    def log_message(self, level: str, message: str) -> None:
+        append_device_log(self.log, str(level).upper(), message)
+
+    def log_lines(self) -> list[str]:
+        return self.log.toPlainText().splitlines()
+
+    # --- table ----------------------------------------------------------------
+
+    def refresh_table(self) -> None:
+        """Rebuild every row from the Session."""
+        self._updating = True
+        try:
+            devices = self.session.devices()
+            self.table.setRowCount(0)
+            self._rows = {}
+            for row, device in enumerate(devices):
+                self.table.insertRow(row)
+                self._rows[device.name] = row
+                name_item = QtWidgets.QTableWidgetItem(device.name)
+                name_item.setData(QtCore.Qt.ItemDataRole.UserRole, device.name)
+                self.table.setItem(row, NAME_COLUMN, name_item)
+                for column in (DRIVER_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN):
+                    item = QtWidgets.QTableWidgetItem()
+                    item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+                    self.table.setItem(row, column, item)
+                box = AddressBox(self.table)
+                box.committed.connect(lambda text, name=device.name: self.set_address(name, text))
+                self.table.setCellWidget(row, ADDRESS_COLUMN, box)
+                actions = _RowActions(self.table)
+                actions.connect_button.clicked.connect(lambda _=False, name=device.name: self.toggle_connection(name))
+                actions.panel_button.clicked.connect(lambda _=False, name=device.name: self.open_panel(name))
+                actions.remove_button.clicked.connect(lambda _=False, name=device.name: self.remove_device(name))
+                self.table.setCellWidget(row, ACTIONS_COLUMN, actions)
+            for device in devices:
+                self._show_device(device)
+            self.table.resizeColumnsToContents()
+            self.table.horizontalHeader().setSectionResizeMode(
+                IDENTITY_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch
+            )
+        finally:
+            self._updating = False
+        self._refresh_controls()
+
+    def _show_device(self, device: SessionDevice) -> None:
+        row = self._rows.get(device.name)
+        if row is None:
+            return
+        frozen = self.session.frozen
+        idle = device.status not in LIVE_STATUSES
+        valid = not device.entry.problem
+        self._updating = True
+        try:
+            name_item = self.table.item(row, NAME_COLUMN)
+            name_item.setText(device.name)
+            editable = valid and idle and not frozen
+            flags = name_item.flags()
+            name_item.setFlags(
+                flags | QtCore.Qt.ItemFlag.ItemIsEditable if editable else flags & ~QtCore.Qt.ItemFlag.ItemIsEditable
+            )
+            name_item.setToolTip("Double-click to rename" if editable else "")
+            info = self.drivers.get(device.driver)
+            driver_item = self.table.item(row, DRIVER_COLUMN)
+            driver_item.setText(device.driver or "?")
+            driver_item.setToolTip(info.address_hint if info else "")
+            self.table.item(row, IDENTITY_COLUMN).setText(device.identity)
+            status_item = self.table.item(row, STATUS_COLUMN)
+            status_item.setText(_status_text(device.status.value))
+            status_item.setToolTip(device.reason)
+            style_status(status_item, device.status.value)
+            box: AddressBox = self.table.cellWidget(row, ADDRESS_COLUMN)
+            box.set_state(device.address, self._choices_for(device))
+            box.setEnabled(valid and idle and not frozen)
+            actions: _RowActions = self.table.cellWidget(row, ACTIONS_COLUMN)
+            built = device.status is not DeviceStatus.BUILD_FAILED
+            if device.status in LIVE_STATUSES:
+                actions.connect_button.setText("Disconnect")
+            elif device.status is DeviceStatus.WRONG_INSTRUMENT:
+                actions.connect_button.setText("Connect anyway…")
+            else:
+                actions.connect_button.setText("Connect")
+            actions.connect_button.setEnabled(built)
+            actions.panel_button.setEnabled(built and self._open_panel is not None)
+            actions.remove_button.setEnabled(not frozen)
+            self.table.resizeColumnToContents(STATUS_COLUMN)
+        finally:
+            self._updating = False
+
+    def _refresh_controls(self) -> None:
+        frozen = self.session.frozen
+        for button in (self.add_button, self.load_button):
+            button.setEnabled(not frozen)
+        searching = self._search_thread is not None
+        self.search_button.setEnabled(self._search is not None and not searching and not frozen)
+        self.search_button.setText("Searching…" if searching else "Search")
+        dirty = " (unsaved changes)" if self.session.dirty else ""
+        self.file_label.setText(f"Working file: {self.working_path}{dirty}")
+
+    def _choices_for(self, device: SessionDevice):
+        info = self.drivers.get(device.driver)
+        if info is None:
+            return ()
+        used_by = {
+            str(other.address): other.name
+            for other in self.session.devices()
+            if other.name != device.name and other.address not in ("", None)
+        }
+        return address_choices(info, self.known.get(info.driver_id, ()), self.found, used_by)
+
+    def _other_addresses(self, name: str):
+        return [d.address for d in self.session.devices() if d.name != name and d.address not in ("", None)]
+
+    def address_helper(self, info: DriverInfo):
+        """``(choices, default)`` for a device of ``info`` that is not in the
+        list yet (the Add dialog)."""
+        used_by = {str(d.address): d.name for d in self.session.devices() if d.address not in ("", None)}
+        known = self.known.get(info.driver_id, ())
+        choices = address_choices(info, known, self.found, used_by)
+        return choices, default_address(info, known, self.found, used_by.keys())
+
+    # --- events ---------------------------------------------------------------
+
+    def _on_event(self, event) -> None:
+        if isinstance(event, DeviceListChanged):
+            self.refresh_table()
+        elif isinstance(event, DeviceStatusChanged):
+            try:
+                device = self.session.device(event.device)
+            except SessionError:
+                return
+            self._show_device(device)
+            self._log_status(event)
+            self._refresh_controls()
+        elif isinstance(event, SessionFrozen):
+            self.refresh_table()
+        elif isinstance(event, LogEntry):
+            self.log_message(event.level, f"{event.device}: {event.message}")
+
+    def _log_status(self, event: DeviceStatusChanged) -> None:
+        # A declarative device's Runner logs its own connect and identity
+        # check; these lines cover the Session's view.
+        status = event.status
+        if status == DeviceStatus.CONNECTED_NOT_VERIFIED.value:
+            self.log_message("INFO", f"{event.device} connected (not verified: this driver does not identify the instrument yet)")
+        elif status == DeviceStatus.WRONG_INSTRUMENT.value:
+            reason = event.reason if event.reason.startswith("wrong instrument") else f"wrong instrument? {event.reason}"
+            self.log_message("WARNING", f"{event.device}: {reason}. Check the address, or use Connect anyway.")
+        elif status == DeviceStatus.FAILED.value:
+            self.log_message("ERROR", f"{event.device} failed: {event.reason}")
+        elif status == DeviceStatus.BUILD_FAILED.value and event.reason:
+            self.log_message("ERROR", f"{event.device} is not built: {event.reason}")
+
+    # --- list operations --------------------------------------------------------
+
+    def _run(self, what: str, operation: Callable[[], object]):
+        try:
+            return operation()
+        except SessionError as exc:
+            self.log_message("WARNING", f"{what}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - shown, never raised into Qt
+            self.log_message("ERROR", f"{what} failed: {type(exc).__name__}: {exc}")
+        finally:
+            self._refresh_controls()
+        return None
+
+    def add_device(self) -> None:
+        if self.session.frozen:
+            return
+        drivers = sorted(
+            (self.drivers[d] for d in self.addable_drivers if d in self.drivers), key=lambda info: info.driver_id
+        )
+        dialog = AddDeviceDialog(drivers, self.session.names, self.address_helper, parent=self)
+        if not self.run_dialog(dialog):
+            return
+        self.add(dialog.driver, dialog.name, dialog.address)
+
+    def add(self, driver: str, name: str | None = None, address: str | None = None):
+        """Add a device; ``address`` None means the default address."""
+        if address is None:
+            info = self.drivers.get(driver)
+            address = "" if info is None else self.address_helper(info)[1]
+        device = self._run(f"Add {name or driver}", lambda: self.session.add(driver, name=name, address=address))
+        if device is not None:
+            where = f" at {device.address}" if device.address else ""
+            self.log_message("INFO", f"Added {device.name} ({device.driver}){where}")
+        return device
+
+    def remove_device(self, name: str) -> None:
+        if self.session.frozen:
+            return
+        answer = self.ask(
+            "Remove device",
+            f"Remove {name} from the device list? It is disconnected and torn down; its scan settings are lost.",
+            ((YES, "Remove"), (CANCEL, "Cancel")),
+            CANCEL,
+        )
+        if answer != YES:
+            return
+        if self._run(f"Remove {name}", lambda: self.session.remove(name)) is None and name not in self.session.names:
+            self.log_message("INFO", f"Removed {name}")
+
+    def rename(self, name: str, new_name: str) -> bool:
+        new_name = new_name.strip()
+        if new_name == name:
+            return True
+        device = self._run(f"Rename {name}", lambda: self.session.rename(name, new_name))
+        if device is None:
+            return False
+        self.log_message("WARNING", f"Renamed {name} to {new_name}. {RENAME_WARNING}")
+        return True
+
+    def _on_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
+        if self._updating or item.column() != NAME_COLUMN:
+            return
+        old = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        if not self.rename(old, item.text()):
+            self._updating = True
+            try:
+                item.setText(old)
+            finally:
+                self._updating = False
+
+    def set_address(self, name: str, address: str) -> None:
+        device = self._run(f"Address of {name}", lambda: self.session.set_address(name, address))
+        if device is None:
+            try:
+                self._show_device(self.session.device(name))
+            except SessionError:
+                pass
+            return
+        self.log_message("INFO", f"{name}: address set to {address or '(empty)'}")
+        self._refresh_all_choices()
+
+    def _refresh_all_choices(self) -> None:
+        for device in self.session.devices():
+            self._show_device(device)
+
+    # --- connections ----------------------------------------------------------
+
+    def toggle_connection(self, name: str) -> None:
+        try:
+            device = self.session.device(name)
+        except SessionError:
+            return
+        if device.status in LIVE_STATUSES:
+            self._run(f"Disconnect {name}", lambda: self.session.disconnect(name))
+        elif device.status is DeviceStatus.WRONG_INSTRUMENT:
+            self.connect_anyway(name)
+        else:
+            self._run(f"Connect {name}", lambda: self.session.connect(name))
+
+    def connect_anyway(self, name: str) -> None:
+        device = self.session.device(name)
+        answer = self.ask(
+            "Connect anyway",
+            f"{name} at {device.address} did not identify as expected:\n{device.reason}\n\n"
+            "Connect once without the identity check? This is written to the log.",
+            ((YES, "Connect anyway"), (CANCEL, "Cancel")),
+            CANCEL,
+        )
+        if answer == YES:
+            self._run(f"Connect {name} anyway", lambda: self.session.connect(name, accept_identity=True))
+
+    def connect_all(self) -> None:
+        started = self._run("Connect all", self.session.connect_all) or ()
+        self.log_message("INFO", f"Connect all: {len(started)} device(s) connecting" + (f" ({', '.join(started)})" if started else ""))
+
+    def disconnect_all(self) -> None:
+        started = self._run("Disconnect all", self.session.disconnect_all) or ()
+        self.log_message("INFO", f"Disconnect all: {len(started)} device(s)")
+
+    def open_panel(self, name: str) -> None:
+        if self._open_panel is None:
+            return
+        self._run(f"Open the panel of {name}", lambda: self._open_panel(name))
+
+    # --- search ---------------------------------------------------------------
+
+    def start_search(self) -> bool:
+        """Run Search off the GUI thread. False when it cannot start."""
+        if self._search is None or self._search_thread is not None or self.session.frozen:
+            return False
+        search = self._search
+        signal = self._search_finished
+
+        def run():
+            try:
+                result = search()
+            except Exception as exc:  # noqa: BLE001 - the search never raises; be safe
+                result = SearchResult((), (("error", f"Search failed: {type(exc).__name__}: {exc}"),), time.time())
+            try:
+                signal.emit(result)
+            except RuntimeError:
+                pass  # the window was deleted meanwhile
+
+        self._search_thread = threading.Thread(target=run, name="zmeter-device-search", daemon=True)
+        self.log_message("INFO", "Search: listing VISA resources, COM ports, Kinesis and NI devices (nothing is sent)")
+        self._refresh_controls()
+        self._search_thread.start()
+        return True
+
+    @property
+    def searching(self) -> bool:
+        return self._search_thread is not None
+
+    def _apply_search(self, result: SearchResult) -> None:
+        self._search_thread = None
+        if self._entered:
+            return
+        self.found = tuple(result.found)
+        self.last_search_at = result.finished_at or time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(self.last_search_at))
+        self.search_label.setText(f"Last search: {stamp}, {len(self.found)} found")
+        for level, text in result.lines:
+            self.log_message(level, f"Search: {text}")
+        self.fill_default_addresses()
+        self._refresh_all_choices()
+        self._refresh_controls()
+
+    def fill_default_addresses(self) -> None:
+        """Fill the default address into every row whose address is empty
+        (ADR 005, decision 4). A filled-in address is never replaced."""
+        if self.session.frozen:
+            return
+        for device in self.session.devices():
+            info = self.drivers.get(device.driver)
+            if (
+                info is None
+                or device.entry.problem
+                or device.address not in ("", None)
+                or device.status in LIVE_STATUSES
+            ):
+                continue
+            address = default_address(
+                info, self.known.get(info.driver_id, ()), self.found, self._other_addresses(device.name)
+            )
+            if not address:
+                continue
+            if self._run(f"Address of {device.name}", lambda d=device, a=address: self.session.set_address(d.name, a)):
+                self.log_message("INFO", f"{device.name}: address {address} filled in (default)")
+
+    # --- files ----------------------------------------------------------------
+
+    def save(self) -> bool:
+        try:
+            self.session.save(self.working_path)
+        except Exception as exc:  # noqa: BLE001 - shown to the operator
+            self.log_message("ERROR", f"Could not save {self.working_path}: {exc}")
+            self._refresh_controls()
+            return False
+        self.log_message("INFO", f"Saved {len(self.session.names)} device(s) to {self.working_path}")
+        self._refresh_controls()
+        return True
+
+    def save_as(self) -> bool:
+        path = self.choose_save_file("Save the device list as", "Device config (*.json)")
+        if not path:
+            return False
+        path = Path(path)
+        if path.suffix.casefold() != ".json":
+            path = path.with_suffix(".json")
+        try:
+            save_device_config(self.session.config(), path)
+        except Exception as exc:  # noqa: BLE001
+            self.log_message("ERROR", f"Could not save {path}: {exc}")
+            return False
+        self.log_message("INFO", f"Saved a copy to {path}; the working file stays {self.working_path}")
+        return True
+
+    def _confirm_discard(self, action: str) -> bool:
+        """Save / Discard / Cancel when the list has unsaved changes. True
+        when the caller may go on."""
+        if not self.session.dirty:
+            return True
+        answer = self.ask(
+            "Unsaved changes",
+            f"The device list has unsaved changes. Save them to {self.working_path} before you {action}?",
+            ((SAVE, "Save"), (DISCARD, "Discard"), (CANCEL, "Cancel")),
+            SAVE,
+        )
+        if answer == SAVE:
+            return self.save()
+        return answer == DISCARD
+
+    def load(self) -> bool:
+        """Load... a device config (JSON) or a workbook (the import list)."""
+        if self.session.frozen or not self._confirm_discard("load another list"):
+            return False
+        path = self.choose_open_file(
+            "Load a device list", "Device config (*.json);;Excel workbook (*.xlsx);;All files (*)"
+        )
+        if not path:
+            return False
+        return self.load_path(Path(path))
+
+    def load_path(self, path: Path) -> bool:
+        path = Path(path)
+        if path.suffix.casefold() == ".xlsx":
+            return self.import_from(path)
+        try:
+            config = load_device_config(path, self.drivers.values())
+        except (OSError, DeviceConfigFileError) as exc:
+            self.log_message("ERROR", f"Could not load {path}: {exc}")
+            return False
+        dirty = path.resolve() != self.working_path.resolve()
+        self._replace(config, dirty=dirty, source=str(path))
+        return True
+
+    def import_from(self, path: Path) -> bool:
+        """Read a workbook and show the import list (ADR 005, decision 5)."""
+        if self._import_workbook is None:
+            self.log_message("ERROR", "Excel import is not available in this start")
+            return False
+        try:
+            result = self._import_workbook(Path(path))
+        except Exception as exc:  # noqa: BLE001 - the loader's errors are shown
+            self.log_message("ERROR", f"Could not read {path}: {exc}")
+            return False
+        dialog = ImportDialog(result, str(path), parent=self)
+        if not self.run_dialog(dialog):
+            return False
+        self._replace(dialog.config(), dirty=True, source=f"{path} (import)")
+        return True
+
+    def load_previous_folder(self) -> bool:
+        """Load from a previous ZMeter folder: its config/device_config.json,
+        else its device_config.xlsx. Reads only (phase 2 decision 3)."""
+        folder = self.choose_folder("Choose a previous ZMeter folder")
+        if not folder:
+            return False
+        folder = Path(folder)
+        for candidate in (folder / "config" / "device_config.json", folder / "device_config.xlsx"):
+            if candidate.is_file():
+                return self.load_path(candidate)
+        self.log_message("WARNING", f"{folder} has neither config/device_config.json nor device_config.xlsx")
+        return False
+
+    def _replace(self, config, *, dirty: bool, source: str) -> None:
+        self.session.replace(config, dirty=dirty)
+        problems = config.problems
+        self.log_message(
+            "INFO",
+            f"Loaded {len(config.devices)} device(s) from {source}"
+            + (f"; {len(problems)} bad entr{'y' if len(problems) == 1 else 'ies'}" if problems else ""),
+        )
+        for _index, name, reason in problems:
+            self.log_message("ERROR", f"{name or '(no name)'}: {reason}")
+        self._refresh_controls()
+
+    def offer_first_start(self, workbook: Path | None) -> str:
+        """No working file yet: import the workbook, load from a previous
+        ZMeter folder, or start with an empty list. Returns the choice."""
+        choices = []
+        if workbook is not None and workbook.is_file() and self._import_workbook is not None:
+            choices.append((IMPORT, "Import device_config.xlsx"))
+        choices.append((PREVIOUS, "Load from a previous ZMeter folder…"))
+        choices.append((EMPTY, "Start with an empty list"))
+        answer = self.ask(
+            "First start",
+            f"There is no device list at {self.working_path} yet.",
+            choices,
+            choices[0][0],
+        )
+        if answer == IMPORT:
+            if not self.import_from(workbook):
+                return EMPTY
+        elif answer == PREVIOUS:
+            if not self.load_previous_folder():
+                return EMPTY
+        else:
+            answer = EMPTY
+        return answer
+
+    # --- Enter and Quit ---------------------------------------------------------
+
+    @property
+    def has_entered(self) -> bool:
+        return self._entered
+
+    def enter(self) -> bool:
+        """Save, fix the list and hand over to the main window. Connects
+        nothing; unconnected devices are listed by the main window."""
+        if self._entered:
+            return False
+        try:
+            self.session.save(self.working_path)
+        except Exception as exc:  # noqa: BLE001
+            self.log_message("ERROR", f"Could not save {self.working_path}: {exc}")
+            answer = self.ask(
+                "Could not save",
+                f"The device list could not be saved to {self.working_path}:\n{exc}\n\nEnter ZMeter without saving?",
+                ((YES, "Enter without saving"), (CANCEL, "Cancel")),
+                CANCEL,
+            )
+            if answer != YES:
+                return False
+        self.session.freeze()
+        self._entered = True
+        self._bridge.close()
+        self.entered.emit()
+        self.close()
+        return True
+
+    def request_quit(self) -> bool:
+        """Quit ZMeter from the Device Manager. False when cancelled."""
+        if self._entered or self._quitting:
+            return True
+        if not self._confirm_discard("quit"):
+            return False
+        self._quitting = True
+        self._bridge.close()
+        self.quit_requested.emit()
+        self.close()
+        return True
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
+        if self._entered or self._quitting or self.request_quit():
+            event.accept()
+        else:
+            event.ignore()
+
+    def connected_names(self) -> tuple[str, ...]:
+        return tuple(d.name for d in self.session.devices() if d.status in CONNECTED_STATUSES)
