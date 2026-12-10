@@ -261,7 +261,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self._rows = {}
             for row, device in enumerate(devices):
                 self.table.insertRow(row)
-                self._rows[device.name] = row
+                # A name maps to the row the Session resolves it to (the valid
+                # entry); a bad entry that repeats a name keeps its own row.
+                if device.name not in self._rows or (
+                    devices[self._rows[device.name]].entry.problem and not device.entry.problem
+                ):
+                    self._rows[device.name] = row
                 name_item = QtWidgets.QTableWidgetItem(device.name)
                 name_item.setData(QtCore.Qt.ItemDataRole.UserRole, device.name)
                 self.table.setItem(row, NAME_COLUMN, name_item)
@@ -276,10 +281,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 actions.connect_button.clicked.connect(lambda _=False, name=device.name: self.toggle_connection(name))
                 actions.panel_button.clicked.connect(lambda _=False, name=device.name: self.open_panel(name))
                 actions.scan_button.clicked.connect(lambda _=False, name=device.name: self.open_scan_settings(name))
-                actions.remove_button.clicked.connect(lambda _=False, name=device.name: self.remove_device(name))
+                actions.remove_button.clicked.connect(
+                    lambda _=False, name=device.name, index=row: self.remove_device(name, index=index)
+                )
                 self.table.setCellWidget(row, ACTIONS_COLUMN, actions)
-            for device in devices:
-                self._show_device(device)
+            for row, device in enumerate(devices):
+                self._show_device(device, row)
             self.table.resizeColumnsToContents()
             self.table.horizontalHeader().setSectionResizeMode(
                 IDENTITY_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch
@@ -288,9 +295,10 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self._updating = False
         self._refresh_controls()
 
-    def _show_device(self, device: SessionDevice) -> None:
-        row = self._rows.get(device.name)
+    def _show_device(self, device: SessionDevice, row: int | None = None) -> None:
         if row is None:
+            row = self._rows.get(device.name)
+        if row is None or row >= self.table.rowCount():
             return
         frozen = self.session.frozen
         idle = device.status not in LIVE_STATUSES
@@ -434,7 +442,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self.log_message("INFO", f"Added {device.name} ({device.driver}){where}")
         return device
 
-    def remove_device(self, name: str) -> None:
+    def remove_device(self, name: str, index: int | None = None) -> None:
+        """Remove ``name``; ``index`` is its row, so a bad entry that repeats
+        a valid entry's name is removed, not the valid device."""
         if self.session.frozen:
             return
         answer = self.ask(
@@ -445,7 +455,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         )
         if answer != YES:
             return
-        if self._run(f"Remove {name}", lambda: self.session.remove(name)) is None and name not in self.session.names:
+        before = len(self.session.names)
+        self._run(f"Remove {name}", lambda: self.session.remove(name, index=index))
+        if len(self.session.names) < before:
             self.log_message("INFO", f"Removed {name}")
 
     def rename(self, name: str, new_name: str) -> bool:
@@ -481,8 +493,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._refresh_all_choices()
 
     def _refresh_all_choices(self) -> None:
-        for device in self.session.devices():
-            self._show_device(device)
+        for row, device in enumerate(self.session.devices()):
+            self._show_device(device, row)
 
     # --- connections ----------------------------------------------------------
 
