@@ -68,6 +68,9 @@ class TicksTests(unittest.TestCase):
         self.assertEqual(ticked(ScanChannels(readout=("X",)), "control", ("A", "B")), ("A", "B"))
         self.assertEqual(ticked(ScanChannels(control=("B", "Z")), "control", ("A", "B")), ("B",))
         self.assertEqual(ticked(ScanChannels(control=()), "control", ("A", "B")), ())
+        # The main window's filter accepts set_/get_ prefixes (workbook columns).
+        self.assertEqual(ticked(ScanChannels(control=("set_B",), readout=("get_X",)), "control", ("A", "B")), ("B",))
+        self.assertEqual(ticked(ScanChannels(readout=("get_X",)), "readout", ("X", "Y")), ("X",))
 
     def test_all_ticked_is_left_out_and_nothing_ticked_is_kept(self):
         self.assertIsNone(scan_channels_from_ticks(CHANNELS, ("A", "B", "C"), ("X", "Y")))

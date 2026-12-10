@@ -96,13 +96,22 @@ class DeviceChannels:
 # --- ticks -----------------------------------------------------------------
 
 
+def plain_channel_name(name: str) -> str:
+    """``set_AO0`` and ``get_AO0`` name the channel ``AO0``, as the main
+    window's channel filter reads them (workbook scan set/get columns may
+    carry the prefix)."""
+    name = name.strip()
+    return name[4:] if name.startswith(("set_", "get_")) else name
+
+
 def ticked(channels: ScanChannels | None, kind: str, offered: Iterable[str]) -> tuple[str, ...]:
-    """The names of ``offered`` that are ticked for ``kind``, in offered order."""
+    """The names of ``offered`` that are ticked for ``kind``, in offered order.
+    A stored name may carry a ``set_``/``get_`` prefix."""
     offered = tuple(offered)
     chosen = None if channels is None else getattr(channels, kind)
     if chosen is None:
         return offered
-    chosen = set(chosen)
+    chosen = {plain_channel_name(name) for name in chosen}
     return tuple(name for name in offered if name in chosen)
 
 
