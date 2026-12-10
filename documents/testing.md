@@ -159,6 +159,16 @@ python -B -m unittest -v tests.test_zcore_device_config tests.test_zcore_address
 - Proves: the JSON device config loads, saves and loads again to the same object; unknown keys are kept; each kind of bad entry is reported with its reason while the other entries load, and is written back unchanged; file-level errors (not JSON, newer schema, no `devices`) refuse the file and never overwrite it; a failed write leaves the old file intact; default names `<driver>_<n>` reuse a freed index; open scan-range bounds are `null`. The Excel import turns every driver row into an entry with its name unchanged, pre-selects the enabled rows, drops the two flags, merges `scan_range_limits.json` by device name (infinite bounds become `null`) and lists the entries that match no row (`ni6423_0` today). Every registration has an address kind and hint, and only Kinesis and NI drivers have a search filter. `tests/test_zcore_addresses.py` pins the address rules of ADR 005 decision 4: `*` patterns (`GPIB*::11::INSTR` on any board), case-insensitive matching with an optional `::INSTR`, the dropdown groups (Found with the known label, Known with "not found" after a Search, "used by" marks, unmatched patterns not selectable) and every branch of the default rule (no default before a Search, one match, two matches, used by another row, one device of a type, kinds without Search).
 - Does not prove: the Device Manager window (phase 2 call 2) or that the JSON config starts ZMeter (it is not on the start path yet).
 
+### Device Manager window and Search
+
+```powershell
+python -B -m unittest -v tests.test_device_manager_window tests.test_instrument_search tests.test_zcore_session tests.test_session_host
+```
+
+- Hardware: none. Offscreen Qt with `mock_device`, `sim_device` (`WRONG` and `NOREPLY` addresses) and fake old-style drivers. Search runs only fake listings; the listing tests fail if a VISA resource or a COM port would be opened, and the Kinesis listing is refused off Windows before any library is loaded. Files go to temporary folders.
+- Proves: Add with default names and a refused taken name; rename in the table (a refused rename is reverted); address change while disconnected and locked while connected; bad entries listed red and not built; Connect all with one failing device; wrong instrument and Connect anyway (logged); panel connects and disconnects followed for old-style and declarative devices, and a device without a probe keeps its status; Search runs in the background, one at a time, never by itself, fills the default only into empty addresses (sp150 pattern, a K10CR1 of the right type, never a VISA guess) and filters by type; Save, Load (reads only, list marked unsaved), Save as (a copy); Save/Discard/Cancel before Load and Quit; Excel import and first-start choices (import, previous folder, empty); Enter saves, freezes and the main window gets the same device instances and one warning line for unconnected devices; the `--device-manager` start end to end with Quit and with Enter, and a refused working file stops the start unchanged.
+- Does not prove: the window on Windows with real drivers, or Search against real VISA, serial, Kinesis and NI libraries (lab check).
+
 ### Session and its host
 
 ```powershell

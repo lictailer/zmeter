@@ -84,12 +84,20 @@ def _connected_devices(main_window) -> list[tuple[str, str, object, int | None]]
     snapshot = getattr(main_window, "_applied_device_snapshot", None)
     equipment = dict(getattr(main_window, "equips", {}) or {})
     records = tuple(getattr(snapshot, "records", ()) or ())
+    # A Device Manager start: the Session's status is current (it follows
+    # panel connects); the snapshot's record states are from Enter ZMeter.
+    session = getattr(main_window, "device_session", None)
+    connected_names = None if session is None else set(session.connected_names())
     devices = []
     if records:
         for record in records:
-            state = getattr(record, "state", None)
-            if str(getattr(state, "value", state)) != "connected":
-                continue
+            if connected_names is not None:
+                if str(record.device_id) not in connected_names:
+                    continue
+            else:
+                state = getattr(record, "state", None)
+                if str(getattr(state, "value", state)) != "connected":
+                    continue
             device_id = str(record.device_id)
             instance = equipment.get(device_id, getattr(record, "instance", None))
             if instance is None:

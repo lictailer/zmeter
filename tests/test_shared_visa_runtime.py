@@ -83,6 +83,35 @@ class VisaRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.list_resources(), ("GPIB0::1::INSTR", "USB0::2::INSTR"))
         self.assertEqual(manager.list_calls, ["?*::INSTR"])
 
+    def test_a_slow_listing_does_not_block_open_or_shutdown(self):
+        import threading
+
+        manager = FakeManager()
+        listing = threading.Event()
+        release = threading.Event()
+
+        def slow_list(query="?*::INSTR"):
+            listing.set()
+            release.wait(5)
+            return ("GPIB0::1::INSTR",)
+
+        manager.list_resources = slow_list
+        runtime = VisaRuntime(manager_factory=lambda: manager)
+        worker = threading.Thread(target=runtime.list_resources)
+        worker.start()
+        try:
+            self.assertTrue(listing.wait(5))
+            opened = []
+            opener = threading.Thread(target=lambda: opened.append(runtime.open_resource("dev", "GPIB0::2::INSTR")))
+            opener.start()
+            opener.join(2)
+            self.assertFalse(opener.is_alive(), "open_resource waited for the listing")
+            self.assertEqual(len(opened), 1)
+        finally:
+            release.set()
+            worker.join(5)
+        runtime.shutdown()
+
     def test_shutdown_closes_sessions_then_manager_and_is_idempotent(self):
         manager = FakeManager()
         runtime = VisaRuntime(manager_factory=lambda: manager)

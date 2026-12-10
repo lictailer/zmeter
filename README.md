@@ -112,6 +112,13 @@ To select a different reviewed workbook, pass its repository-relative or absolut
 python start_zmeter.py --profile my-lab.xlsx
 ```
 
+To try the Device Manager (the first window from phase 2 on, [ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json`, add `--device-manager`. A first start without that file offers the workbook import, a previous ZMeter folder or an empty list. `--profile <file>.json` uses another JSON file as the working file:
+
+```powershell
+python start_zmeter.py --device-manager
+python start_zmeter.py --device-manager --profile config/device_config.example.json
+```
+
 A missing, unreadable, or structurally invalid workbook fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
 
 ## Configuring a laboratory setup

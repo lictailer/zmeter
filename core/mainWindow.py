@@ -104,6 +104,7 @@ class MainWindow(QtWidgets.QWidget):
         equips_get_channels=None,
         device_manager=None,
         startup_report=None,
+        device_session=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/mainwindow.ui", self)
@@ -112,7 +113,13 @@ class MainWindow(QtWidgets.QWidget):
         self.sig_scan_range_log.connect(self._append_scan_range_log)
         self.info = info
         self.startup_report = startup_report
-        self._render_startup_report(startup_report)
+        # The Session of a Device Manager start (ADR 005); None for the
+        # workbook start. Its list is frozen; its statuses stay current.
+        self.device_session = device_session
+        if device_session is None:
+            self._render_startup_report(startup_report)
+        else:
+            self._render_session_start(device_session)
         
         # ------------------------------------------------------------
         # Configuration previously hard-coded here is now supplied via
@@ -307,6 +314,21 @@ class MainWindow(QtWidgets.QWidget):
     @QtCore.pyqtSlot(str, str)
     def _append_system_message(self, level: str, message: str) -> None:
         append_device_log(self.system_log, level, message)
+
+    def _render_session_start(self, session) -> None:
+        """Enter ZMeter from the Device Manager: one line for the list and
+        one warning line for every device that is not connected."""
+        names = tuple(session.names)
+        self.log_system_message(
+            "INFO",
+            f"Started from the Device Manager with {len(names)} device(s); the device list is fixed for this session.",
+        )
+        unconnected = tuple(session.unconnected_names())
+        if unconnected:
+            self.log_system_message(
+                "WARNING",
+                f"Not connected at Enter ZMeter: {', '.join(unconnected)}. Connect them from their panels if needed.",
+            )
 
     def _render_startup_report(self, report) -> None:
         if report is None:

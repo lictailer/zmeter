@@ -89,7 +89,124 @@ def _parse_launch_options(argv):
             "repository root"
         ),
     )
+    parser.add_argument(
+        "--device-manager",
+        action="store_true",
+        help=(
+            "start in the Device Manager with the JSON device config "
+            "(config/device_config.json, or --profile <file>.json); "
+            "until the default start switches (ADR 005)"
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def _device_manager_paths(profile: Path) -> tuple[Path, Path]:
+    """``(working file, workbook offered for import)`` of a Device Manager
+    start. ``--profile x.json`` is the working file; ``--profile x.xlsx`` is
+    the workbook offered when there is no working file yet."""
+    from zcore.device_config import CONFIG_PATH
+
+    profile = Path(profile)
+    if not profile.is_absolute():
+        profile = REPOSITORY_ROOT / profile
+    working = REPOSITORY_ROOT / CONFIG_PATH
+    workbook = DEFAULT_PROFILE_PATH
+    if profile.suffix.casefold() == ".json":
+        working = profile
+    elif profile.suffix.casefold() == ".xlsx":
+        workbook = profile
+    return working, workbook
+
+
+def run_device_manager_start(app, options, *, search=None, registry=None) -> int:
+    """The Device Manager start (ADR 005): load the JSON device config, build
+    its devices, show the Device Manager; Enter ZMeter builds the main window
+    from the same devices. ``search`` and ``registry`` are for tests."""
+    from zcore.device_config import DeviceConfigFileError
+    from core.device_management.device_manager_start import DeviceManagerStart
+
+    working_path, workbook_path = _device_manager_paths(options.profile)
+    runtime_services = None
+    start = None
+    window = None
+    startup_window = None
+    entered: dict[str, object] = {}
+    try:
+        startup_window = StartupWindow()
+        startup_window.show()
+        _show_startup_stage(app, startup_window, "Loading the device list…")
+        runtime_services = RuntimeServices()
+        start = DeviceManagerStart(
+            runtime_services,
+            repository_root=REPOSITORY_ROOT,
+            working_path=working_path,
+            registry=registry,
+            search=search,
+        )
+        if start.has_working_file:
+            try:
+                config = start.read_working_file()
+            except (OSError, DeviceConfigFileError) as exc:
+                message = (
+                    f"{exc}\n\nThe file was not changed. Fix or move it, then start again."
+                )
+                print(message, file=sys.stderr)
+                _close_startup_window(app, startup_window)
+                startup_window = None
+                QtWidgets.QMessageBox.critical(None, "Invalid device config", message)
+                return 2
+
+            def progress(index, count, name):
+                _show_startup_stage(app, startup_window, f"Building devices… {index + 1} of {count}: {name}")
+
+            start.load(config, progress=progress)
+        manager_window = start.create_window()
+        _close_startup_window(app, startup_window)
+        startup_window = None
+
+        def enter():
+            try:
+                main_window = MainWindow(
+                    info=ScanInfo,
+                    save_path=str(REPOSITORY_ROOT / "data"),
+                    backup_main_path=None,
+                    device_manager=start.manager,
+                    device_session=start.session,
+                )
+                main_window.setWindowTitle("Main Window")
+                main_window.show()
+                entered["window"] = main_window
+            except BaseException as exc:  # re-raised after the event loop
+                entered["error"] = exc
+                app.quit()
+
+        manager_window.entered.connect(enter)
+        manager_window.quit_requested.connect(app.quit)
+        manager_window.show()
+        if not start.has_working_file:
+            manager_window.offer_first_start(workbook_path)
+        if manager_window.isVisible():
+            code = app.exec()
+        else:
+            code = 0
+        window = entered.get("window")
+        error = entered.get("error")
+        if error is not None:
+            raise error
+        return code
+    finally:
+        if startup_window is not None:
+            _close_startup_window(app, startup_window)
+        if start is not None:
+            start.stop_watching()
+        _shut_down_session(
+            window,
+            None if start is None else start.manager,
+            runtime_services,
+            None,
+            sys.exc_info()[0] is not None,
+        )
 
 
 def create_profile_session(
@@ -127,8 +244,9 @@ def main(argv=None):
     window = None
     startup_window = None
     startup_error = None
-    pending_shutdown_error = None
     safe_to_release_runtimes = True
+    if options.device_manager:
+        return run_device_manager_start(app, options)
     try:
         startup_window = StartupWindow()
         startup_window.show()
@@ -182,83 +300,104 @@ def main(argv=None):
     finally:
         if startup_window is not None:
             _close_startup_window(app, startup_window)
-        primary_exception_active = sys.exc_info()[0] is not None
-        if window is not None:
+        _shut_down_session(
+            window,
+            device_manager,
+            runtime_services,
+            startup_error,
+            sys.exc_info()[0] is not None,
+            safe_to_release_runtimes,
+        )
+
+def _shut_down_session(
+    window,
+    device_manager,
+    runtime_services,
+    startup_error,
+    primary_exception_active: bool,
+    safe_to_release_runtimes: bool = True,
+) -> None:
+    """The shutdown order of every start: the main window's session
+    shutdown (with one force-stop retry), the device teardown, then the
+    shared runtimes. Raises the final quiescence failure unless another
+    exception is already unwinding."""
+    pending_shutdown_error = None
+    if window is not None:
+        try:
+            window.shutdown_session()
+        except (ScanListShutdownTimeoutError, ScanListShutdownStopError) as first_exc:
+            _report_system_or_stderr(
+                window,
+                "WARNING",
+                "Application shutdown warning: initial scan quiescence "
+                f"failed ({type(first_exc).__name__}: {first_exc}); "
+                "requesting one final force-stop and retry.",
+            )
             try:
-                window.shutdown_session()
-            except (ScanListShutdownTimeoutError, ScanListShutdownStopError) as first_exc:
+                if device_manager is not None:
+                    force_report = device_manager.force_stop_all()
+                    for failure in force_report.failures:
+                        _report_system_or_stderr(
+                            window,
+                            "ERROR",
+                            "Device force-stop warning: "
+                            f"{failure.describe()}",
+                        )
+                window.shutdown_session(timeout_ms=30_000)
+            except (
+                ScanListShutdownTimeoutError,
+                ScanListShutdownStopError,
+            ) as retry_exc:
+                safe_to_release_runtimes = False
+                pending_shutdown_error = retry_exc
+                _report_system_or_stderr(
+                    window,
+                    "ERROR",
+                    "Application shutdown warning: scan activity was not "
+                    "safely quiesced after retry "
+                    f"({type(retry_exc).__name__}: {retry_exc}). "
+                    "Device and shared-runtime teardown were skipped.",
+                )
+
+    if (
+        startup_error is not None
+        and startup_error.cleanup_report.failures
+    ):
+        safe_to_release_runtimes = False
+        for failure in startup_error.cleanup_report.failures:
+            _report_system_or_stderr(
+                window,
+                "ERROR",
+                f"Startup rollback warning: {failure.describe()}",
+            )
+
+    if device_manager is not None and safe_to_release_runtimes:
+        report = device_manager.teardown_all()
+        for failure in report.failures:
+            _report_system_or_stderr(
+                window,
+                "ERROR",
+                f"Device shutdown warning: {failure.describe()}",
+            )
+        if report.failures:
+            safe_to_release_runtimes = False
+
+    if safe_to_release_runtimes and runtime_services is not None:
+        diagnostics = runtime_services.shutdown()
+        for family in ("visa", "kinesis"):
+            error = diagnostics.get(f"{family}_error")
+            if error:
                 _report_system_or_stderr(
                     window,
                     "WARNING",
-                    "Application shutdown warning: initial scan quiescence "
-                    f"failed ({type(first_exc).__name__}: {first_exc}); "
-                    "requesting one final force-stop and retry.",
-                )
-                try:
-                    if device_manager is not None:
-                        force_report = device_manager.force_stop_all()
-                        for failure in force_report.failures:
-                            _report_system_or_stderr(
-                                window,
-                                "ERROR",
-                                "Device force-stop warning: "
-                                f"{failure.describe()}",
-                            )
-                    window.shutdown_session(timeout_ms=30_000)
-                except (
-                    ScanListShutdownTimeoutError,
-                    ScanListShutdownStopError,
-                ) as retry_exc:
-                    safe_to_release_runtimes = False
-                    pending_shutdown_error = retry_exc
-                    _report_system_or_stderr(
-                        window,
-                        "ERROR",
-                        "Application shutdown warning: scan activity was not "
-                        "safely quiesced after retry "
-                        f"({type(retry_exc).__name__}: {retry_exc}). "
-                        "Device and shared-runtime teardown were skipped.",
-                    )
-
-        if (
-            startup_error is not None
-            and startup_error.cleanup_report.failures
-        ):
-            safe_to_release_runtimes = False
-            for failure in startup_error.cleanup_report.failures:
-                _report_system_or_stderr(
-                    window,
-                    "ERROR",
-                    f"Startup rollback warning: {failure.describe()}",
+                    f"Shared {family} shutdown warning: {error}",
                 )
 
-        if device_manager is not None and safe_to_release_runtimes:
-            report = device_manager.teardown_all()
-            for failure in report.failures:
-                _report_system_or_stderr(
-                    window,
-                    "ERROR",
-                    f"Device shutdown warning: {failure.describe()}",
-                )
-            if report.failures:
-                safe_to_release_runtimes = False
-
-        if safe_to_release_runtimes and runtime_services is not None:
-            diagnostics = runtime_services.shutdown()
-            for family in ("visa", "kinesis"):
-                error = diagnostics.get(f"{family}_error")
-                if error:
-                    _report_system_or_stderr(
-                        window,
-                        "WARNING",
-                        f"Shared {family} shutdown warning: {error}",
-                    )
-
-        # A normal event-loop return must not report success when its final
-        # quiescence barrier failed. If another exception is already unwinding,
-        # preserve that primary failure instead of masking it here.
-        if pending_shutdown_error is not None and not primary_exception_active:
-            raise pending_shutdown_error
+    # A normal event-loop return must not report success when its final
+    # quiescence barrier failed. If another exception is already unwinding,
+    # preserve that primary failure instead of masking it here.
+    if pending_shutdown_error is not None and not primary_exception_active:
+        raise pending_shutdown_error
 
 
 if __name__ == "__main__":

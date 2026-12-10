@@ -83,17 +83,21 @@ class VisaRuntime:
                 raise
 
     def list_resources(self, query: str = "?*::INSTR") -> tuple[str, ...]:
-        """Explicitly enumerate VISA resources through the shared manager."""
+        """Explicitly enumerate VISA resources through the shared manager.
+
+        The runtime lock is held only to get the manager, not during the
+        enumeration: a slow or stuck VISA listing (the Device Manager's
+        Search) must not block opening, closing or shutdown."""
         with self._lock:
             self._require_active()
             manager = self._get_manager_locked()
-            try:
-                resources = manager.list_resources(query)
-            except TypeError:
-                if query != "?*::INSTR":
-                    raise
-                resources = manager.list_resources()
-            return tuple(str(item) for item in resources)
+        try:
+            resources = manager.list_resources(query)
+        except TypeError:
+            if query != "?*::INSTR":
+                raise
+            resources = manager.list_resources()
+        return tuple(str(item) for item in resources)
 
     def shutdown(self) -> None:
         """Close every remaining session, then the shared manager, once."""

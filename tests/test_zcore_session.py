@@ -393,3 +393,71 @@ class FreezeAndSaveTests(SessionTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplaceOptionsTests(SessionTestCase):
+    def test_replace_reports_progress_and_can_mark_the_list_dirty(self):
+        seen = []
+        self.session.replace(config(entry("a"), entry("b")), dirty=True,
+                             progress=lambda i, n, name: seen.append((i, n, name)))
+        self.assertEqual(seen, [(0, 2, "a"), (1, 2, "b")])
+        self.assertTrue(self.session.dirty)
+        self.session.replace(config(entry("c")))
+        self.assertFalse(self.session.dirty)
+
+    def test_a_late_report_for_a_replaced_device_is_ignored(self):
+        self.session.replace(config(entry("a")))
+        self.session.connect("a")
+        report = self.host.reports["a"][-1]
+        self.session.replace(config(entry("a")))
+        report(DeviceStatus.CONNECTED, "", "old")
+        self.assertEqual(self.status("a"), DeviceStatus.DISCONNECTED)
+
+
+class ObserveTests(SessionTestCase):
+    """Connects and disconnects made in a device's own panel (phase 2 PR 6)."""
+
+    def setUp(self):
+        super().setUp()
+        self.session.replace(config(entry("a"), entry("bad", problem="x")))
+
+    def test_panel_connect_and_disconnect_are_followed(self):
+        self.session.observe("a", True)
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTED_NOT_VERIFIED)
+        self.session.observe("a", True, "MODEL-7")
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTED)
+        self.assertEqual(self.session.device("a").identity, "MODEL-7")
+        count = len(self.statuses("a"))
+        self.session.observe("a", True)  # nothing new: no event
+        self.assertEqual(len(self.statuses("a")), count)
+        self.session.observe("a", False)
+        self.assertEqual(self.status("a"), DeviceStatus.DISCONNECTED)
+        self.assertEqual(self.session.device("a").identity, "")
+
+    def test_ignored_while_a_session_connect_runs_and_for_unbuilt_or_unknown(self):
+        self.session.connect("a")
+        self.session.observe("a", False)
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTING)
+        self.session.observe("bad", True)
+        self.assertEqual(self.status("bad"), DeviceStatus.BUILD_FAILED)
+        self.session.observe("nobody", True)
+
+    def test_an_earlier_session_outcome_after_an_observation_is_ignored(self):
+        self.session.connect("a")
+        report = self.host.reports["a"][-1]
+        report(DeviceStatus.CONNECTED, "", "X")
+        self.session.disconnect("a")
+        disconnect_report = self.host.reports["a"][-1]
+        self.session.observe("a", False)  # the panel's disconnect is seen first
+        self.assertEqual(self.status("a"), DeviceStatus.DISCONNECTED)
+        report(DeviceStatus.CONNECTED, "", "late")
+        disconnect_report(DeviceStatus.FAILED, "late")
+        self.assertEqual(self.status("a"), DeviceStatus.DISCONNECTED)
+
+    def test_a_failed_device_that_the_panel_connects_becomes_connected(self):
+        self.session.connect("a")
+        self.host.reports["a"][-1](DeviceStatus.FAILED, "timeout")
+        self.session.observe("a", False)
+        self.assertEqual(self.status("a"), DeviceStatus.FAILED)
+        self.session.observe("a", True)
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTED_NOT_VERIFIED)

@@ -298,7 +298,22 @@ Made precise in phase 2 PR 5:
 - The Runner of a declarative device is named after the device id in the
   workbook start too, not after the driver id.
 - Setup capture keeps reading the manager's record states until the main
-  window holds the Session (phase 2 call 2).
+  window holds the Session (phase 2 call 2). From phase 2 PR 6 a Device
+  Manager start passes the Session to the main window, and setup capture
+  uses the Session's connected devices.
+
+Made precise in phase 2 PR 6:
+
+- The Session follows connects and disconnects made in a device's own panel
+  (`Session.observe`): the host reports Runner `StateChanged` events of
+  declarative devices and probes old-style `is_connected` flags every second.
+  A device without a probe keeps the Session's status. An old-style device
+  connected from its panel counts as attempted, so the next Session connect
+  before Enter ZMeter rebuilds it first.
+- Load from a file other than the working file, and the Excel import, leave
+  the list marked unsaved: the working file still holds the old list.
+- A working file that cannot be used (not JSON, newer schema) stops the start
+  with a message and is not changed; the operator fixes or moves it.
 
 `DeviceManager` is reduced, not rewritten:
 
