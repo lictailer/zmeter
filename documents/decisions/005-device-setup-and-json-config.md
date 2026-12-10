@@ -102,10 +102,12 @@ replaces both `device_config.xlsx` and `scan_range_limits.json`.
   channel's unit. `null` means no bound on that side (decision 7 of the phase 2
   plan); the Excel import turns today's `"-inf"` and `"+inf"` into `null`. A
   finite pair needs `low <= high`, as in `scan_range_limits.json` today (equal
-  bounds allow one value). A channel without an entry has no scan range.
+  bounds allow one value). A channel without an entry uses its default range
+  (the driver's maximum range; decision 9).
 - `scan_channels` (optional): `control` and `readout` lists that restrict the
-  channels offered to scans (today's `scan set` and `scan get` columns). Left
-  out, every channel is offered. A list may be left out on its own.
+  channels offered to scans (today's `scan set` and `scan get` columns; the
+  "Use in scans" ticks of the scan settings popup). Left out, every channel is
+  offered. A list may be left out on its own.
 - There is no `enabled` and no `connect_on_start` field. A device that is not
   wanted is removed from the list; connecting is a click.
 - Unknown keys, at the top level and in each entry, are kept on save, so a
@@ -338,6 +340,28 @@ stays.
   (editable, must lie inside the maximum range). The main window's Scan Range
   window becomes a list of devices with the same popup. A read or save error
   keeps the previous scan ranges active; limits never loosen by accident.
+
+Made precise in phase 2 PR 7 (user decisions of 2026-12-09):
+
+- The popup is a scan settings popup with two tables. Control channels:
+  "Use in scans", channel, unit, default range and scan range (low, high).
+  Readout channels: "Use in scans", channel, unit. The ticks replace the
+  workbook's `scan set` and `scan get` columns and are stored as
+  `scan_channels`; a kind with every channel ticked is left out of the file.
+- The default range is the driver's maximum range (read-only). There is no
+  separate default scan range: an empty scan range, or an empty bound, means
+  the default range, and the main window's write check uses it. A driver that
+  declares no maximum range (old-style) has no default range.
+- `devices/channel_defaults.json` (shipped, read-only for ZMeter) lists the
+  channels ticked when a device is added, seeded from the workbook's `scan
+  set` and `scan get` columns. A driver that is not listed starts with every
+  channel ticked.
+- Ticks change only in the Device Manager. After Enter ZMeter they are
+  read-only; the main window's Scan Range window changes scan ranges only, not
+  while a scan or the queue runs, and saves each change to the working file
+  at once (a failed save keeps the previous ranges).
+- Changing ticks or ranges in the Device Manager does not rebuild or
+  disconnect the device.
 
 ## Relation to earlier ADRs
 

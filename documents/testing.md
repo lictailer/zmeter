@@ -169,6 +169,16 @@ python -B -m unittest -v tests.test_device_manager_window tests.test_instrument_
 - Proves: Add with default names and a refused taken name; rename in the table (a refused rename is reverted); address change while disconnected and locked while connected; bad entries listed red and not built; Connect all with one failing device; wrong instrument and Connect anyway (logged); panel connects and disconnects followed for old-style and declarative devices, and a device without a probe keeps its status; Search runs in the background, one at a time, never by itself, fills the default only into empty addresses (sp150 pattern, a K10CR1 of the right type, never a VISA guess) and filters by type; Save, Load (reads only, list marked unsaved), Save as (a copy); Save/Discard/Cancel before Load and Quit; Excel import and first-start choices (import, previous folder, empty); Enter saves, freezes and the main window gets the same device instances and one warning line for unconnected devices; the `--device-manager` start end to end with Quit and with Enter, and a refused working file stops the start unchanged.
 - Does not prove: the window on Windows with real drivers, or Search against real VISA, serial, Kinesis and NI libraries (lab check).
 
+### Scan settings popup and channel defaults
+
+```powershell
+python -B -m unittest -v tests.test_scan_settings tests.test_scan_settings_window
+```
+
+- Hardware: none. `tests/test_scan_settings.py` is Qt-free (the NI 6423 logic class is imported to check its generated channel methods; no task is opened); `tests/test_scan_settings_window.py` runs offscreen Qt with `sim_device` and `mock_device`. Files go to temporary folders.
+- Proves (phase 2 PR 7): ticks become `scan_channels` (all ticked = left out, none ticked = empty list, unknown keys kept); scan ranges are refused outside the driver's maximum range, with `low > high` or text that is not a number; an empty bound uses the maximum range; the shipped `devices/channel_defaults.json` loads without warnings and every channel it lists exists on its driver; a new device takes its driver's defaults; the popup changes ticks and ranges before Enter without rebuilding or disconnecting the device, the manager's filters follow and Save writes them; after Enter the ticks are refused and ranges still change; the main window's channel lists follow the ticks and its write check uses the scan ranges (a write outside is denied and logged); the Scan Range window saves a change to the working file, is read-only while a scan runs, and a failed save keeps the previous ranges.
+- Does not prove: real drivers' channel lists on Windows, or scans on hardware within the new ranges (lab check).
+
 ### Session and its host
 
 ```powershell

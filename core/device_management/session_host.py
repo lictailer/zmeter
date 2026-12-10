@@ -168,6 +168,11 @@ class ManagerSessionHost(QtCore.QObject):
     def freeze(self) -> None:
         self.manager.freeze()
 
+    def update_scan_channels(self, entry: DeviceEntry) -> None:
+        channels = device_config_for(entry).scan_channels
+        self.manager.set_scan_filters(entry.name, channels.setters, channels.getters)
+        self._entries[entry.name] = entry
+
     # --- panel connects -----------------------------------------------------
 
     def watch(self, observer, *, interval_ms: int = WATCH_INTERVAL_MS) -> None:

@@ -8,7 +8,9 @@ only ``zcore`` and Qt; the start code injects what needs ``core``:
   runs off the GUI thread),
 * ``open_panel(name)``: shows a device's own window,
 * ``import_workbook(path)``: reads a ``device_config.xlsx`` into an import
-  object for the import list.
+  object for the import list,
+* ``channel_info(name)``: the ``DeviceChannels`` of a built device, for its
+  scan settings popup ("Use in scans" ticks and scan ranges).
 
 Working-file model: ``working_path`` is the file that Save and the automatic
 save on Enter ZMeter write. Load... only reads the chosen file and replaces
@@ -41,10 +43,12 @@ from zcore.device_config import (
     save_device_config,
 )
 from zcore.events import LogEntry
+from zcore.scan_settings import DeviceChannels
 from zcore.session import (
     CONNECTED_STATUSES,
     LIVE_STATUSES,
     DeviceListChanged,
+    ScanSettingsChanged,
     DeviceStatus,
     DeviceStatusChanged,
     Session,
@@ -58,6 +62,7 @@ from zui.event_bridge import QtEventBridge
 from .add_dialog import AddDeviceDialog
 from .address_box import AddressBox, style_status
 from .import_dialog import ImportDialog
+from .scan_settings_popup import ScanSettingsDialog
 
 NAME_COLUMN, DRIVER_COLUMN, ADDRESS_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN, ACTIONS_COLUMN = range(6)
 COLUMNS = ("Name", "Driver", "Address", "Identity", "Status", "Actions")
@@ -82,8 +87,10 @@ class _RowActions(QtWidgets.QWidget):
         layout.setContentsMargins(2, 0, 2, 0)
         self.connect_button = QtWidgets.QPushButton("Connect", self)
         self.panel_button = QtWidgets.QPushButton("Panel", self)
+        self.scan_button = QtWidgets.QPushButton("Scan settings…", self)
+        self.scan_button.setToolTip("Channels used in scans and their scan ranges")
         self.remove_button = QtWidgets.QPushButton("Remove", self)
-        for button in (self.connect_button, self.panel_button, self.remove_button):
+        for button in (self.connect_button, self.panel_button, self.scan_button, self.remove_button):
             layout.addWidget(button)
         # Wide enough for every label the first button takes.
         metrics = self.connect_button.fontMetrics()
@@ -109,6 +116,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         search: Callable[[], SearchResult] | None = None,
         open_panel: Callable[[str], None] | None = None,
         import_workbook: Callable[[Path], object] | None = None,
+        channel_info: Callable[[str], DeviceChannels] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -121,6 +129,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._search = search
         self._open_panel = open_panel
         self._import_workbook = import_workbook
+        self._channel_info = channel_info
         self.found: tuple[FoundAddress, ...] | None = None
         self.last_search_at: float | None = None
         self._search_thread: threading.Thread | None = None
@@ -266,6 +275,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 actions = _RowActions(self.table)
                 actions.connect_button.clicked.connect(lambda _=False, name=device.name: self.toggle_connection(name))
                 actions.panel_button.clicked.connect(lambda _=False, name=device.name: self.open_panel(name))
+                actions.scan_button.clicked.connect(lambda _=False, name=device.name: self.open_scan_settings(name))
                 actions.remove_button.clicked.connect(lambda _=False, name=device.name: self.remove_device(name))
                 self.table.setCellWidget(row, ACTIONS_COLUMN, actions)
             for device in devices:
@@ -317,6 +327,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 actions.connect_button.setText("Connect")
             actions.connect_button.setEnabled(built)
             actions.panel_button.setEnabled(built and self._open_panel is not None)
+            actions.scan_button.setEnabled(built and self._channel_info is not None)
             actions.remove_button.setEnabled(not frozen)
             self.table.resizeColumnToContents(STATUS_COLUMN)
         finally:
@@ -366,6 +377,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 return
             self._show_device(device)
             self._log_status(event)
+            self._refresh_controls()
+        elif isinstance(event, ScanSettingsChanged):
             self._refresh_controls()
         elif isinstance(event, SessionFrozen):
             self.refresh_table()
@@ -509,6 +522,49 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         if self._open_panel is None:
             return
         self._run(f"Open the panel of {name}", lambda: self._open_panel(name))
+
+    def scan_settings_dialog(self, name: str) -> ScanSettingsDialog | None:
+        """The scan settings popup of one built device (None if it has no
+        channel information)."""
+        if self._channel_info is None:
+            return None
+        device = self.session.device(name)
+        try:
+            channels = self._channel_info(name)
+        except Exception as exc:  # noqa: BLE001 - shown in the popup
+            channels = DeviceChannels(problem=f"could not read the channels: {type(exc).__name__}: {exc}")
+        return ScanSettingsDialog(
+            name,
+            channels,
+            scan_ranges=device.entry.scan_ranges,
+            scan_channels=device.entry.scan_channels,
+            ticks_editable=not self.session.frozen,
+            parent=self,
+        )
+
+    def open_scan_settings(self, name: str) -> bool:
+        """Open the popup; on OK store its values on the Session (the device
+        is not rebuilt). True when something was stored."""
+        try:
+            dialog = self.scan_settings_dialog(name)
+        except SessionError:
+            return False
+        if dialog is None or not self.run_dialog(dialog):
+            return False
+        return self.apply_scan_settings(name, dialog)
+
+    def apply_scan_settings(self, name: str, dialog: ScanSettingsDialog) -> bool:
+        before = self.session.device(name).entry
+        device = self._run(
+            f"Scan settings of {name}",
+            lambda: self.session.set_scan_settings(
+                name, scan_ranges=dialog.scan_ranges(), scan_channels=dialog.scan_channels()
+            ),
+        )
+        if device is None or device.entry == before:
+            return False
+        self.log_message("INFO", f"{name}: scan settings changed")
+        return True
 
     # --- search ---------------------------------------------------------------
 

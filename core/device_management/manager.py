@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import wraps
 from threading import Event, RLock, get_ident
@@ -11,7 +11,7 @@ import weakref
 
 from PyQt6 import QtCore
 
-from .models import DeviceConfig, ProfileConfig
+from .models import ChannelFilters, DeviceConfig, ProfileConfig
 from .registry import (
     DriverAdapter,
     DriverConfigurationError,
@@ -902,6 +902,27 @@ class DeviceManager(QtCore.QObject):
     def device_instance(self, device_id: str) -> object:
         with self._lock:
             return self._require_record_locked(device_id).adapter.instance
+
+    def set_scan_filters(
+        self,
+        device_id: str,
+        setters: tuple[str, ...] | None,
+        getters: tuple[str, ...] | None,
+    ) -> None:
+        """Change one device's scan channel filters (the "Use in scans"
+        ticks) without rebuilding it. Only before ``freeze()``: the main
+        window reads the filters once, when it is built."""
+
+        self._require_owner_thread("set_scan_filters")
+        with self._lock:
+            self._require_list_editable_locked("set_scan_filters")
+            record = self._records.get(device_id)
+            if record is None:
+                raise DeviceManagerError(f"device '{device_id}' does not exist")
+            record.config = replace(
+                record.config,
+                scan_channels=ChannelFilters(setters=setters, getters=getters),
+            )
 
     def freeze(self) -> None:
         """Fix the device list (Enter ZMeter): no build or terminate after

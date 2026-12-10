@@ -119,6 +119,8 @@ python start_zmeter.py --device-manager
 python start_zmeter.py --device-manager --profile config/device_config.example.json
 ```
 
+In that start each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the main window's Scan Range window changes scan ranges only, and saves them to the working file.
+
 A missing, unreadable, or structurally invalid workbook fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
 
 ## Configuring a laboratory setup
