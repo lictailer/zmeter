@@ -6,8 +6,8 @@
 Device Manager window with what it may not import itself (zui imports only
 zcore): the instrument search, a device's panel and the Excel import.
 
-The window is reached with ``python start_zmeter.py --device-manager`` until
-the default start switches (phase 2 PR 8).
+This is the default start (phase 2 PR 8): ``python start_zmeter.py``, or
+``--profile <file>.json`` for another working file.
 """
 
 from __future__ import annotations

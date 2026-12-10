@@ -42,9 +42,11 @@ final result.
 | `andor` | [andor](../devices/andor/README.md) | Bounded synchronous (camera required, spectrograph optional) | Ported from the bench-tested Mfork package; fake-pylablib logic/widget/registration tests; integrated hardware scan pending | Bench-test snap/abort, nm calibration and cooler-preserving connect in this repository |
 | `auto_position` | [auto_position](../devices/auto_position/README.md) | Explicit reference/router readiness | Synthetic translations, persistence, nested scans and offscreen tests | Verify axis polarity, unique features and accepted shift/quality bounds on setup |
 
-The tracked startup configuration is [device_config.xlsx](../device_config.xlsx).
-For first commissioning, review a workbook with exactly one real driver enabled
-and retain `connect_on_start=FALSE` until the connection is requested manually.
+ZMeter starts in the Device Manager with the machine's `config/device_config.json`
+(not tracked; ADR 005). The tracked [device_config.xlsx](../device_config.xlsx)
+is the old start's workbook and the first start's import source. For first
+commissioning, keep exactly one real device in the Device Manager's list;
+nothing connects until Connect is clicked.
 
 ## Ongoing, unregistered packages
 

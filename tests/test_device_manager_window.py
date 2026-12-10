@@ -493,7 +493,7 @@ class StartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             working = Path(directory) / "device_config.json"
             working.write_text(json.dumps(config), encoding="utf-8")
-            options = start_zmeter._parse_launch_options(["--device-manager", "--profile", str(working)])
+            options = start_zmeter._parse_launch_options(["--profile", str(working)])
             captured = {}
             original = DeviceManagerStart.create_window
 
@@ -537,24 +537,84 @@ class StartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             working = Path(directory) / "device_config.json"
             working.write_text('{"schema_version": 99, "devices": []}', encoding="utf-8")
-            options = start_zmeter._parse_launch_options(["--device-manager", "--profile", str(working)])
+            options = start_zmeter._parse_launch_options(["--profile", str(working)])
             with mock.patch.object(QtWidgets.QMessageBox, "critical") as critical:
                 code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
             self.assertEqual(code, 2)
             critical.assert_called_once()
             self.assertEqual(working.read_text(encoding="utf-8"), '{"schema_version": 99, "devices": []}')
 
+    def first_start_choices(self, workbook_exists):
+        """Start with no working file; return the choices of the first-start
+        question, then Quit."""
+        seen = {}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            workbook = folder / "device_config.xlsx"
+            if workbook_exists:
+                from tests.excel_config_fixture import write_test_device_config
+
+                write_test_device_config(workbook)
+
+            def ask(window, title, text, choices, default):
+                seen["title"] = title
+                seen["choices"] = [key for key, _label in choices]
+                seen["default"] = default
+                QtCore.QTimer.singleShot(0, window.request_quit)
+                return EMPTY
+
+            options = start_zmeter._parse_launch_options(["--profile", str(folder / "config" / "device_config.json")])
+            with mock.patch.object(start_zmeter, "DEFAULT_PROFILE_PATH", workbook), \
+                    mock.patch.object(window_module.DeviceManagerWindow, "ask", ask):
+                code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
+            self.assertEqual(code, 0)
+            self.assertFalse((folder / "config" / "device_config.json").exists())
+        return seen
+
+    def test_first_start_with_only_a_workbook_offers_the_import(self):
+        seen = self.first_start_choices(workbook_exists=True)
+        self.assertEqual(seen["title"], "First start")
+        self.assertEqual(seen["choices"], [IMPORT, PREVIOUS, EMPTY])
+        self.assertEqual(seen["default"], IMPORT)
+
+    def test_first_start_with_neither_file_offers_load_or_an_empty_list(self):
+        seen = self.first_start_choices(workbook_exists=False)
+        self.assertEqual(seen["choices"], [PREVIOUS, EMPTY])
+        self.assertEqual(seen["default"], PREVIOUS)
+
     def test_launch_paths(self):
-        working, workbook = start_zmeter._device_manager_paths(start_zmeter.DEFAULT_PROFILE_PATH)
+        working, workbook = start_zmeter._device_manager_paths(None)
         self.assertEqual(working, REPO_ROOT / "config" / "device_config.json")
         self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
         working, workbook = start_zmeter._device_manager_paths(Path("lab.json"))
         self.assertEqual(working, REPO_ROOT / "lab.json")
-        working, workbook = start_zmeter._device_manager_paths(Path("old.xlsx"))
-        self.assertEqual((working.name, workbook.name), ("device_config.json", "old.xlsx"))
-        self.assertTrue(start_zmeter._parse_launch_options(["--device-manager"]).device_manager)
-        self.assertFalse(start_zmeter._parse_launch_options([]).device_manager)
+        self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
+        # The three launch forms (phase 2 PR 8).
+        for argv, workbook_start in (([], False), (["--profile", "lab.json"], False),
+                                     (["--profile", "lab.JSON"], False), (["--profile", "old.xlsx"], True)):
+            with self.subTest(argv=argv):
+                options = start_zmeter._parse_launch_options(argv)
+                self.assertEqual(start_zmeter._is_workbook_start(options.profile), workbook_start)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            start_zmeter._parse_launch_options(["--device-manager"])  # the flag is gone
 
+    def test_main_starts_in_the_device_manager_by_default(self):
+        class FakeApplication:
+            def __init__(self, argv):
+                self._argv = list(argv)
+
+            def arguments(self):
+                return self._argv
+
+        with mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication), \
+                mock.patch.object(start_zmeter, "run_device_manager_start", return_value=0) as run, \
+                mock.patch.object(start_zmeter, "create_profile_session") as workbook:
+            self.assertEqual(start_zmeter.main([]), 0)
+            self.assertEqual(start_zmeter.main(["--profile", "lab.json"]), 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertIsNone(run.call_args_list[0].args[1].profile)
+        self.assertEqual(run.call_args_list[1].args[1].profile, Path("lab.json"))
+        workbook.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

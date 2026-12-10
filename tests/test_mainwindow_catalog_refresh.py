@@ -13,7 +13,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
-import start_zmeter
 from devices.auto_position.position_main import AutoPositionMain
 from core.measurement_io import Channel
 from core.device_catalog import (
@@ -24,13 +23,13 @@ from core.device_catalog import (
 )
 from core.device_command_router import DeviceCommandClient
 from core.device_management import DeviceSnapshot
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
 from core.shared_runtime import RuntimeServices
-from tests.excel_config_fixture import (
-    MOCK_DEVICE_ROWS,
-    SIM_DEVICE_ROWS,
-    write_test_device_config,
+from tests.device_config_fixture import (
+    MOCK_DEVICE_ENTRIES,
+    SIM_DEVICE_ENTRIES,
+    create_device_manager_start,
+    create_main_window,
+    write_test_json_config,
 )
 
 
@@ -144,10 +143,11 @@ class _ReferenceProviderDevice(_CatalogDevice):
 
 
 class _CatalogWindowCase(unittest.TestCase):
-    """A real MainWindow over a profile of two devices written from
-    ``DEVICE_ROWS`` (holds no tests)."""
+    """A real MainWindow over a JSON device config of two devices written
+    from ``DEVICE_ROWS``, built as the Device Manager start builds it (holds
+    no tests)."""
 
-    DEVICE_ROWS = MOCK_DEVICE_ROWS
+    DEVICE_ROWS = MOCK_DEVICE_ENTRIES
 
     @classmethod
     def setUpClass(cls):
@@ -156,23 +156,16 @@ class _CatalogWindowCase(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.services = RuntimeServices()
-        config_path = write_test_device_config(
-            Path(self.temp_directory.name) / "devices.xlsx",
+        config_path = write_test_json_config(
+            Path(self.temp_directory.name) / "device_config.json",
             self.DEVICE_ROWS,
         )
-        _profile, self.manager = start_zmeter.create_profile_session(
-            self.services,
-            config_path,
-        )
-        self.window = MainWindow(
-            info=copy.deepcopy(ScanInfo),
-            save_path=self.temp_directory.name,
-            backup_main_path=None,
-            device_manager=self.manager,
-        )
+        self.start = create_device_manager_start(self.services, config_path)
+        self.manager = self.start.manager
+        self.window = create_main_window(self.start, self.temp_directory.name)
         self.base_device_snapshot = self.manager.snapshot()
         self.extra_widgets = []
-        self.label = self.DEVICE_ROWS[0]["id"]
+        self.label = self.DEVICE_ROWS[0]["name"]
 
     def tearDown(self):
         if not self.window._session_shutdown_complete:
@@ -871,7 +864,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
 
 class SimDeviceCatalogDiscoveryTests(_ProfileDiscoveryTests, _CatalogWindowCase):
-    DEVICE_ROWS = SIM_DEVICE_ROWS
+    DEVICE_ROWS = SIM_DEVICE_ENTRIES
     # Setpoint readouts of the ramped controls, the amplifier gain (a
     # snapshot value), the amplifier outputs and the cryostat temperature.
     EXTRA_GETTERS = frozenset({"ramp_channel_A", "ramp_channel_B", "gain", "X", "Y", "temperature"})

@@ -22,7 +22,7 @@ start_zmeter.py
                  -> ScanLogic
 ```
 
-- `start_zmeter.py` is a thin entry point. It selects an Excel workbook, validates it against the reviewed registry, creates one manager, and supplies the fixed initial output paths plus the manager snapshot to `MainWindow`. It contains no device imports, addresses, serials, or channel lists. The checked-in default is the root `device_config.xlsx` workbook.
+- `start_zmeter.py` is a thin entry point. By default it opens the Device Manager with the JSON device config `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)): the Session builds each device through the reviewed registry on one manager, nothing connects by itself, and Enter ZMeter fixes the list and builds `MainWindow` from the same devices. For `--profile <file>.xlsx` it runs the old workbook start (kept for one stable tag): it selects an Excel workbook, validates it against the reviewed registry, creates one manager, and supplies the fixed initial output paths plus the manager snapshot to `MainWindow`. It contains no device imports, addresses, serials, or channel lists. The checked-in `device_config.xlsx` is the old start's workbook and the first start's import source.
 - `DeviceManager` is the single owner of enabled device instances and ordered lifecycle records. Profile loading, runtime transaction acknowledgement, and final QWidget close/delete run on its UI-owner thread; slow runtime connect/disconnect/stop/terminate work runs on dedicated lifecycle workers. Startup load is transactional, and final shutdown aggregates failures without releasing shared runtimes under a device that failed to terminate.
 - The startup/profile boundary owns one `RuntimeServices` provider. Enabled
   VISA devices receive `provider.visa`; K10CR1 and BBD30X receive
@@ -152,8 +152,8 @@ Device limits of declarative devices are enforced in the Runner; scan limits are
 
 | Change | Primary area | Required review |
 | --- | --- | --- |
-| Startup devices, labels, addresses, or filters | root `device_config.xlsx` or explicitly selected workbook, plus a reviewed registry entry when needed | README, environment, safety |
-| Launcher/workbook-selection behavior | `start_zmeter.py` | configuration validation and shutdown tests |
+| Startup devices, labels, addresses, or filters | `config/device_config.json` edited in the Device Manager (or the old start's workbook), plus a reviewed registry entry when needed | README, environment, safety |
+| Launcher behavior (Device Manager start, old workbook start) | `start_zmeter.py`, `core/device_management/device_manager_start.py` | configuration validation and shutdown tests |
 | App ownership, discovery, routing, shutdown | `core/mainWindow.py`, `core/device_command_router.py` | device contract, safety |
 | Queue behavior | `core/scanlist.py`, `core/queue_model.py` | scan lifecycle and shutdown |
 | Scan UI, plots, save/load | `core/scan.py`, plot/level widgets | scan engine, data format |

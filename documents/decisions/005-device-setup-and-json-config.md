@@ -55,8 +55,12 @@ and 2.
   ranges stay editable from the main window.
 - Quit tears every device down through the normal shutdown path. With unsaved
   changes it asks Save / Discard / Cancel.
-- Until the default switch (phase 2 PR 8) the window is reached only with the
-  `--device-manager` launch flag; the workbook start stays the default.
+- The Device Manager is the default start since phase 2 PR 8
+  (`python start_zmeter.py`, or `--profile <file>.json` for another working
+  file). Before PR 8 it was reached with a `--device-manager` launch flag,
+  which PR 8 removed. `--profile <file>.xlsx` runs the old workbook start for
+  one stable tag (ADR 003 transition interface) and logs that it will be
+  removed.
 
 ### 2. JSON device config, schema version 1
 

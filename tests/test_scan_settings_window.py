@@ -6,11 +6,9 @@ declared maximum ranges) and mock_device (old-style). No hardware.
 from __future__ import annotations
 
 import json
-import math
 import os
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

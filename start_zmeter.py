@@ -18,7 +18,14 @@ from core.device_management import (
 from core.shared_runtime import RuntimeServices
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent
+# The workbook of the old start: offered for import on a first start, and
+# still started with ``--profile device_config.xlsx`` until phase 2 call 5.
 DEFAULT_PROFILE_PATH = REPOSITORY_ROOT / "device_config.xlsx"
+WORKBOOK_START_REMOVAL = (
+    "The workbook start (--profile <file>.xlsx) is kept as the rollback for one "
+    "stable tag and will be removed (ADR 005). ZMeter starts in the Device "
+    "Manager with config/device_config.json when --profile is left out."
+)
 
 
 class StartupWindow(QtWidgets.QWidget):
@@ -83,40 +90,37 @@ def _parse_launch_options(argv):
     parser.add_argument(
         "--profile",
         type=Path,
-        default=DEFAULT_PROFILE_PATH,
+        default=None,
         help=(
-            "device configuration workbook path; relative paths are resolved from the "
-            "repository root"
-        ),
-    )
-    parser.add_argument(
-        "--device-manager",
-        action="store_true",
-        help=(
-            "start in the Device Manager with the JSON device config "
-            "(config/device_config.json, or --profile <file>.json); "
-            "until the default start switches (ADR 005)"
+            "left out: the Device Manager with config/device_config.json; "
+            "<file>.json: the Device Manager with that file as the working file; "
+            "<file>.xlsx: the old workbook start (removed after one stable tag). "
+            "Relative paths are resolved from the repository root"
         ),
     )
     return parser.parse_args(argv)
 
 
-def _device_manager_paths(profile: Path) -> tuple[Path, Path]:
+def _is_workbook_start(profile: Path | None) -> bool:
+    """True for ``--profile <file>.xlsx`` (or any other non-JSON file), the
+    old workbook start; the default and ``--profile <file>.json`` start in
+    the Device Manager (ADR 005, phase 2 PR 8)."""
+    return profile is not None and Path(profile).suffix.casefold() != ".json"
+
+
+def _device_manager_paths(profile: Path | None) -> tuple[Path, Path]:
     """``(working file, workbook offered for import)`` of a Device Manager
-    start. ``--profile x.json`` is the working file; ``--profile x.xlsx`` is
-    the workbook offered when there is no working file yet."""
+    start: ``config/device_config.json``, or ``--profile x.json``. The
+    workbook ``device_config.xlsx`` is offered when there is no working file
+    yet."""
     from zcore.device_config import CONFIG_PATH
 
-    profile = Path(profile)
-    if not profile.is_absolute():
-        profile = REPOSITORY_ROOT / profile
     working = REPOSITORY_ROOT / CONFIG_PATH
-    workbook = DEFAULT_PROFILE_PATH
-    if profile.suffix.casefold() == ".json":
-        working = profile
-    elif profile.suffix.casefold() == ".xlsx":
-        workbook = profile
-    return working, workbook
+    if profile is not None:
+        working = Path(profile)
+        if not working.is_absolute():
+            working = REPOSITORY_ROOT / working
+    return working, DEFAULT_PROFILE_PATH
 
 
 def run_device_manager_start(app, options, *, search=None, registry=None) -> int:
@@ -232,7 +236,8 @@ def create_profile_session(
 
 
 def main(argv=None):
-    """Launch the selected validated workbook configuration."""
+    """Launch ZMeter: the Device Manager start by default, the old workbook
+    start for ``--profile <file>.xlsx``."""
     launch_arguments = list(sys.argv[1:] if argv is None else argv)
     # QApplication must exist before any enabled QWidget-based device is built.
     # Qt consumes its own options (for example ``-platform`` and ``-style``)
@@ -247,7 +252,7 @@ def main(argv=None):
     startup_window = None
     startup_error = None
     safe_to_release_runtimes = True
-    if options.device_manager:
+    if not _is_workbook_start(options.profile):
         return run_device_manager_start(app, options)
     try:
         startup_window = StartupWindow()
@@ -294,6 +299,7 @@ def main(argv=None):
             startup_report=startup_report,
         )
         window.setWindowTitle("Main Window")
+        _report_system_or_stderr(window, "WARNING", WORKBOOK_START_REMOVAL)
         _show_startup_stage(app, startup_window, "Loading main window…")
         _close_startup_window(app, startup_window)
         startup_window = None

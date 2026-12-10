@@ -162,7 +162,8 @@ phase 5.
   returns the complete registry entry. Add a function that calls it to
   `core/device_management/registrations.py` (see `sim_device_registration`)
   and list it in `build_default_registry()`. The device module is imported only
-  when an enabled workbook row builds the device. `address_type` must match the
+  when the device is built (a Device Manager entry, or an enabled row of the
+  old start's workbook). `address_type` must match the
   device's `Connection.address`. Pass `address_kind` and `address_hint` too
   (see "Address kind and hint" below). The entry is built with the device
   name and an `EventBus` (`accepts_context=True`): the Runner is named after
