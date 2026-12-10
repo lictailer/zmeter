@@ -280,7 +280,12 @@ class ShippedFilesTests(unittest.TestCase):
     def test_known_addresses_file_is_valid_and_has_no_placeholders(self):
         known, warnings = load_known_addresses(REPO_ROOT / KNOWN_ADDRESSES_PATH, self.drivers)
         self.assertEqual(warnings, ())
-        self.assertIn("sr860", known)
+        self.assertEqual([a.address for a in known["sp150"]], ["GPIB*::11::INSTR"])
+        self.assertEqual([a.address for a in known["bbd30x"]], ["103529564"])
+        # VISA and COM devices move between experiments: no fixed entries.
+        for driver in ("sr860", "sr830", "keithley24xx", "hp34401a", "pem100", "mc2000b",
+                       "spectraphysicsx3_laser", "arduino_steppers", "nema11_stepper", "breakout_4x8"):
+            self.assertNotIn(driver, known)
         for driver, addresses in known.items():
             for item in addresses:
                 with self.subTest(driver=driver, address=item.address):

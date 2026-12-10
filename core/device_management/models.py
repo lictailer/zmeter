@@ -42,14 +42,18 @@ class ConnectionFieldSpec:
 
 
 # Where the Device Manager's address suggestions come from (ADR 005, decision 4).
+# Search lists the first four kinds; it never sends a command to an instrument.
 ADDRESS_KINDS = (
-    "visa",  # VISA resource; listed, and identified by Search instruments
-    "com_port",  # serial port; listed, never opened by a search
-    "ni_device",  # NI-DAQ device name; known addresses only
-    "kinesis_serial",  # Thorlabs Kinesis serial number; known addresses only
+    "visa",  # VISA resource; Search lists the shared VISA manager's resources
+    "com_port",  # serial port; Search lists ports without opening any
+    "ni_device",  # NI-DAQ device name; Search lists devices with product type
+    "kinesis_serial",  # Thorlabs Kinesis serial; Search lists serials (type prefix)
     "vendor",  # network address or vendor id; known addresses only
     "none",  # no address needed
 )
+# Kinds whose Search results can be narrowed to one device type with a
+# registration's ``search_filter``.
+FILTERABLE_ADDRESS_KINDS = ("ni_device", "kinesis_serial")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,9 +61,12 @@ class DriverConfigSpec:
     """Side-effect-free configuration contract published by a registry entry.
 
     ``address_kind`` (one of ``ADDRESS_KINDS``), ``address_hint`` (the text
-    shown next to the address field) and the optional ``identity_contains``
-    (expected part of the instrument's identity answer, used by Search
-    instruments) describe the address for the Device Manager (ADR 005).
+    shown next to the address field), the optional ``search_filter`` and the
+    optional ``identity_contains`` (expected part of the instrument's identity
+    answer, checked at connect) describe the address for the Device Manager
+    (ADR 005). ``search_filter`` narrows Search results to this device type:
+    the serial prefix for ``kinesis_serial`` (``"55"`` is a K10CR1) and a part
+    of the product type for ``ni_device`` (``"6423"``).
     """
 
     driver_id: str
@@ -71,15 +78,21 @@ class DriverConfigSpec:
     address_kind: str = ""
     address_hint: str = ""
     identity_contains: str = ""
+    search_filter: str = ""
 
     def __post_init__(self) -> None:
         if self.address_kind and self.address_kind not in ADDRESS_KINDS:
             raise ValueError(
                 f"driver '{self.driver_id}' has unknown address kind '{self.address_kind}'"
             )
-        for name in ("address_hint", "identity_contains"):
+        for name in ("address_hint", "identity_contains", "search_filter"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"driver '{self.driver_id}' {name} must be text")
+        if self.search_filter and self.address_kind not in FILTERABLE_ADDRESS_KINDS:
+            raise ValueError(
+                f"driver '{self.driver_id}' has a search filter, but Search cannot tell "
+                f"the device type of address kind '{self.address_kind}'"
+            )
         aliases = self.aliases
         if isinstance(aliases, (str, bytes)):
             raise TypeError("driver aliases must be an iterable of names")

@@ -81,11 +81,16 @@ def _thaw(value: Any) -> Any:
 
 @dataclass(frozen=True)
 class DriverInfo:
-    """What the config needs to know about one registered driver."""
+    """What the config and the Device Manager need to know about one
+    registered driver. ``address_kind``, ``address_hint`` and
+    ``search_filter`` mirror the registration (ADR 005, decision 4)."""
 
     driver_id: str
     aliases: tuple[str, ...] = ()
     address_types: tuple[type, ...] = (str,)
+    address_kind: str = ""
+    address_hint: str = ""
+    search_filter: str = ""
 
 
 @dataclass(frozen=True)
@@ -420,10 +425,19 @@ KNOWN_ADDRESSES_PATH = Path("devices") / "known_addresses.json"
 
 @dataclass(frozen=True)
 class KnownAddress:
-    """One address the lab manager listed for a driver, with its label."""
+    """One address the lab manager listed for a driver, with its label.
+
+    ``address`` may use ``*`` for a part that changes, for example
+    ``GPIB*::11::INSTR`` (address 11 on any GPIB board). Such a pattern is
+    never filled in as it is; it only recognises addresses that Search found.
+    """
 
     address: str
     label: str = ""
+
+    @property
+    def is_pattern(self) -> bool:
+        return is_address_pattern(self.address)
 
 
 def parse_known_addresses(payload: Any, drivers: Iterable[DriverInfo]) -> tuple[dict[str, tuple[KnownAddress, ...]], tuple[str, ...]]:
@@ -469,3 +483,231 @@ def load_known_addresses(path: str | os.PathLike, drivers: Iterable[DriverInfo])
         return parse_known_addresses(payload, drivers)
     except DeviceConfigFileError as exc:
         raise DeviceConfigFileError(f"{path}: {exc}") from None
+
+
+# --- addresses: matching, Search results and the default ----------------
+#
+# ADR 005, decision 4 (amended 2026-12-09). Search lists what is plugged in
+# and sends nothing; known addresses come from devices/known_addresses.json;
+# a default is only a suggestion for an empty address field.
+
+# Address kinds that Search lists. "vendor" and "none" have no Search.
+SEARCHABLE_ADDRESS_KINDS = frozenset({"visa", "com_port", "kinesis_serial", "ni_device"})
+
+_VISA_INSTR_SUFFIX = "::INSTR"
+
+
+def is_address_pattern(address: Any) -> bool:
+    """True for a known-address entry with a ``*`` wildcard."""
+    return isinstance(address, str) and "*" in address
+
+
+def normalize_address(address: Any, kind: str = "") -> str:
+    """The form in which two addresses are compared.
+
+    Case-insensitive for every kind (VISA, COM, NI device names and Kinesis
+    serials all are). For VISA a trailing ``::INSTR`` is optional, so
+    ``GPIB0::11`` and ``GPIB0::11::INSTR`` are the same resource.
+    """
+    text = str(address).strip().casefold()
+    if kind == "visa" and text.endswith(_VISA_INSTR_SUFFIX.casefold()):
+        text = text[: -len(_VISA_INSTR_SUFFIX)]
+    return text
+
+
+def address_matches(pattern: Any, address: Any, kind: str = "") -> bool:
+    """True when ``address`` equals ``pattern``, where every ``*`` in the
+    pattern stands for any run of characters (also none)."""
+    if address in ("", None) or pattern in ("", None):
+        return False
+    wanted = normalize_address(pattern, kind)
+    found = normalize_address(address, kind)
+    if "*" not in wanted:
+        return wanted == found
+    regex = ".*".join(re.escape(part) for part in wanted.split("*"))
+    return re.fullmatch(regex, found) is not None
+
+
+@dataclass(frozen=True)
+class FoundAddress:
+    """One result of Search.
+
+    ``description`` is what Windows, VISA or the vendor library says about
+    it (``"Arduino Uno (USB 2341:0043)"``). ``product`` is the NI product
+    type (``"USB-6423"``); empty for other kinds.
+    """
+
+    kind: str
+    address: str
+    description: str = ""
+    product: str = ""
+
+
+def found_fits_driver(found: FoundAddress, driver: DriverInfo) -> bool:
+    """True when Search's result can belong to ``driver``: the same address
+    kind and, where the driver has a search filter, the right device type
+    (Kinesis serial prefix, NI product type)."""
+    if found.kind != driver.address_kind:
+        return False
+    wanted = driver.search_filter.strip()
+    if not wanted:
+        return True
+    if driver.address_kind == "kinesis_serial":
+        return found.address.strip().startswith(wanted)
+    if driver.address_kind == "ni_device":
+        return wanted.casefold() in found.product.casefold()
+    return True
+
+
+def _used(address: Any, kind: str, used: Iterable[Any]) -> bool:
+    if address in ("", None):
+        return False
+    key = normalize_address(address, kind)
+    return any(other not in ("", None) and normalize_address(other, kind) == key for other in used)
+
+
+def default_address(
+    driver: DriverInfo,
+    known: Iterable[KnownAddress],
+    found: Iterable[FoundAddress] | None,
+    used: Iterable[Any] = (),
+) -> str:
+    """The address to fill into an empty field, or ``""`` (ADR 005, 4).
+
+    ``found`` is the last Search's result, ``None`` before the first Search.
+    ``used`` are the addresses of the other rows.
+
+    1. Kinds that Search lists: a known entry counts only when it matches an
+       address in the last Search. When exactly one found address that no
+       other row uses matches a known entry of this driver, it is the
+       default. Before a Search there is no default.
+    2. Kinds without Search: exactly one known address (not a pattern) that
+       no other row uses is the default.
+    3. No known entry matched: when Search can tell the device type (the
+       driver has a search filter) and found exactly one unused device of
+       that type, it is the default.
+    4. Otherwise there is no default.
+    """
+    kind = driver.address_kind
+    used = tuple(used)
+    known = tuple(known)
+    if kind in ("", "none"):
+        return ""
+    if kind not in SEARCHABLE_ADDRESS_KINDS:
+        free = [
+            item.address
+            for item in known
+            if not item.is_pattern and not _used(item.address, kind, used)
+        ]
+        return free[0] if len(free) == 1 else ""
+    if found is None:
+        return ""
+    candidates = [item for item in found if item.kind == kind and not _used(item.address, kind, used)]
+    matched = []
+    for item in candidates:
+        if any(address_matches(entry.address, item.address, kind) for entry in known):
+            if all(normalize_address(item.address, kind) != normalize_address(m, kind) for m in matched):
+                matched.append(item.address)
+    if matched:
+        return matched[0] if len(matched) == 1 else ""
+    if driver.search_filter.strip():
+        typed = []
+        for item in candidates:
+            if found_fits_driver(item, driver) and item.address not in typed:
+                typed.append(item.address)
+        if len(typed) == 1:
+            return typed[0]
+    return ""
+
+
+@dataclass(frozen=True)
+class AddressChoice:
+    """One line of a device's address dropdown.
+
+    ``group`` is ``"found"`` (from the last Search) or ``"known"`` (from the
+    known-address file and not found). ``label`` is the known entry's label,
+    ``description`` the Search description, ``used_by`` the other row that
+    uses the address. ``not_found`` marks a known entry the last Search did
+    not find. A pattern that matched nothing is listed but not ``selectable``.
+    """
+
+    address: str
+    group: str
+    label: str = ""
+    description: str = ""
+    used_by: str = ""
+    not_found: bool = False
+    selectable: bool = True
+
+    @property
+    def text(self) -> str:
+        parts = [self.address]
+        if self.label:
+            parts.append(f"- {self.label}")
+        if self.description:
+            parts.append(f"({self.description})")
+        if self.not_found:
+            parts.append("[not found]")
+        if self.used_by:
+            parts.append(f"[used by {self.used_by}]")
+        return " ".join(parts)
+
+
+def address_choices(
+    driver: DriverInfo,
+    known: Iterable[KnownAddress],
+    found: Iterable[FoundAddress] | None,
+    used_by: Mapping[str, str] | None = None,
+) -> tuple[AddressChoice, ...]:
+    """The dropdown of one device: Found first, then Known (ADR 005, 4).
+
+    Found lists the last Search's results of the driver's kind, narrowed to
+    the device type where the driver has a search filter; a known address
+    always shows, even with another type prefix. A found address that
+    matches a known entry is listed once, in Found, with the known label.
+    ``used_by`` maps addresses of other rows to their device names.
+    """
+    kind = driver.address_kind
+    known = tuple(known)
+    owners = {normalize_address(address, kind): name for address, name in (used_by or {}).items() if address not in ("", None)}
+
+    def owner(address: str) -> str:
+        return owners.get(normalize_address(address, kind), "")
+
+    choices: list[AddressChoice] = []
+    matched_known: set[int] = set()
+    seen: set[str] = set()
+    for item in found or ():
+        if item.kind != kind:
+            continue
+        hits = [index for index, entry in enumerate(known) if address_matches(entry.address, item.address, kind)]
+        if not hits and not found_fits_driver(item, driver):
+            continue
+        key = normalize_address(item.address, kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        matched_known.update(hits)
+        label = known[hits[0]].label if hits else ""
+        choices.append(
+            AddressChoice(item.address, "found", label=label, description=item.description, used_by=owner(item.address))
+        )
+    searched = found is not None and kind in SEARCHABLE_ADDRESS_KINDS
+    for index, entry in enumerate(known):
+        if index in matched_known:
+            continue
+        key = normalize_address(entry.address, kind)
+        if not entry.is_pattern and key in seen:
+            continue
+        seen.add(key)
+        choices.append(
+            AddressChoice(
+                entry.address,
+                "known",
+                label=entry.label,
+                used_by="" if entry.is_pattern else owner(entry.address),
+                not_found=searched,
+                selectable=not entry.is_pattern,
+            )
+        )
+    return tuple(choices)

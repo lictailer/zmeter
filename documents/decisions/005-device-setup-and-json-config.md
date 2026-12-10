@@ -38,7 +38,7 @@ and 2.
   the queue window exist. It is the only place where the device list changes.
 - The window lists one row per device: name, driver, address, identity, range,
   status, and the actions Connect/Disconnect, Open panel and Remove. The
-  toolbar has Add device, Search instruments, Connect all, Disconnect all,
+  toolbar has Add device, Search, Connect all, Disconnect all,
   Load..., Save, Save as..., Enter ZMeter and Quit.
 - Every valid entry is built (panel and logic constructed) when it is loaded or
   added. Building opens no connection. Nothing connects by itself.
@@ -142,28 +142,78 @@ replaces both `device_config.xlsx` and `scan_range_limits.json`.
 
 ### 4. Addresses and the instrument search
 
+Amended on 2026-12-09 by the owner's address decisions (see "Amendment
+2026-12-09" below for what changed). The rules:
+
 - Each driver registration declares an `address_kind` (`visa`, `com_port`,
-  `ni_device`, `kinesis_serial`, `vendor` (a network address or vendor id), `none`), an
-  `address_hint` (the Guide sheet's text) and, optionally, `identity_contains`.
-  The registry provides the driver list; the Guide sheet is no longer needed.
+  `ni_device`, `kinesis_serial`, `vendor` (a network address or vendor id),
+  `none`), an `address_hint` (the Guide sheet's text), optionally a
+  `search_filter` and optionally `identity_contains`. The registry provides
+  the driver list; the Guide sheet is no longer needed.
+- `search_filter` narrows Search results to the driver's device type where
+  Search can tell it: the serial prefix for `kinesis_serial` (`55` for
+  K10CR1, `103` for BBD30x) and a part of the NI product type for
+  `ni_device` (`6423` for ni6423). VISA resources and COM ports cannot be
+  told apart, so every one is listed for every VISA or COM driver.
+- **Search** is one toolbar button and an operator action, run only when it is
+  clicked. It lists four kinds at once, off the GUI thread: VISA resources
+  through the shared VISA runtime (the same call as the Refresh VISA button),
+  COM ports through pyserial's port list (opens no port, so no Arduino
+  resets), Kinesis serials and NI-DAQmx devices with their product type. A
+  kind whose library is not installed is skipped with one log line; the other
+  kinds still list.
+- **Search lists only.** It opens no instrument session and no COM port, and
+  sends no command (no `*IDN?`). Which instrument answers at an address is
+  checked at Connect (decision 6). Nothing searches by itself: not when the
+  window opens and not when a device is added.
 - `devices/known_addresses.json` is committed and edited only by the lab
   manager: per driver a list of `{"address": ..., "label": ...}`. The Device
-  Manager reads it and never writes it. Placeholder addresses are not listed.
-- The address field is an editable dropdown: the current address, then known
-  addresses with labels, then found addresses. An address used by another row
-  is marked "in use by <name>" and may still be chosen. Any typed text is
+  Manager reads it and never writes it. It lists only devices whose address
+  does not change (cryostats, four9, montana2, Kinesis serials, NI device
+  names, and the sp150's factory GPIB address); VISA and COM devices that move
+  between experiments rely on Search. An entry may use `*` for a part that
+  changes: `GPIB*::11::INSTR` matches address 11 on any GPIB board. A pattern
+  is never filled in as it is.
+- Addresses are compared without case, and for VISA a trailing `::INSTR` is
+  optional (`GPIB0::11` is `GPIB0::11::INSTR`).
+- The address field is an editable dropdown with two groups. **Found**: the
+  last Search's results of the driver's kind, narrowed by `search_filter`,
+  each with its description (for example "COM6 (Arduino Uno, USB
+  2341:0043)"). A found address that matches a known entry is shown once,
+  here, with the known label. **Known**: the known entries that matched
+  nothing; after a Search they are marked "not found". An address used by
+  another row is marked "used by <name>" and may still be picked (Connect
+  then refuses a second session on one VISA address). Any typed text is
   accepted.
-- When the Device Manager opens, VISA resources and COM ports are **listed** off
-  the GUI thread with a 5 s limit. Listing sends nothing to any instrument.
-- **Search instruments** is an operator action, run only when the button is
-  clicked. It lists VISA resources once through the shared VISA runtime, then
-  opens each GPIB, USB and TCPIP resource that no ZMeter device is using, sends
-  `*IDN?` once with a 1 s timeout and closes it. Serial resources are never
-  opened (opening a COM port resets an Arduino). Nothing else is sent. Every
-  answer is written to the log, so the lab's `identity_contains` texts come from
-  real answers. A resource held by other software shows "busy"; no answer shows
-  "no reply". Kinesis and NI device lists are not searched in phase 2; their
-  dropdowns use known addresses.
+- **The default address** is filled in only for a row whose address is empty,
+  when the device is added and after each Search; a loaded or typed address is
+  never replaced. A default is a suggestion; Connect checks it.
+  1. Kinds that Search lists: a known entry counts only when it matches an
+     address in the last Search. When exactly one found address that no other
+     row uses matches a known entry of the driver, it is the default. Before a
+     Search these rows get no default.
+  2. Kinds without Search (`vendor`): exactly one known address that no other
+     row uses is the default.
+  3. No known entry matched: when the driver has a `search_filter` and Search
+     found exactly one unused device of that type, it is the default.
+  4. Otherwise there is no default.
+  The rule is `zcore.device_config.default_address`; the dropdown is
+  `zcore.device_config.address_choices`.
+- A saved address that the last Search did not find stays as it is. Connect is
+  still allowed, because a TCPIP instrument or a busy port may not be listed.
+- Device names are unique in a list. Add picks the next free
+  `<driver>_<n>`; Add and Rename refuse a name that is taken.
+
+#### Amendment 2026-12-09
+
+The first version of this decision had the window list VISA resources and
+COM ports when it opened, and Search instruments open each GPIB, USB and TCPIP
+resource and send `*IDN?`. The owner decided instead that Search lists only and
+runs only on a click, because Connect already checks the identity
+(`identify()`, decision 6) and the SP-150 does not answer `*IDN?`. Kinesis and
+NI devices are now listed too, filtered by type, and known entries may be
+patterns. The identity texts for `identity_contains` come from what Connect
+shows for each device, not from a search log.
 
 ### 5. Import from Excel
 
@@ -329,7 +379,8 @@ stays.
 - Offscreen tests that build and terminate each registered driver with the
   existing fakes, and connect, disconnect, wrong identity and override on
   `sim_device`.
-- The instrument search is tested only against a fake VISA runtime.
+- The instrument search is tested only against fake VISA, serial, Kinesis and
+  NI listings; the tests check that it opens no resource and no port.
 - User-executed checks: convert the lab workbook to JSON and read the result
   (phase 2 PR 2); the lab check of the full start flow, including one Search
-  instruments click and its log, before the default switch (phase 2 PR 8).
+  click, before the default switch (phase 2 PR 8).

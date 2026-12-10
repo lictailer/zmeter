@@ -10,9 +10,9 @@ The only exception is the test-PC bench test described in the last subsection of
 
 ### Instrument search (Device Manager)
 
-**Search instruments** in the Device Manager ([ADR 005](decisions/005-device-setup-and-json-config.md)) is an operator action: it runs only when the operator clicks the button. It lists VISA resources, then opens each GPIB, USB and TCPIP resource that no ZMeter device is using, sends `*IDN?` once with a 1 s timeout and closes it. Serial resources are never opened, because opening a COM port resets an Arduino. Nothing else is sent and no instrument setting is written. The listing of VISA resources and COM ports when the window opens sends nothing to any instrument.
+**Search** in the Device Manager ([ADR 005](decisions/005-device-setup-and-json-config.md), decision 4) is an operator action: it runs only when the operator clicks the button. It only lists: VISA resources through the shared VISA runtime, COM ports from pyserial's port list, Kinesis serials and NI-DAQmx devices. It opens no instrument session and no COM port (opening a COM port resets an Arduino), sends no command (no `*IDN?`) and writes no instrument setting. Nothing searches by itself. The identity of an instrument is checked at Connect.
 
-Agents test the search, the listing and the identity check only against fake VISA runtimes and fake drivers. An agent never clicks Search instruments, never runs the search code against a real VISA library, and never connects a device from the Device Manager to a real instrument. The first real search is part of the user's lab check, and its log is the source of the drivers' `identity_contains` texts.
+Agents test the search, the listing and the identity check only against fake VISA, serial, Kinesis and NI listings and fake drivers. An agent never clicks Search, never runs the search code against a real VISA, serial, Kinesis or NI-DAQmx library, and never connects a device from the Device Manager to a real instrument. The first real search is part of the user's lab check.
 
 ### Agent bench tests on the test PC
 
