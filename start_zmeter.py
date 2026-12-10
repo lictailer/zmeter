@@ -173,6 +173,8 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
                     backup_main_path=None,
                     device_manager=start.manager,
                     device_session=start.session,
+                    device_channels=start.channel_info,
+                    device_config_path=start.working_path,
                 )
                 main_window.setWindowTitle("Main Window")
                 main_window.show()

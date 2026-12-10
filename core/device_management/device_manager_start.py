@@ -23,8 +23,10 @@ from zcore.device_config import (
     load_known_addresses,
 )
 from zcore.events import EventBus
+from zcore.scan_settings import CHANNEL_DEFAULTS_PATH, DeviceChannels, load_channel_defaults
 from zcore.session import Session
 
+from .channel_info import device_channels
 from .excel_import import import_workbook
 from .manager import DeviceManager
 from .registry import DriverRegistry, build_default_registry
@@ -58,7 +60,13 @@ class DeviceManagerStart:
         self.manager = DeviceManager(self.registry, runtime_services)
         self.bus = EventBus()
         self.host = ManagerSessionHost(self.manager, bus=self.bus)
-        self.session = Session(self.host, bus=self.bus, drivers=self.registry.driver_ids)
+        self.channel_defaults, self.channel_default_warnings = self._load_channel_defaults()
+        self.session = Session(
+            self.host,
+            bus=self.bus,
+            drivers=self.registry.driver_ids,
+            channel_defaults=self.channel_defaults,
+        )
         self.known, self.known_warnings = self._load_known()
         if search is None:
             from core.shared_runtime.instrument_search import InstrumentSearch
@@ -75,6 +83,19 @@ class DeviceManagerStart:
             return {}, (f"{path} not found; no known addresses",)
         except (OSError, DeviceConfigFileError) as exc:
             return {}, (f"known addresses not loaded: {exc}",)
+
+    def _load_channel_defaults(self):
+        path = self.repository_root / CHANNEL_DEFAULTS_PATH
+        try:
+            return load_channel_defaults(path, self.drivers)
+        except FileNotFoundError:
+            return {}, (f"{path} not found; new devices use every channel in scans",)
+        except (OSError, DeviceConfigFileError) as exc:
+            return {}, (f"channel defaults not loaded ({exc}); new devices use every channel in scans",)
+
+    def channel_info(self, name: str) -> DeviceChannels:
+        """The scan channels of one built device (the scan settings popup)."""
+        return device_channels(self.manager.device_instance(name))
 
     @property
     def has_working_file(self) -> bool:
@@ -112,8 +133,9 @@ class DeviceManagerStart:
             search=self.search,
             open_panel=self.open_panel,
             import_workbook=self.import_workbook,
+            channel_info=self.channel_info,
         )
-        for warning in self.known_warnings:
+        for warning in (*self.known_warnings, *self.channel_default_warnings):
             window.log_message("WARNING", warning)
         self.window = window
         self.host.watch(self.session.observe)

@@ -66,6 +66,9 @@ class FakeHost:
         self.calls.append(("freeze",))
         self.frozen = True
 
+    def update_scan_channels(self, entry):
+        self.calls.append(("update_scan_channels", entry.name, entry.scan_channels))
+
     def last_report(self, name):
         return self.reports[name][-1]
 

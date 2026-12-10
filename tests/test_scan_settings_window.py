@@ -1,0 +1,253 @@
+"""The scan settings popup, in the Device Manager and in the main window's
+Scan Range window (phase 2 PR 7). Offscreen Qt with sim_device (declarative,
+declared maximum ranges) and mock_device (old-style). No hardware.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6 import QtWidgets
+
+from core.mainWindow import MainWindow
+from core.scan_info import ScanInfo
+from tests.test_device_manager_window import WindowTestCase
+from zcore.device_config import DeviceEntry, ScanChannels, ScanRange, load_device_config
+from zcore.scan_settings import ControlChannel, DeviceChannels, ReadoutChannel
+from zcore.session import DeviceStatus
+from zui.device_manager.scan_settings_popup import CONTROL, READOUT, ScanSettingsDialog
+
+CHANNELS = DeviceChannels(
+    controls=(ControlChannel("A", "V", (-10.0, 10.0), ""), ControlChannel("B")),
+    readouts=(ReadoutChannel("X", "V"), ReadoutChannel("Y")),
+)
+
+
+class PopupTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def dialog(self, **kwargs):
+        options = dict(scan_ranges={}, scan_channels=None)
+        options.update(kwargs)
+        dialog = ScanSettingsDialog("dev", CHANNELS, **options)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def ok_enabled(self, dialog):
+        return dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).isEnabled()
+
+    def test_shows_ticks_default_range_and_scan_range(self):
+        dialog = self.dialog(
+            scan_ranges={"A": ScanRange(None, 2.0)}, scan_channels=ScanChannels(control=("A",))
+        )
+        self.assertEqual(dialog.ticked_names(CONTROL), ("A",))
+        self.assertEqual(dialog.ticked_names(READOUT), ("X", "Y"))
+        table = dialog.control_table
+        self.assertEqual(table.item(0, 3).text(), "-10 to 10")
+        self.assertEqual(table.item(1, 3).text(), "not declared")
+        low, high = dialog.range_edits("A")
+        self.assertEqual((low.text(), high.text()), ("", "2"))
+        self.assertEqual(low.placeholderText(), "default")
+
+    def test_editing_ticks_and_ranges(self):
+        dialog = self.dialog()
+        dialog.set_tick(CONTROL, "B", False)
+        dialog.set_tick(READOUT, "Y", False)
+        dialog.set_range("A", "-1", "1")
+        self.assertEqual(dialog.scan_channels(), ScanChannels(control=("A",), readout=("X",)))
+        self.assertEqual(dialog.scan_ranges(), {"A": ScanRange(-1.0, 1.0)})
+        dialog.set_all_ticks(CONTROL, True)
+        dialog.set_all_ticks(READOUT, True)
+        dialog.set_range("A", "", "")
+        self.assertIsNone(dialog.scan_channels())
+        self.assertEqual(dialog.scan_ranges(), {})
+
+    def test_a_range_outside_the_maximum_range_blocks_ok(self):
+        dialog = self.dialog()
+        dialog.set_range("A", "-20", "")
+        self.assertIn("outside the maximum range", dialog.problem())
+        self.assertFalse(self.ok_enabled(dialog))
+        dialog.accept()
+        self.assertEqual(dialog.result(), 0)
+        dialog.set_range("A", "5", "1")
+        self.assertIn("above high bound", dialog.problem())
+        dialog.set_range("A", "1", "5")
+        self.assertEqual(dialog.problem(), "")
+        self.assertTrue(self.ok_enabled(dialog))
+
+    def test_ranges_of_channels_the_driver_lacks_are_kept(self):
+        dialog = self.dialog(scan_ranges={"gone": ScanRange(0.0, 1.0)})
+        self.assertIn("gone", dialog.note_label.text())
+        self.assertEqual(dialog.scan_ranges(), {"gone": ScanRange(0.0, 1.0)})
+
+    def test_read_only_modes(self):
+        ticks = ScanChannels(control=("A",))
+        dialog = self.dialog(scan_channels=ticks, ticks_editable=False, ranges_editable=False, note="busy")
+        with self.assertRaises(RuntimeError):
+            dialog.set_tick(CONTROL, "B", True)
+        with self.assertRaises(RuntimeError):
+            dialog.set_range("A", "0", "1")
+        self.assertTrue(dialog.range_edits("A")[0].isReadOnly())
+        self.assertEqual(dialog.scan_channels(), ticks)
+        self.assertIn("fixed after Enter ZMeter", dialog.note_label.text())
+
+    def test_a_device_whose_channels_cannot_be_read_keeps_its_values(self):
+        ticks = ScanChannels(control=("A",))
+        dialog = ScanSettingsDialog(
+            "dev", DeviceChannels(problem="boom"), scan_ranges={"A": ScanRange(0.0, 1.0)}, scan_channels=ticks
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("boom", dialog.note_label.text())
+        self.assertEqual(dialog.scan_channels(), ticks)
+        self.assertEqual(dialog.scan_ranges(), {"A": ScanRange(0.0, 1.0)})
+
+
+class DeviceManagerScanSettingsTests(WindowTestCase):
+    def edit_with(self, edit):
+        """Make the next popup run ``edit(dialog)`` and press OK."""
+
+        def run(dialog):
+            if isinstance(dialog, ScanSettingsDialog):
+                edit(dialog)
+                dialog.accept()
+                return dialog.result() == QtWidgets.QDialog.DialogCode.Accepted
+            return False
+
+        self.window.run_dialog = run
+
+    def test_declarative_channels_with_units_and_maximum_ranges(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        channels = self.start.channel_info("sim")
+        self.assertEqual(channels.control_names, ("channel_A", "channel_B", "ramp_channel_A", "ramp_channel_B"))
+        self.assertEqual(channels.control("channel_A"), ControlChannel("channel_A", "V", (-10.0, 10.0), ""))
+        self.assertIn("X", channels.readout_names)
+        self.assertEqual(
+            dict((r.name, r.unit) for r in channels.readouts)["temperature"], "K"
+        )
+        self.assertIn("spectrum", channels.readout_names)
+
+    def test_added_devices_take_the_channel_defaults(self):
+        self.make()
+        self.start.channel_defaults["mock_device"] = ScanChannels(control=("channel_A",))
+        self.session._channel_defaults["mock_device"] = ScanChannels(control=("channel_A",))
+        device = self.window.add("mock_device")
+        self.assertEqual(device.entry.scan_channels, ScanChannels(control=("channel_A",)))
+        self.assertEqual(
+            self.start.manager.snapshot().setter_filters["mock_device_0"], ("channel_A",)
+        )
+
+    def test_popup_changes_reach_the_manager_without_a_rebuild_and_are_saved(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.CONNECTED)
+        instance = self.start.manager.device_instance("sim")
+
+        def edit(dialog):
+            dialog.set_all_ticks(CONTROL, False)
+            dialog.set_tick(CONTROL, "channel_A", True)
+            dialog.set_range("channel_A", "-1", "")
+
+        self.edit_with(edit)
+        self.assertTrue(self.actions("sim").scan_button.isEnabled())
+        self.assertTrue(self.window.open_scan_settings("sim"))
+        entry = self.session.device("sim").entry
+        self.assertEqual(entry.scan_channels.control, ("channel_A",))
+        self.assertIsNone(entry.scan_channels.readout)
+        self.assertEqual(dict(entry.scan_ranges), {"channel_A": ScanRange(-1.0, None)})
+        self.assertIs(self.start.manager.device_instance("sim"), instance)
+        self.assertIs(self.session.device("sim").status, DeviceStatus.CONNECTED)
+        self.assertEqual(self.start.manager.snapshot().setter_filters["sim"], ("channel_A",))
+        self.app.processEvents()
+        self.assertIn("unsaved changes", self.window.file_label.text())
+        self.window.save()
+        saved = json.loads(self.working.read_text(encoding="utf-8"))["devices"][0]
+        self.assertEqual(saved["scan_channels"], {"control": ["channel_A"]})
+        self.assertEqual(saved["scan_ranges"], {"channel_A": [-1.0, None]})
+
+    def test_ticks_decide_the_main_window_channels_and_ranges_its_limits(self):
+        self.make([
+            DeviceEntry(
+                name="sim",
+                driver="sim_device",
+                address="SIM::A",
+                scan_channels=ScanChannels(control=("channel_A", "channel_B"), readout=("X",)),
+                scan_ranges={"channel_A": ScanRange(-1.0, 1.0)},
+            ),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ])
+        self.assertTrue(self.window.enter())
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        main = MainWindow(
+            info=ScanInfo,
+            save_path=data.name,
+            device_manager=self.start.manager,
+            device_session=self.session,
+            device_channels=self.start.channel_info,
+            device_config_path=self.working,
+        )
+        self.addCleanup(self.close_main, main)
+        self.assertEqual(sorted(main.setter_equipment_info["sim"]), ["channel_A", "channel_B"])
+        self.assertEqual(main.getter_equipment_info["sim"], ["X"])
+        self.assertIn("channel_A", main.setter_equipment_info["mock_device_0"])
+        limits = main.active_scan_range_limits
+        self.assertEqual(limits[("sim", "channel_A")], (-1.0, 1.0))
+        self.assertEqual(limits[("sim", "channel_B")], (-10.0, 10.0))  # the default range
+        self.assertNotIn(("sim", "ramp_channel_A"), limits)  # not used in scans
+        self.assertNotIn(("mock_device_0", "channel_A"), limits)  # nothing declared
+        self.assertEqual(main.channels_without_scan_limit(["sim_channel_B", "mock_device_0_channel_A"]),
+                         ["mock_device_0_channel_A"])
+        self.assertFalse(main.write_info(5.0, "sim_channel_A"))
+        self.assertIn("Denied write", main.scan_range_window.log_plainTextEdit.toPlainText())
+
+        # Scan Range window: ticks read-only, ranges saved to the working file.
+        ranges = main.scan_range_window
+        self.assertEqual(ranges.table.rowCount(), 2)
+        dialog = ranges.scan_settings_dialog("sim")
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.ticks_editable)
+        self.assertTrue(dialog.ranges_editable)
+        dialog.set_range("channel_A", "0", "2")
+        self.assertTrue(ranges.apply_scan_ranges("sim", dialog.scan_ranges()))
+        self.assertEqual(main.active_scan_range_limits[("sim", "channel_A")], (0.0, 2.0))
+        saved = load_device_config(self.working, self.window.drivers.values())
+        self.assertEqual(dict(saved.entry("sim").scan_ranges), {"channel_A": ScanRange(0.0, 2.0)})
+        self.assertEqual(saved.entry("sim").scan_channels, self.session.device("sim").entry.scan_channels)
+
+        # While a scan or the queue runs the popup is read-only and apply refuses.
+        with mock.patch.object(main.scanlist, "catalog_mutation_blockers", return_value=("scan running",)):
+            busy = ranges.scan_settings_dialog("sim")
+            self.addCleanup(busy.deleteLater)
+            self.assertFalse(busy.ranges_editable)
+            self.assertIn("scan running", busy.note_label.text())
+            self.assertIn("scan running", main.apply_session_scan_ranges("sim", {}))
+        self.assertEqual(main.active_scan_range_limits[("sim", "channel_A")], (0.0, 2.0))
+
+        # A failed save keeps the previous ranges everywhere.
+        with mock.patch.object(self.session, "save", side_effect=OSError("disk full")):
+            self.assertFalse(ranges.apply_scan_ranges("sim", {"channel_A": ScanRange(0.0, 3.0)}))
+        self.assertEqual(dict(self.session.device("sim").entry.scan_ranges), {"channel_A": ScanRange(0.0, 2.0)})
+        self.assertEqual(main.active_scan_range_limits[("sim", "channel_A")], (0.0, 2.0))
+        self.assertIn("disk full", ranges.log_plainTextEdit.toPlainText())
+
+    def close_main(self, main):
+        main.shutdown_session()
+        main.scanlist.hide()
+        main.scan_range_window.close()
+        main.hide()
+        main.deleteLater()
+        self.app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

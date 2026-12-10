@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
+from zcore.scan_settings import scan_limits
+from zcore.session import DeviceStatus
 from zui.device_log import append_device_log, configure_device_log
 
 from .device_catalog import (
@@ -20,6 +22,7 @@ from .device_catalog import (
     DeviceCatalogRollbackError,
     DeviceCatalogSnapshot,
 )
+from .device_management.channel_info import discover_logic_channels
 from .device_management.scan_range_limits import (
     SCAN_RANGE_CONFIG_FILENAME,
     parse_scan_range_entries,
@@ -105,6 +108,8 @@ class MainWindow(QtWidgets.QWidget):
         device_manager=None,
         startup_report=None,
         device_session=None,
+        device_channels=None,
+        device_config_path=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/mainwindow.ui", self)
@@ -116,6 +121,10 @@ class MainWindow(QtWidgets.QWidget):
         # The Session of a Device Manager start (ADR 005); None for the
         # workbook start. Its list is frozen; its statuses stay current.
         self.device_session = device_session
+        # Device Manager start: the scan channels of a device (scan settings
+        # popup) and the working file that scan range changes are saved to.
+        self.device_channels = device_channels
+        self.device_config_path = device_config_path
         if device_session is None:
             self._render_startup_report(startup_report)
         else:
@@ -213,7 +222,11 @@ class MainWindow(QtWidgets.QWidget):
         self.active_scan_range_limits = {}
         self._skip_next_scan_read_from_global_limit = False
         self._force_stop_requested = False
-        self.scan_range_limits_path = self._default_scan_range_limits_path()
+        self.scan_range_limits_path = (
+            self._default_scan_range_limits_path()
+            if device_session is None
+            else str(device_config_path or "")
+        )
         # Newest value of each channel written or read through write_info /
         # read_info (and the scan setup snapshots).
         self.channel_value_record = ChannelValueRecord()
@@ -273,11 +286,26 @@ class MainWindow(QtWidgets.QWidget):
         self.scanlist.setWindowTitle("Scan List")
         self.scan_list_button.clicked.connect(self.open_scan_list_window_clicked)
         self.scan_range_button.clicked.connect(self.open_scan_range_window_clicked)
-        self.scan_range_window = ScanRangeWindow(
-            limits_path=self.scan_range_limits_path,
-            on_reload_clicked=self.reload_scan_range_limits,
-            parent=None,
-        )
+        if device_session is None:
+            self.scan_range_window = ScanRangeWindow(
+                limits_path=self.scan_range_limits_path,
+                on_reload_clicked=self.reload_scan_range_limits,
+                parent=None,
+            )
+        else:
+            # Device Manager start: scan ranges live in the device config
+            # (ADR 005); the window lists the devices and opens each one's
+            # scan settings popup (ticks read-only after Enter ZMeter).
+            from zui.device_manager import ScanRangeListWindow
+
+            self.scan_range_window = ScanRangeListWindow(
+                device_session,
+                channel_info=self._session_device_channels,
+                busy=self._scan_range_change_blockers,
+                apply=self.apply_session_scan_ranges,
+                config_path=self.scan_range_limits_path,
+                parent=None,
+            )
         self.update_serial_counter()              # set it once on start-up
         self.reload_scan_range_limits()
 
@@ -873,7 +901,88 @@ class MainWindow(QtWidgets.QWidget):
         if hasattr(self, "scan_range_window"):
             self.scan_range_window.append_log(level, message)
 
+    def _session_device_channels(self, name):
+        if self.device_channels is None:
+            raise RuntimeError("no channel information for this start")
+        return self.device_channels(name)
+
+    def _scan_range_change_blockers(self):
+        """Why scan ranges cannot change now: a scan or the queue runs."""
+        scanlist = getattr(self, "scanlist", None)
+        blockers_getter = getattr(scanlist, "catalog_mutation_blockers", None)
+        if not callable(blockers_getter):
+            return ()
+        return tuple(str(blocker) for blocker in blockers_getter())
+
+    def apply_session_scan_ranges(self, name, scan_ranges):
+        """Store one device's scan ranges (Scan Range window of a Device
+        Manager start), save the working file and reload the limits scans
+        use. Returns an error text, or "" when stored. Refused while a scan
+        or the queue runs; a failed save restores the previous ranges."""
+        session = self.device_session
+        blockers = self._scan_range_change_blockers()
+        if blockers:
+            return f"a scan or the queue is running ({', '.join(blockers)})"
+        previous = session.device(name).entry
+        try:
+            session.set_scan_settings(
+                name, scan_ranges=scan_ranges, scan_channels=previous.scan_channels
+            )
+        except Exception as exc:  # SessionError: shown, nothing changed
+            return str(exc)
+        try:
+            session.save(self.device_config_path)
+        except Exception as exc:
+            session.set_scan_settings(
+                name,
+                scan_ranges=previous.scan_ranges,
+                scan_channels=previous.scan_channels,
+            )
+            message = f"[ScanRange] Could not save {self.device_config_path}: {exc}. The previous scan ranges of {name} stay."
+            self._log_scan_range("ERROR", message)
+            self.log_system_message("ERROR", message)
+            return f"could not save {self.device_config_path}: {exc}"
+        self._log_scan_range("INFO", f"[ScanRange] {name}: scan ranges changed and saved.")
+        self.reload_scan_range_limits()
+        return ""
+
+    def _reload_session_scan_limits(self):
+        """Limits of a Device Manager start: each control channel's scan
+        range, an empty side taken from the driver's maximum range."""
+        limits = {}
+        problems = []
+        for device in self.device_session.devices():
+            if device.entry.problem or device.status is DeviceStatus.BUILD_FAILED:
+                continue
+            try:
+                channels = self._session_device_channels(device.name)
+            except Exception as exc:
+                problems.append(f"{device.name}: {exc}")
+                continue
+            if channels.problem:
+                if device.entry.scan_ranges:
+                    problems.append(f"{device.name}: {channels.problem}")
+                continue
+            limits.update(scan_limits(device.entry, channels))
+        for problem in problems:
+            message = f"[ScanRange] Scan ranges not applied for {problem}"
+            self._log_scan_range("WARNING", message)
+            self.log_system_message("WARNING", message)
+        self.scan_range_limits = limits
+        self._refresh_active_scan_range_limits()
+        message = (
+            f"[ScanRange] {len(limits)} channel limit(s) from the device config "
+            f"and the drivers' maximum ranges; {len(self.active_scan_range_limits)} "
+            "active for the current device catalog."
+        )
+        self._set_scan_range_status(message)
+        self._log_scan_range("INFO", message)
+        self.log_system_message("INFO", message)
+        return True
+
     def reload_scan_range_limits(self):
+        if self.device_session is not None:
+            return self._reload_session_scan_limits()
         file_path = self.scan_range_limits_path
 
         try:
@@ -2095,84 +2204,18 @@ class MainWindow(QtWidgets.QWidget):
         *,
         device_generation=None,
     ):
-        get_variables = {}
-        set_variables = {}
-        logic = getattr(equipment, "logic", None)
-        if logic is None:
-            return set_variables, get_variables
-
-        for method_name in dir(logic):
-            if not method_name.startswith(("get_", "set_")):
-                continue
-            try:
-                static_member = inspect.getattr_static(logic, method_name)
-            except AttributeError:
-                continue
-            if isinstance(static_member, (staticmethod, classmethod)):
-                static_member = static_member.__func__
-            if not callable(static_member):
-                # Avoid evaluating properties and arbitrary descriptors merely
-                # because their names resemble scan channels.
-                continue
-            method = getattr(logic, method_name)
-            if not callable(method):
-                continue
-            if method_name.startswith("get_") and self._is_valid_getter(method):
-                get_variables[method_name[4:]] = self._bind_manager_device_call(
-                    equipment_label,
-                    device_generation,
-                    method,
-                )
-            elif method_name.startswith("set_") and self._is_valid_setter(method):
-                set_variables[method_name[4:]] = self._bind_manager_device_call(
-                    equipment_label,
-                    device_generation,
-                    method,
-                )
-        
+        setters, getters = discover_logic_channels(getattr(equipment, "logic", None))
+        set_variables = {
+            name: self._bind_manager_device_call(equipment_label, device_generation, method)
+            for name, method in setters.items()
+        }
+        get_variables = {
+            name: self._bind_manager_device_call(equipment_label, device_generation, method)
+            for name, method in getters.items()
+        }
         set_variables = self.filter_scan_channels(set_variables, requested_set_channels)
         get_variables = self.filter_scan_channels(get_variables, requested_get_channels)
         return set_variables, get_variables
-
-    def _is_valid_getter(self, method) -> bool:
-        signature = self._safe_signature(method)
-        if signature is None:
-            return False
-
-        positional_params = [
-            parameter
-            for parameter in signature.parameters.values()
-            if parameter.kind
-            in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            )
-        ]
-        has_varargs = any(
-            parameter.kind == inspect.Parameter.VAR_POSITIONAL
-            for parameter in signature.parameters.values()
-        )
-        return (not has_varargs) and len(positional_params) == 0
-
-    def _is_valid_setter(self, method) -> bool:
-        signature = self._safe_signature(method)
-        if signature is None:
-            return False
-
-        positional_params = [
-            parameter
-            for parameter in signature.parameters.values()
-            if parameter.kind
-            in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            )
-        ]
-        has_varargs = any(
-            parameter.kind == inspect.Parameter.VAR_POSITIONAL
-            for parameter in signature.parameters.values()
-        )
-        return (not has_varargs) and len(positional_params) == 1
 
     def _safe_signature(self, method):
         try:

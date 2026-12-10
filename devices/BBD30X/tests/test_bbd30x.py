@@ -313,9 +313,6 @@ class FakeKinesisRuntime:
 class ScanDiscoveryHarness:
     make_variables_dictionary = MainWindow.make_variables_dictionary
     _discover_variables_dictionary = MainWindow._discover_variables_dictionary
-    _is_valid_getter = MainWindow._is_valid_getter
-    _is_valid_setter = MainWindow._is_valid_setter
-    _safe_signature = MainWindow._safe_signature
     filter_scan_channels = MainWindow.filter_scan_channels
 
     @staticmethod

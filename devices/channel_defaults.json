@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "about": "Channels ticked 'Use in scans' when a device of this driver is added in the Device Manager. A driver that is not listed starts with every channel ticked. Seeded from the scan set/get columns of device_config.xlsx (phase 2 PR 7). ZMeter reads this file and never writes it.",
+  "drivers": {
+    "ni6423": {"control": ["AO0", "AO1"], "readout": ["AI9", "AI12", "counter0"]},
+    "attodry": {"control": ["T", "T_stable", "B", "B_stable"], "readout": ["T", "B"]},
+    "mc2000b": {"control": ["frequency", "phase"], "readout": ["frequency", "phase"]},
+    "spectraphysicsx3_laser": {"control": ["wavelength_stable", "shutter"], "readout": ["wavelength_stable", "shutter", "output_power_w"]},
+    "auto_focus": {"control": ["focus"], "readout": ["z", "focus_score", "run_key"]},
+    "arduino_steppers": {
+      "control": ["stepperA_angle", "stepperA_steps", "stepperA_speed_rpm", "stepperB_angle", "stepperB_steps", "stepperB_speed_rpm", "stepperC_angle", "stepperC_steps", "stepperC_speed_rpm"],
+      "readout": ["stepperA_angle", "stepperA_steps", "stepperA_speed_rpm", "stepperB_angle", "stepperB_steps", "stepperB_speed_rpm", "stepperC_angle", "stepperC_steps", "stepperC_speed_rpm"]
+    },
+    "auto_position": {"control": ["position"], "readout": ["x", "y", "shift_x", "shift_y", "correlation", "run_key"]},
+    "nema11_stepper": {"control": ["z_angle"], "readout": ["z_angle"]},
+    "andor": {"control": ["temperature", "exposure_time", "center_wavelength"], "readout": ["temperature", "exposure_time", "center_wavelength", "spectrum", "image"]}
+  }
+}

@@ -19,14 +19,16 @@ Rules:
   stop the others. A wrong instrument is left alone until its address
   changes or the operator chooses Connect anyway.
 * After ``freeze()`` the list is fixed: add, remove, rename, set address and
-  replace are refused. Connect and disconnect stay allowed.
+  replace are refused, and so is a change of the "Use in scans" ticks.
+  Connect, disconnect and scan range changes stay allowed.
 * A device that is connecting or connected must be disconnected before it is
   renamed or its address changes.
 * Status reports from the host may arrive on any thread. A report for an
   earlier connect or disconnect of the same device is ignored.
 
 Events go to one ``EventBus`` (``bus``): ``DeviceListChanged``,
-``DeviceStatusChanged``, ``SessionFrozen`` and ``LogEntry`` for failures the
+``DeviceStatusChanged``, ``ScanSettingsChanged``, ``SessionFrozen`` and
+``LogEntry`` for failures the
 operator should see. Each declarative device's Runner is built with the same
 bus, so the window and the panels see one stream, told apart by device name.
 """
@@ -35,7 +37,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -44,6 +46,8 @@ from typing import Any, Protocol
 from .device_config import (
     DeviceConfig,
     DeviceEntry,
+    ScanChannels,
+    ScanRange,
     default_device_name,
     new_name_problem,
     save_device_config,
@@ -97,6 +101,13 @@ class SessionFrozen:
     names: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ScanSettingsChanged:
+    """A device's scan ranges or "Use in scans" ticks changed."""
+
+    device: str
+
+
 class SessionError(RuntimeError):
     """An operation the Session refuses; nothing was changed."""
 
@@ -146,6 +157,10 @@ class SessionHost(Protocol):
 
     def freeze(self) -> None: ...
 
+    def update_scan_channels(self, entry: DeviceEntry) -> None:
+        """The entry's "Use in scans" ticks changed (before freeze). The
+        device is not rebuilt; its connection stays."""
+
 
 class _Item:
     __slots__ = ("entry", "status", "reason", "identity", "built", "attempt")
@@ -177,10 +192,19 @@ class Session:
     host may come from any thread.
     """
 
-    def __init__(self, host: SessionHost, *, bus: EventBus | None = None, drivers: Iterable[str] = ()):
+    def __init__(
+        self,
+        host: SessionHost,
+        *,
+        bus: EventBus | None = None,
+        drivers: Iterable[str] = (),
+        channel_defaults: Mapping[str, ScanChannels] | None = None,
+    ):
         self.host = host
         self.bus = bus if bus is not None else EventBus()
         self._drivers = frozenset(drivers)
+        # devices/channel_defaults.json: the ticks of a device when added.
+        self._channel_defaults = dict(channel_defaults or {})
         self._lock = threading.RLock()
         self._items: list[_Item] = []
         self._config = DeviceConfig()
@@ -266,7 +290,9 @@ class Session:
 
     def add(self, driver: str, *, name: str | None = None, address: Any = "") -> SessionDevice:
         """Add a device at the end of the list and build it. ``name``
-        defaults to ``<driver>_<n>`` with the smallest free ``n``."""
+        defaults to ``<driver>_<n>`` with the smallest free ``n``. Its
+        "Use in scans" ticks come from the channel defaults (every channel
+        when the driver has none)."""
         with self._operation():
             self._require_editable("add a device")
             if self._drivers and driver not in self._drivers:
@@ -277,7 +303,14 @@ class Session:
             problem = new_name_problem(name, taken)
             if problem:
                 raise SessionError(problem)
-            item = _Item(DeviceEntry(name=name, driver=driver, address=address))
+            item = _Item(
+                DeviceEntry(
+                    name=name,
+                    driver=driver,
+                    address=address,
+                    scan_channels=self._channel_defaults.get(driver),
+                )
+            )
             self._items.append(item)
             self._build(item)
             self._dirty = True
@@ -334,6 +367,39 @@ class Session:
                 return item.view()
             self._rebuild(item, replace(item.entry, address=address))
             self._dirty = True
+            view = item.view()
+        return view
+
+    def set_scan_settings(
+        self,
+        name: str,
+        *,
+        scan_ranges: Mapping[str, ScanRange],
+        scan_channels: ScanChannels | None,
+    ) -> SessionDevice:
+        """Set one device's scan ranges and "Use in scans" ticks (the scan
+        settings popup). The device is not rebuilt and stays connected.
+
+        After Enter ZMeter the ticks are fixed: a call that changes them is
+        refused; scan ranges may still change (the caller makes sure no scan
+        or queue runs)."""
+        with self._operation():
+            item = self._item(name)
+            self._require_valid(item, "given scan settings")
+            entry = item.entry
+            ticks_changed = scan_channels != entry.scan_channels
+            if ticks_changed and self._frozen:
+                raise SessionError(
+                    f"cannot change the 'Use in scans' ticks of {name}: they are fixed after Enter ZMeter"
+                )
+            new_entry = replace(entry, scan_ranges=dict(scan_ranges), scan_channels=scan_channels)
+            if new_entry == entry:
+                return item.view()
+            if ticks_changed and item.built:
+                self.host.update_scan_channels(new_entry)
+            item.entry = new_entry
+            self._dirty = True
+            self._emit(ScanSettingsChanged(name))
             view = item.view()
         return view
 
