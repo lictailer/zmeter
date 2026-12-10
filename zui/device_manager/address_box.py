@@ -4,7 +4,8 @@ Typing always works. The list shows the choices of
 ``zcore.device_config.address_choices``: a "Found" group (the last Search)
 and a "Known" group (devices/known_addresses.json), with their labels and
 marks. Group headers and patterns that matched nothing are shown but
-cannot be picked; picking a line puts only its address in the field.
+cannot be picked; picking a line puts only its address in the field. The
+mouse wheel never changes the address.
 """
 
 from __future__ import annotations
@@ -34,6 +35,12 @@ class AddressBox(QtWidgets.QComboBox):
         self._choices: tuple[AddressChoice, ...] = ()
         self.activated.connect(self._on_activated)
         self.lineEdit().editingFinished.connect(self._on_edited)
+        # The wheel never changes an address: scrolling the device table over
+        # this column must not pick another instrument's address.
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event):  # noqa: N802 - Qt name
+        event.ignore()  # the table scrolls instead
 
     @property
     def address(self) -> str:

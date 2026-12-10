@@ -318,11 +318,18 @@ class Session:
             view = item.view()
         return view
 
-    def remove(self, name: str) -> None:
-        """Tear the device down and drop it from the list."""
+    def remove(self, name: str, *, index: int | None = None) -> None:
+        """Tear the device down and drop it from the list. ``index`` (its
+        position) picks one of several entries with the same name: a bad
+        entry may repeat a valid entry's name."""
         with self._operation():
             self._require_editable("remove a device")
-            item = self._item(name)
+            if index is None:
+                item = self._item(name)
+            elif 0 <= index < len(self._items) and self._items[index].entry.name == name:
+                item = self._items[index]
+            else:
+                raise SessionError(f"no device named {name!r} at position {index}")
             self._items.remove(item)
             item.attempt += 1  # a late report for it is ignored
             self._terminate(item)
@@ -468,7 +475,10 @@ class Session:
         ``disconnected``. An outcome of an earlier Session connect or
         disconnect that arrives later is ignored."""
         with self._operation():
-            item = next((i for i in self._items if i.entry.name == name), None)
+            try:
+                item = self._item(name)
+            except SessionError:
+                return
             if item is None or not item.built or item.status is DeviceStatus.CONNECTING:
                 return
             if connected:
@@ -493,9 +503,14 @@ class Session:
         return tuple(item.entry.name for item in self._items)
 
     def _item(self, name: str) -> _Item:
-        for item in self._items:
-            if item.entry.name == name:
+        """The valid entry with ``name`` (names of valid entries are
+        unique), else the first bad entry with it."""
+        matches = [item for item in self._items if item.entry.name == name]
+        for item in matches:
+            if not item.entry.problem:
                 return item
+        if matches:
+            return matches[0]
         raise SessionError(f"no device named {name!r}")
 
     def _require_editable(self, what: str) -> None:

@@ -8,6 +8,7 @@ wrong or silent instrument.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import tempfile
@@ -234,6 +235,45 @@ class ListEditingTests(WindowTestCase):
         self.assertTrue(any("not registered" in line for line in self.window.log_lines()))
 
 
+    def test_remove_on_a_bad_entry_that_repeats_a_name_keeps_the_valid_device(self):
+        self.make()
+        path = Path(self.temp.name) / "list.json"
+        path.write_text(json.dumps({"schema_version": 1, "devices": [
+            {"name": "twin", "driver": "mock_device", "address": "MOCK::A"},
+            {"name": "twin", "driver": "mock_device", "address": "MOCK::B"},
+        ]}), encoding="utf-8")
+        self.assertTrue(self.window.load_path(path))
+        self.row("twin")
+        table = self.window.table
+        self.assertEqual(table.item(0, window_module.STATUS_COLUMN).text(), "Disconnected")
+        self.assertEqual(table.item(1, window_module.STATUS_COLUMN).text(), "Build failed")
+        self.assertEqual(table.cellWidget(0, window_module.ADDRESS_COLUMN).currentText(), "MOCK::A")
+        self.answers = [YES]
+        table.cellWidget(1, window_module.ACTIONS_COLUMN).remove_button.click()
+        devices = self.session.devices()
+        self.assertEqual([(d.name, d.address, d.status) for d in devices],
+                         [("twin", "MOCK::A", DeviceStatus.DISCONNECTED)])
+        self.assertIsNotNone(self.start.manager.device_instance("twin"))
+
+    def test_the_mouse_wheel_never_changes_an_address(self):
+        from PyQt6 import QtGui
+
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")],
+                  known={"sim_device": (KnownAddress("SIM::B", "bench"),)})
+        self.window._refresh_all_choices()
+        box = self.address_box("sim")
+        self.assertGreater(box.count(), 0)
+        event = QtGui.QWheelEvent(
+            QtCore.QPointF(5, 5), QtCore.QPointF(5, 5), QtCore.QPoint(0, 0), QtCore.QPoint(0, -120),
+            QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
+            QtCore.Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        QtWidgets.QApplication.sendEvent(box, event)
+        self.app.processEvents()
+        self.assertEqual(self.session.device("sim").address, "SIM::A")
+        self.assertEqual(box.currentText(), "SIM::A")
+
+
 class ConnectionTests(WindowTestCase):
     def test_connect_all_with_one_failing_device(self):
         self.make([
@@ -298,6 +338,32 @@ class ConnectionTests(WindowTestCase):
         self.start.host.probe_old_style()
         self.app.processEvents()
         self.assertEqual(self.session.device("old").status, DeviceStatus.CONNECTED_NOT_VERIFIED)
+
+    def test_a_flag_that_lags_behind_a_session_connect_is_not_read_as_disconnected(self):
+        registry = build_default_registry()
+        # A driver whose startup callback succeeds while its flag stays False.
+        registration = dataclasses.replace(
+            old_style_registration(), startup_connect=lambda _panel, _connection, _timeout: True
+        )
+        registry.register(registration)
+        self.make([DeviceEntry(name="old", driver="old_style")], registry=registry)
+        self.window.toggle_connection("old")
+        self.wait_status("old", DeviceStatus.CONNECTED_NOT_VERIFIED)
+        for _ in range(3):
+            self.start.host.probe_old_style()
+            self.app.processEvents()
+        self.assertEqual(self.session.device("old").status, DeviceStatus.CONNECTED_NOT_VERIFIED)
+
+    def test_an_event_of_a_torn_down_instance_is_not_applied_to_the_next(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        host = self.start.host
+        old_build = host._builds["sim"]
+        self.window.set_address("sim", "SIM::B")  # rebuilds the device
+        self.assertNotEqual(host._builds["sim"], old_build)
+        host._sig_observed.emit("sim", True, "ZMeter,SimDevice,SIM::A,1.0", old_build)
+        for _ in range(3):
+            self.app.processEvents()
+        self.assertEqual(self.session.device("sim").status, DeviceStatus.DISCONNECTED)
 
     def test_open_panel_shows_the_device_window(self):
         self.make([DeviceEntry(name="mock_device_0", driver="mock_device")])
