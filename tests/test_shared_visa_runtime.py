@@ -112,6 +112,76 @@ class VisaRuntimeTests(unittest.TestCase):
             worker.join(5)
         runtime.shutdown()
 
+    def test_shutdown_during_a_listing_closes_the_manager_after_it(self):
+        import threading
+
+        manager = FakeManager()
+        listing = threading.Event()
+        release = threading.Event()
+        closed_while_listing = []
+
+        def slow_list(query="?*::INSTR"):
+            listing.set()
+            release.wait(5)
+            closed_while_listing.append(manager.close_calls)
+            return ("GPIB0::1::INSTR",)
+
+        manager.list_resources = slow_list
+        runtime = VisaRuntime(manager_factory=lambda: manager)
+        results = []
+        worker = threading.Thread(target=lambda: results.append(runtime.list_resources()))
+        worker.start()
+        try:
+            self.assertTrue(listing.wait(5))
+            done = threading.Event()
+            threading.Thread(target=lambda: (runtime.shutdown(), done.set())).start()
+            self.assertTrue(done.wait(2), "shutdown waited for the listing")
+            self.assertEqual(manager.close_calls, 0)  # not closed under the listing
+            self.assertTrue(runtime.diagnostics["shutdown"])
+            self.assertEqual(runtime.diagnostics["listings_running"], 1)
+            with self.assertRaises(VisaRuntimeError):
+                runtime.list_resources()  # no new listing after shutdown
+        finally:
+            release.set()
+            worker.join(5)
+        self.assertEqual(closed_while_listing, [0])
+        self.assertEqual(results, [("GPIB0::1::INSTR",)])
+        self.assertEqual(manager.close_calls, 1)  # closed once, by the listing
+        runtime.shutdown()
+        self.assertEqual(manager.close_calls, 1)
+
+    def test_a_failed_listing_still_closes_a_manager_shut_down_meanwhile(self):
+        import threading
+
+        manager = FakeManager()
+        listing = threading.Event()
+        release = threading.Event()
+
+        def failing_list(query="?*::INSTR"):
+            listing.set()
+            release.wait(5)
+            raise OSError("VISA library error")
+
+        manager.list_resources = failing_list
+        runtime = VisaRuntime(manager_factory=lambda: manager)
+        errors = []
+
+        def run():
+            try:
+                runtime.list_resources()
+            except OSError as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(listing.wait(5))
+        runtime.shutdown()
+        self.assertEqual(manager.close_calls, 0)
+        release.set()
+        worker.join(5)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(manager.close_calls, 1)
+
     def test_a_stuck_manager_creation_does_not_block_shutdown(self):
         """The Windows hang of 2026-12-11: pyvisa.ResourceManager() never
         returned on a listing thread while shutdown() waited for the lock."""
