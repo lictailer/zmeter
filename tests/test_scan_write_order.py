@@ -82,7 +82,7 @@ _LOG_PREFIX = re.compile(r"^\d+ \d\d:\d\d:\d\d\.\d+ ")
 
 def make_scan_logic(window):
     """The scan engine as the scan window builds it."""
-    return ScanLogic(main_window=window)
+    return ScanLogic(channels=window.channel_service)
 
 
 def level(setters, values, getters=(), *, before=(), after=()):

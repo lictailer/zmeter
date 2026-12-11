@@ -12,7 +12,7 @@ import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
 from zcore.channels import WriteSource
-from zcore.channels.providers import LegacyProvider
+from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
 from zcore.channels.service import ChannelService
 from zcore.scan_settings import scan_limits
 from zcore.session import DeviceStatus
@@ -817,6 +817,10 @@ class MainWindow(QtWidgets.QWidget):
             resolve_device_label=self.resolve_device_label_for_channel,
         )
         self.update_artificial_channel_scan_info()
+        # Sweep-point writes and reads of the artificial channel (ADR 006).
+        self.channel_service.set_artificial_provider(
+            ArtificialScanProvider(self.artificial_channel_logic)
+        )
 
         self.artificial_channel_2d = ArtificialChannel2D(
             logic=self.artificial_channel_logic,
@@ -877,9 +881,6 @@ class MainWindow(QtWidgets.QWidget):
     def open_scan_range_window_clicked(self):
         self._show_and_focus_window(self.scan_range_window)
 
-    def mark_skip_next_scan_read_from_global_limit(self):
-        self.channel_service.mark_scan_limit_refusal()
-
     def should_abort_artificial_ramp(self) -> bool:
         return bool(getattr(self, "_force_stop_requested", False))
 
@@ -893,12 +894,6 @@ class MainWindow(QtWidgets.QWidget):
         if "_" in channel_name:
             return channel_name.rsplit("_", 1)[0]
         return channel_name
-
-    def consume_skip_read_for_scan_from_global_limit(self) -> bool:
-        return self.channel_service.consume_scan_limit_refusal()
-
-    def reset_skip_next_scan_read_from_global_limit(self) -> None:
-        self.channel_service.reset_scan_limit_refusal()
 
     def _set_scan_range_status(self, message):
         if hasattr(self, "scan_range_window"):
