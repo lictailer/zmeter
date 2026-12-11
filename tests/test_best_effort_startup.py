@@ -517,7 +517,8 @@ class LauncherStartupWindowTests(unittest.TestCase):
                 events.append("application")
 
             def arguments(self):
-                return ["zmeter"]
+                # The workbook start (phase 2 PR 8: the default is the Device Manager).
+                return ["zmeter", "--profile", "device_config.xlsx"]
 
             def processEvents(self):
                 events.append("process_events")
@@ -587,7 +588,7 @@ class LauncherStartupWindowTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "create_profile_session", create_session),
             mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
         ):
-            self.assertEqual(start_zmeter.main([]), 0)
+            self.assertEqual(start_zmeter.main(["--profile", "device_config.xlsx"]), 0)
 
         stages = [item[1] for item in events if isinstance(item, tuple)]
         self.assertEqual(

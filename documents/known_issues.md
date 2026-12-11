@@ -6,31 +6,32 @@ remain authoritative; close an item only with the validation named here.
 
 ## The device list is set before the Main Window opens
 
-- **Current behavior:** The device set is loaded from an Excel workbook at
-  start and stays fixed until ZMeter closes. The mock-only runtime add,
-  disconnect and remove was removed in v2 phase 2 (ADR 005). Device panels
-  still provide their own connect and disconnect controls.
-- **Impact:** Adding or removing a device needs a restart. Editing the workbook
-  during a session has no effect.
-- **Safe workaround:** Edit the selected workbook while ZMeter is closed and
-  restart with exactly the reviewed device set.
-- **Future fix:** The Device Manager window (ADR 005, phase 2 call 2) edits the
-  JSON device config before the Main Window opens.
+- **Current behavior:** The device list is edited in the Device Manager before
+  the Main Window opens and is fixed after Enter ZMeter (ADR 005, by design).
+  Device panels still provide their own connect and disconnect controls, and
+  scan ranges can still change in the Scan Range window.
+- **Impact:** Adding or removing a device, or changing which channels are used
+  in scans, needs a restart. Editing `config/device_config.json` during a
+  session has no effect.
+- **Safe workaround:** Close ZMeter, start it again and edit the list in the
+  Device Manager.
+- **Future fix:** None planned; a fixed list after Enter ZMeter is a settled
+  decision.
 - **Validation:** The Device Manager tests and the lab check named in the
   phase 2 plan.
 
 ## Real-device support is registered but not commissioned
 
 - **Current behavior:** Phase 1 and admitted Phase 2 real drivers are lazy and
-  startup-only. The root workbook contains the reviewed device rows and connection
-  addresses.
+  startup-only. The lab's device list and addresses are in its
+  `config/device_config.json` (imported from the root workbook on a first start).
 - **Impact:** Automated evidence proves configuration, laziness, adapters, and
   simulated behavior, not compatibility with a particular installation.
-- **Safe workaround:** Commission one device at a time from a reviewed workbook
-  using [hardware_safety.md](hardware_safety.md).
+- **Safe workaround:** Commission one device at a time (one device in the
+  Device Manager, connected by hand) using [hardware_safety.md](hardware_safety.md).
 - **Future fix:** Record exact installation-specific bench results and address
   the driver-family backlog in [device_status.md](device_status.md).
-- **Validation:** Exact commit/workbook/environment/runtime/model/limits, safe
+- **Validation:** Exact commit/device config/environment/runtime/model/limits, safe
   operation, cleanup, application close, and independently verified final state.
 
 ## Ongoing device packages are not production integrations

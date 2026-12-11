@@ -6,11 +6,9 @@ declared maximum ranges) and mock_device (old-style). No hardware.
 from __future__ import annotations
 
 import json
-import math
 import os
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -23,7 +21,14 @@ from tests.test_device_manager_window import WindowTestCase
 from zcore.device_config import DeviceEntry, ScanChannels, ScanRange, load_device_config
 from zcore.scan_settings import ControlChannel, DeviceChannels, ReadoutChannel
 from zcore.session import DeviceStatus
-from zui.device_manager.scan_settings_popup import CONTROL, READOUT, ScanSettingsDialog
+from zui.device_manager.scan_settings_popup import (
+    APPLY,
+    CONTROL,
+    DISCARD,
+    KEEP_EDITING,
+    READOUT,
+    ScanSettingsDialog,
+)
 
 CHANNELS = DeviceChannels(
     controls=(ControlChannel("A", "V", (-10.0, 10.0), ""), ControlChannel("B")),
@@ -100,6 +105,76 @@ class PopupTests(unittest.TestCase):
         self.assertTrue(dialog.range_edits("A")[0].isReadOnly())
         self.assertEqual(dialog.scan_channels(), ticks)
         self.assertIn("fixed after Enter ZMeter", dialog.note_label.text())
+
+    def test_set_all_to_default_empties_every_scan_range(self):
+        dialog = self.dialog(scan_ranges={"A": ScanRange(-1.0, 2.0), "B": ScanRange(0.0, None)})
+        self.assertTrue(dialog.default_button.isEnabled())
+        dialog.default_button.click()
+        for name in ("A", "B"):
+            self.assertEqual([edit.text() for edit in dialog.range_edits(name)], ["", ""])
+        self.assertEqual(dialog.scan_ranges(), {})
+        self.assertTrue(dialog.has_changes())
+        read_only = self.dialog(ranges_editable=False)
+        self.assertFalse(read_only.default_button.isEnabled())
+        with self.assertRaises(RuntimeError):
+            read_only.set_all_to_default()
+
+    def closing(self, dialog, answer):
+        """Close the popup with its close button; the unsaved-changes
+        question gets ``answer``. Returns the questions asked."""
+        asked = []
+
+        def ask(title, text, choices, default):
+            asked.append(title)
+            self.assertEqual(default, APPLY)
+            self.assertIn(answer, [key for key, _label in choices])
+            return answer
+
+        dialog.ask = ask
+        dialog.show()
+        self.app.processEvents()
+        dialog.close()
+        self.app.processEvents()
+        return asked
+
+    def test_closing_without_changes_asks_nothing(self):
+        dialog = self.dialog(scan_ranges={"A": ScanRange(0.0, 1.0)})
+        dialog.set_range("A", "0.5", "1")
+        dialog.set_range("A", "0", "1")  # back to what it opened with
+        self.assertEqual(self.closing(dialog, DISCARD), [])
+        self.assertEqual(dialog.result(), QtWidgets.QDialog.DialogCode.Rejected)
+
+    def test_closing_with_changes_asks_apply_discard_or_keep_editing(self):
+        dialog = self.dialog()
+        dialog.set_range("A", "-1", "1")
+        self.assertEqual(self.closing(dialog, KEEP_EDITING), ["Unsaved scan settings"])
+        self.assertTrue(dialog.isVisible())  # still open, the edit is still there
+        self.assertEqual(dialog.range_edits("A")[0].text(), "-1")
+
+        self.closing(dialog, APPLY)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result(), QtWidgets.QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.scan_ranges(), {"A": ScanRange(-1.0, 1.0)})
+
+        ticks = self.dialog()
+        ticks.set_tick(READOUT, "Y", False)
+        ticks.show()
+        ticks.ask = lambda *_args: DISCARD
+        ticks.reject()  # Cancel and Esc go the same way
+        self.assertFalse(ticks.isVisible())
+        self.assertEqual(ticks.result(), QtWidgets.QDialog.DialogCode.Rejected)
+
+    def test_apply_with_a_range_that_is_not_valid_keeps_the_popup_open(self):
+        dialog = self.dialog()
+        dialog.set_range("A", "-50", "1")  # outside the default range
+        self.closing(dialog, APPLY)
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("A:", dialog.problem_label.text())
+
+    def test_read_only_popup_never_asks(self):
+        dialog = self.dialog(ticks_editable=False, ranges_editable=False)
+        self.assertFalse(dialog.has_changes())
+        self.assertEqual(self.closing(dialog, DISCARD), [])
 
     def test_a_device_whose_channels_cannot_be_read_keeps_its_values(self):
         ticks = ScanChannels(control=("A",))

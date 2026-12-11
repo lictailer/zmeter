@@ -56,6 +56,10 @@ class VisaRuntime:
         self.backend = str(backend).strip()
         self._manager_factory = manager_factory
         self._manager: Any | None = None
+        # Set while one thread creates the ResourceManager. Creation runs
+        # outside ``_lock``: a VISA library that is slow or never returns
+        # must not block shutdown(), which only takes ``_lock``.
+        self._manager_creation: threading.Event | None = None
         self._leases: dict[str, VisaResourceLease | None] = {}
         self._lock = threading.RLock()
         self._shutdown = False
@@ -64,6 +68,7 @@ class VisaRuntime:
         owner_key = _required_text(owner, "VISA owner")
         raw_address = _required_text(address, "VISA address")
         address_key = self.normalize_address(raw_address)
+        manager = self._get_manager()
         with self._lock:
             self._require_active()
             if address_key in self._leases:
@@ -74,7 +79,7 @@ class VisaRuntime:
                 )
             self._leases[address_key] = None
             try:
-                resource = self._get_manager_locked().open_resource(raw_address, **kwargs)
+                resource = manager.open_resource(raw_address, **kwargs)
                 lease = VisaResourceLease(self, owner_key, address_key, resource)
                 self._leases[address_key] = lease
                 return lease
@@ -87,10 +92,9 @@ class VisaRuntime:
 
         The runtime lock is held only to get the manager, not during the
         enumeration: a slow or stuck VISA listing (the Device Manager's
-        Search) must not block opening, closing or shutdown."""
-        with self._lock:
-            self._require_active()
-            manager = self._get_manager_locked()
+        Search) must not block opening, closing or shutdown. Creating the
+        manager does not hold the lock either."""
+        manager = self._get_manager()
         try:
             resources = manager.list_resources(query)
         except TypeError:
@@ -111,6 +115,9 @@ class VisaRuntime:
             manager = self._manager
             self._manager = None
             self._shutdown = True
+            creation = self._manager_creation
+        if creation is not None:
+            creation.set()  # waiters see the shutdown; the creator closes its late manager
         _safe_close(manager)
 
     @property
@@ -128,15 +135,44 @@ class VisaRuntime:
     def normalize_address(address: str) -> str:
         return _required_text(address, "VISA address").upper()
 
-    def _get_manager_locked(self) -> Any:
-        if self._manager is not None:
-            return self._manager
+    def _get_manager(self) -> Any:
+        """Return the shared manager, creating it once without holding the
+        lock. Other callers wait for the one creation; shutdown() does not."""
+        while True:
+            with self._lock:
+                self._require_active()
+                if self._manager is not None:
+                    return self._manager
+                creation = self._manager_creation
+                creator = creation is None
+                if creator:
+                    creation = self._manager_creation = threading.Event()
+            if not creator:
+                creation.wait()
+                continue  # created, failed (try again) or shut down
+            try:
+                manager = self._create_manager()
+            except BaseException:
+                with self._lock:
+                    self._manager_creation = None
+                creation.set()
+                raise
+            with self._lock:
+                self._manager_creation = None
+                late = self._shutdown
+                if not late:
+                    self._manager = manager
+            creation.set()
+            if late:
+                _safe_close(manager)
+                raise VisaRuntimeError("VISA runtime has been shut down")
+            return manager
+
+    def _create_manager(self) -> Any:
         if self._manager_factory is not None:
-            self._manager = self._manager_factory(self.backend) if self.backend else self._manager_factory()
-        else:
-            import pyvisa
-            self._manager = pyvisa.ResourceManager(self.backend) if self.backend else pyvisa.ResourceManager()
-        return self._manager
+            return self._manager_factory(self.backend) if self.backend else self._manager_factory()
+        import pyvisa
+        return pyvisa.ResourceManager(self.backend) if self.backend else pyvisa.ResourceManager()
 
     def _release(self, address_key: str, resource: Any, lease: VisaResourceLease) -> None:
         try:

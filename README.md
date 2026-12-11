@@ -97,7 +97,7 @@ matching `*environment.yml`.
 
 ## Launching ZMeter
 
-The checked-in `device_config.xlsx` workbook is the default startup configuration. Review its `Devices` sheet before launching because enabled rows with `connect_on_start` set to `TRUE` request a connection.
+ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json` (not committed; one per machine). Nothing connects by itself: add or remove devices, pick addresses (Search lists what is plugged in and sends nothing), set scan settings, connect, then click **Enter ZMeter**. The list is saved automatically on Enter and on Quit, and is fixed after Enter.
 
 1. Activate `zmeter_Aug2026`.
 2. From the repository root, launch:
@@ -106,26 +106,25 @@ The checked-in `device_config.xlsx` workbook is the default startup configuratio
 python start_zmeter.py
 ```
 
-To select a different reviewed workbook, pass its repository-relative or absolute path explicitly:
+A first start without `config/device_config.json` offers to import `device_config.xlsx`, to load the list from a previous ZMeter folder, or to start with an empty list. `--profile <file>.json` uses another JSON file as the working file:
 
 ```powershell
-python start_zmeter.py --profile my-lab.xlsx
+python start_zmeter.py --profile config/device_config.example.json
 ```
 
-To try the Device Manager (the first window from phase 2 on, [ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json`, add `--device-manager`. A first start without that file offers the workbook import, a previous ZMeter folder or an empty list. `--profile <file>.json` uses another JSON file as the working file:
+The old workbook start is kept as the rollback for one stable tag and is then removed. It runs only when a workbook is named, and logs that it will be removed:
 
 ```powershell
-python start_zmeter.py --device-manager
-python start_zmeter.py --device-manager --profile config/device_config.example.json
+python start_zmeter.py --profile device_config.xlsx
 ```
 
-In that start each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the main window's Scan Range window changes scan ranges only, and saves them to the working file.
+In the Device Manager each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the main window's Scan Range window changes scan ranges only, and saves them to the working file.
 
-A missing, unreadable, or structurally invalid workbook fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
+A JSON device config that cannot be read, or that a newer ZMeter wrote, stops the start with a message and is never changed or replaced. A bad device entry does not stop the start; it is listed red. A missing, unreadable, or structurally invalid workbook (`--profile <file>.xlsx`) fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
 
 ## Configuring a laboratory setup
 
-Session configuration is selected by the validated `device_config.xlsx` workbook. Each device row includes:
+The device list is edited in the Device Manager and stored in `config/device_config.json` (see [ADR 005](documents/decisions/005-device-setup-and-json-config.md) for the file). The rest of this section describes the `device_config.xlsx` workbook of the old start (`--profile <file>.xlsx`), which the first start can import. Each device row includes:
 
 - a stable `id` and reviewed `driver` ID;
 - `enabled` and `connect_on_start` flags;
@@ -257,8 +256,8 @@ From the standalone installer repository, maintainers can run `python deploy_zme
 ## Project layout
 
 ```text
-start_zmeter.py                 Thin workbook-selecting application entry point
-device_config.xlsx              Default device configuration beside the launcher
+start_zmeter.py                 Thin entry point: the Device Manager start, or the old workbook start for --profile <file>.xlsx
+device_config.xlsx              Workbook of the old start; offered for import on a first start
 core/                           Scan UI, queue, execution, plotting, routing, and persistence
 core/device_management/         Workbook loading, reviewed registry, manager ownership
 core/shared_runtime/            Shared VISA/Kinesis ownership and local vendor manifests

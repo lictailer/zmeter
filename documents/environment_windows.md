@@ -125,19 +125,23 @@ Install only the components required by the selected workbook configuration. Dev
 
 ## Launch configuration
 
-Review the root `device_config.xlsx` workbook, including every `enabled` and `connect_on_start` value, then run:
+Run:
 
 ```powershell
 python start_zmeter.py
 ```
 
+ZMeter opens the Device Manager with `config/device_config.json`. Nothing connects until you click Connect or Connect all. A first start without that file offers to import the root `device_config.xlsx`, to load from a previous ZMeter folder, or to start with an empty list.
+
 ## Configuration and paths
 
-The default startup configuration is the root `device_config.xlsx`. Select another reviewed Excel workbook with `python start_zmeter.py --profile name.xlsx`. Relative workbook filenames resolve from the repository root. An invalid selected workbook fails without falling back to the default.
+The default startup configuration is `config/device_config.json` in the ZMeter folder (gitignored, one per machine; [ADR 005](decisions/005-device-setup-and-json-config.md)). `python start_zmeter.py --profile name.json` uses another JSON file as the working file. A JSON file that cannot be read, or that a newer ZMeter wrote, stops the start and is never changed. Scan ranges live in that file; `scan_range_limits.json` is read only by the old workbook start and the import.
 
-The workbook controls registered device labels, one text address per device, startup-connection policy, and optional channel filters. A code-reviewed registry entry controls actual construction, runtime injection, and lifecycle adaptation; disabled entries are never constructed. Initial data and PPT paths are `<repository>/data` and `<repository>/data/log.pptx`, with backup initially blank; the Main Window fields remain editable for the current session.
+The old workbook start runs only for `python start_zmeter.py --profile name.xlsx` and is removed after one stable tag. Relative filenames resolve from the repository root. An invalid selected workbook fails without falling back to the default.
 
-`scan_range_limits.json` is loaded from the repository root by default. Core UI files retain their repository/current-working-directory lookup, while device-package UI files resolve relative to their Python modules under `devices/`. The environment YAML contains a machine-specific exported `prefix`; Conda normally creates the named environment from `name`, and maintainers should review/remove hardcoded export prefixes when regenerating the file.
+The workbook of the old start controls registered device labels, one text address per device, startup-connection policy, and optional channel filters. A code-reviewed registry entry controls actual construction, runtime injection, and lifecycle adaptation; disabled entries are never constructed. Initial data and PPT paths are `<repository>/data` and `<repository>/data/log.pptx`, with backup initially blank; the Main Window fields remain editable for the current session.
+
+In the old workbook start, `scan_range_limits.json` is loaded from the repository root. Core UI files retain their repository/current-working-directory lookup, while device-package UI files resolve relative to their Python modules under `devices/`. The environment YAML contains a machine-specific exported `prefix`; Conda normally creates the named environment from `name`, and maintainers should review/remove hardcoded export prefixes when regenerating the file.
 
 Shared Kinesis does not use an environment variable, global `PATH` mutation,
 Program Files fallback, or device-local DLL search. The tracked

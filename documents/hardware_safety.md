@@ -148,12 +148,14 @@ The user reviews and executes this checklist. The agent records the result only 
 ## Post-restructure user bench plan
 
 The registry recognizes the startup-only real drivers listed in
-[device_status.md](device_status.md), but their presence in `device_config.xlsx`
-is not hardware approval. The user adapts and executes the instrument-specific
-checklist above with exactly one real device enabled in a reviewed workbook and
-`connect_on_start=FALSE` for first commissioning.
+[device_status.md](device_status.md), but their presence in the Device
+Manager's Add list or in `device_config.xlsx` is not hardware approval. The user
+adapts and executes the instrument-specific checklist above with exactly one
+real device in the Device Manager's list for first commissioning. Nothing
+connects until the operator clicks Connect (the old workbook start: one
+enabled row with `connect_on_start=FALSE`).
 
-Record the exact deployed Git commit, selected workbook and workbook hash, maintained Python environment/interpreter, vendor SDK/runtime version, device model/firmware/interface, approved limits, and initial physical state.
+Record the exact deployed Git commit, the device config (or selected workbook) and its hash, maintained Python environment/interpreter, vendor SDK/runtime version, device model/firmware/interface, approved limits, and initial physical state.
 
 After the established read-only, smallest-safe-operation, stop, and force-stop checks, close the entire application and independently verify the final physical/device state. Preserve the observed logs and results, pass/fail decision, limitations, and follow-up against that exact model, configuration, and operation. Hardware evidence supplied later by the user belongs in the restructure progress log's user-hardware-result template.
 

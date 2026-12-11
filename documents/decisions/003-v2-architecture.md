@@ -100,7 +100,6 @@ still forbidden.
 | `mockDevice` imports its simulator from `devices/sim_device/simulator.py` (the simulator moved there in phase 1; rule 5 of `tests/test_layering.py` does not apply to the old-style `mockDevice`) | One simulated instrument for the legacy mock and `sim_device`, so the phase 1 parity tests compare the same readings | Removed with `mockDevice` at the end of phase 5 |
 | `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed with the Excel loader (phase 2 call 5) |
 | Workbook start: `--profile <file>.xlsx`, the Excel loader (`core/device_management/config.py`), the `scan_range_limits.json` reader and the Excel import into the JSON device config ([ADR 005](005-device-setup-and-json-config.md)) | An old setup can still start, and the lab's workbook can be imported, after the Device Manager becomes the default start | Removed one stable tag after the phase 2 default switch (phase 2 call 5) |
-| `--device-manager` launch flag | Reach the Device Manager before it is the default start | Removed at the phase 2 default switch (phase 2 PR 8) |
 | "Connected (not verified)" status from polling an old-style driver's `is_connected` flag, and terminate-and-rebuild for its address change | Show a status for drivers that have no `identify()` yet | Removed at the end of phase 5 (all devices migrated) |
 
 Adding a transition interface requires amending this ADR with its removal

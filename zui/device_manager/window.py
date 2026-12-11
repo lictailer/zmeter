@@ -12,10 +12,14 @@ only ``zcore`` and Qt; the start code injects what needs ``core``:
 * ``channel_info(name)``: the ``DeviceChannels`` of a built device, for its
   scan settings popup ("Use in scans" ticks and scan ranges).
 
-Working-file model: ``working_path`` is the file that Save and the automatic
-save on Enter ZMeter write. Load... only reads the chosen file and replaces
-the list; Save as... writes a copy. Quit asks Save / Discard / Cancel when
-the list has unsaved changes.
+Working-file model: ``working_path`` is the file that the automatic saves
+on Enter ZMeter and on Quit write; there is no Save button. Load... only
+reads the chosen file and replaces the list (it asks Save / Discard / Cancel
+first when the list has unsaved changes); Save as... writes a copy.
+
+Names can be edited in the table (double-click) until Enter ZMeter. A name
+that is not valid or that repeats another name is marked red, while it is
+typed and in rows loaded from a file.
 
 Enter ZMeter saves, freezes the Session and emits ``entered``; the start
 code builds the main window from the same devices. It connects nothing and
@@ -26,10 +30,11 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 from zcore.device_config import (
     DeviceConfigFileError,
@@ -40,6 +45,8 @@ from zcore.device_config import (
     address_choices,
     default_address,
     load_device_config,
+    loaded_name_problem,
+    new_name_problem,
     save_device_config,
 )
 from zcore.events import LogEntry
@@ -76,8 +83,43 @@ RENAME_WARNING = (
 )
 
 
+BAD_NAME_BACKGROUND = "#ffd6d6"
+
+# Starting widths in pixels; the operator can still drag them. The address
+# column takes the spare width.
+COLUMN_WIDTHS = {NAME_COLUMN: 190, DRIVER_COLUMN: 150, IDENTITY_COLUMN: 200}
+
+
 def _status_text(status: str) -> str:
     return status[:1].upper() + status[1:] if status else ""
+
+
+class _NameDelegate(QtWidgets.QStyledItemDelegate):
+    """The name editor: marks a name that is not valid or already used red
+    while it is typed and shows the reason in the window."""
+
+    def __init__(self, window: "DeviceManagerWindow"):
+        super().__init__(window.table)
+        # A weak reference: a strong one would make the window part of a
+        # reference cycle that the garbage collector may clear in any order.
+        self._window = weakref.ref(window)
+
+    def createEditor(self, parent, option, index):  # noqa: N802 - Qt name
+        editor = QtWidgets.QLineEdit(parent)
+        old = index.data(QtCore.Qt.ItemDataRole.UserRole)
+        window = self._window
+
+        def check(text, editor=editor):
+            if window() is not None:
+                window().check_name_edit(editor, old, text)
+
+        def clear(*_args):
+            if window() is not None:
+                window().show_name_problem("")
+
+        editor.textChanged.connect(check)
+        editor.destroyed.connect(clear)
+        return editor
 
 
 class _RowActions(QtWidgets.QWidget):
@@ -161,14 +203,16 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.connect_all_button = QtWidgets.QPushButton("Connect all", central)
         self.disconnect_all_button = QtWidgets.QPushButton("Disconnect all", central)
         self.load_button = QtWidgets.QPushButton("Load…", central)
-        self.save_button = QtWidgets.QPushButton("Save", central)
         self.save_as_button = QtWidgets.QPushButton("Save as…", central)
+        self.save_as_button.setToolTip(
+            "Write a copy. The device list itself is saved automatically on Enter ZMeter and on Quit."
+        )
         self.enter_button = QtWidgets.QPushButton("Enter ZMeter", central)
         self.enter_button.setDefault(True)
         self.quit_button = QtWidgets.QPushButton("Quit", central)
         for button in (
             self.add_button, self.search_button, self.connect_all_button, self.disconnect_all_button,
-            self.load_button, self.save_button, self.save_as_button,
+            self.load_button, self.save_as_button,
         ):
             bar.addWidget(button)
         bar.addStretch(1)
@@ -191,10 +235,13 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked
             | QtWidgets.QAbstractItemView.EditTrigger.EditKeyPressed
         )
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(IDENTITY_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.setItemDelegateForColumn(NAME_COLUMN, _NameDelegate(self))
         self.table.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.table, 3)
+        self.name_problem_label = QtWidgets.QLabel(central)
+        self.name_problem_label.setStyleSheet("color: #b00020;")
+        self.name_problem_label.setVisible(False)
+        layout.addWidget(self.name_problem_label)
 
         self.log = QtWidgets.QPlainTextEdit(central)
         configure_device_log(self.log, visible_lines=6)
@@ -206,7 +253,6 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.connect_all_button.clicked.connect(self.connect_all)
         self.disconnect_all_button.clicked.connect(self.disconnect_all)
         self.load_button.clicked.connect(self.load)
-        self.save_button.clicked.connect(self.save)
         self.save_as_button.clicked.connect(self.save_as)
         self.enter_button.clicked.connect(self.enter)
         self.quit_button.clicked.connect(self.request_quit)
@@ -287,13 +333,46 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 self.table.setCellWidget(row, ACTIONS_COLUMN, actions)
             for row, device in enumerate(devices):
                 self._show_device(device, row)
-            self.table.resizeColumnsToContents()
-            self.table.horizontalHeader().setSectionResizeMode(
-                IDENTITY_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch
-            )
+            self._lay_out_columns()
         finally:
             self._updating = False
         self._refresh_controls()
+
+    def _lay_out_columns(self) -> None:
+        self.table.resizeColumnsToContents()
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(ADDRESS_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        for column, width in COLUMN_WIDTHS.items():
+            header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(column, width)
+
+    def name_problem(self, device: SessionDevice) -> str:
+        """Why the row's name is marked red: not a valid name, or a bad
+        entry that repeats another row's name. Empty when the name is fine."""
+        problem = loaded_name_problem(device.name)
+        if problem:
+            return problem
+        if device.entry.problem:
+            same = sum(1 for other in self.session.devices() if other.name == device.name)
+            if same > 1:
+                return f"the name {device.name!r} is used by another device"
+        return ""
+
+    def check_name_edit(self, editor: QtWidgets.QLineEdit, old: str, text: str) -> str:
+        """Mark the name being typed; returns the problem or ""."""
+        text = text.strip()
+        problem = "" if text == old else new_name_problem(text, [n for n in self.session.names if n != old])
+        editor.setStyleSheet(f"background: {BAD_NAME_BACKGROUND};" if problem else "")
+        editor.setToolTip(problem)
+        self.show_name_problem(f"Name: {problem}" if problem else "")
+        return problem
+
+    def show_name_problem(self, text: str) -> None:
+        try:
+            self.name_problem_label.setText(text)
+            self.name_problem_label.setVisible(bool(text))
+        except RuntimeError:  # the window is being deleted
+            pass
 
     def _show_device(self, device: SessionDevice, row: int | None = None) -> None:
         if row is None:
@@ -312,12 +391,25 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             name_item.setFlags(
                 flags | QtCore.Qt.ItemFlag.ItemIsEditable if editable else flags & ~QtCore.Qt.ItemFlag.ItemIsEditable
             )
-            name_item.setToolTip("Double-click to rename" if editable else "")
+            name_problem = self.name_problem(device)
+            if name_problem:
+                name_item.setBackground(QtGui.QColor(BAD_NAME_BACKGROUND))
+                name_item.setToolTip(f"{name_problem}. Remove this row, or fix the name in the file and load it again.")
+            else:
+                name_item.setBackground(QtGui.QBrush())
+                if editable:
+                    name_item.setToolTip("Double-click to rename")
+                elif valid and not frozen:
+                    name_item.setToolTip("Disconnect the device to rename it")
+                else:
+                    name_item.setToolTip("")
             info = self.drivers.get(device.driver)
             driver_item = self.table.item(row, DRIVER_COLUMN)
             driver_item.setText(device.driver or "?")
             driver_item.setToolTip(info.address_hint if info else "")
-            self.table.item(row, IDENTITY_COLUMN).setText(device.identity)
+            identity_item = self.table.item(row, IDENTITY_COLUMN)
+            identity_item.setText(device.identity)
+            identity_item.setToolTip(device.identity)  # the column is narrow
             status_item = self.table.item(row, STATUS_COLUMN)
             status_item.setText(_status_text(device.status.value))
             status_item.setToolTip(device.reason)
@@ -348,7 +440,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         searching = self._search_thread is not None
         self.search_button.setEnabled(self._search is not None and not searching and not frozen)
         self.search_button.setText("Searching…" if searching else "Search")
-        dirty = " (unsaved changes)" if self.session.dirty else ""
+        dirty = " (unsaved changes; saved on Enter ZMeter or Quit)" if self.session.dirty else ""
         self.file_label.setText(f"Working file: {self.working_path}{dirty}")
 
     def _choices_for(self, device: SessionDevice):
@@ -446,14 +538,6 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         """Remove ``name``; ``index`` is its row, so a bad entry that repeats
         a valid entry's name is removed, not the valid device."""
         if self.session.frozen:
-            return
-        answer = self.ask(
-            "Remove device",
-            f"Remove {name} from the device list? It is disconnected and torn down; its scan settings are lost.",
-            ((YES, "Remove"), (CANCEL, "Cancel")),
-            CANCEL,
-        )
-        if answer != YES:
             return
         before = len(self.session.names)
         self._run(f"Remove {name}", lambda: self.session.remove(name, index=index))
@@ -806,11 +890,19 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         return True
 
     def request_quit(self) -> bool:
-        """Quit ZMeter from the Device Manager. False when cancelled."""
+        """Save the list and quit ZMeter from the Device Manager. When the
+        save fails it asks whether to quit anyway. False when cancelled."""
         if self._entered or self._quitting:
             return True
-        if not self._confirm_discard("quit"):
-            return False
+        if self.session.dirty and not self.save():
+            answer = self.ask(
+                "Could not save",
+                f"The device list could not be saved to {self.working_path} (see the log).\n\nQuit without saving?",
+                ((YES, "Quit without saving"), (CANCEL, "Cancel")),
+                CANCEL,
+            )
+            if answer != YES:
+                return False
         self._quitting = True
         self._bridge.close()
         self.quit_requested.emit()

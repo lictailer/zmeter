@@ -9,8 +9,10 @@ manager-owned devices and shared runtimes, transactional catalogs, the flat
 `devices/` namespace, and the Main Window System Log. The mock-only runtime
 add, disconnect and remove was removed in v2 phase 2 (ADR 005).
 
-The checked default is the root `device_config.xlsx` workbook. It is the single
-active startup configuration and may contain enabled real-device rows.
+The default start is the Device Manager with `config/device_config.json`
+(phase 2 PR 8, ADR 005). The root `device_config.xlsx` workbook is the old
+start's configuration (`--profile device_config.xlsx`, kept for one stable tag)
+and may contain enabled real-device rows.
 
 ## Completed reconstruction work
 

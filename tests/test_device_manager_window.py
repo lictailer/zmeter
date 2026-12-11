@@ -19,7 +19,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 import start_zmeter
 from core.device_management.device_manager_start import DeviceManagerStart
@@ -27,7 +27,7 @@ from core.device_management.models import DriverConfigSpec
 from core.device_management.registry import DriverRegistration, build_default_registry
 from core.mainWindow import MainWindow
 from core.scan_info import ScanInfo
-from core.shared_runtime import RuntimeServices
+from tests.offline_visa import offline_runtime_services
 from zcore.device_config import (
     DeviceConfig,
     DeviceEntry,
@@ -39,7 +39,7 @@ from zcore.device_config import (
 from zcore.session import DeviceStatus
 from zui.device_manager import window as window_module
 from zui.device_manager.add_dialog import AddDeviceDialog
-from zui.device_manager.window import CANCEL, DISCARD, EMPTY, IMPORT, PREVIOUS, SAVE, YES
+from zui.device_manager.window import CANCEL, EMPTY, IMPORT, PREVIOUS, SAVE, YES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WAIT_S = 5.0
@@ -87,7 +87,8 @@ class WindowTestCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.working = Path(self.temp.name) / "config" / "device_config.json"
-        self.services = RuntimeServices()
+        # Real sr860 panels list VISA when built; never reach the VISA library.
+        self.services = offline_runtime_services()
         self.addCleanup(self.services.shutdown)
         self.search = search or FakeSearch()
         self.start = DeviceManagerStart(
@@ -169,10 +170,8 @@ class ListEditingTests(WindowTestCase):
         self.assertIsNone(self.window.add("mock_device", name="sim_device_0"))
         self.assertEqual(self.session.names, ("sim_device_0", "sim_device_1"))
         self.assertTrue(any("already used" in line for line in self.window.log_lines()))
-        self.window.remove_device("sim_device_0")  # the prompt's default is Cancel
-        self.assertEqual(self.session.names, ("sim_device_0", "sim_device_1"))
-        self.answers = [YES]
-        self.window.remove_device("sim_device_0")
+        self.actions("sim_device_0").remove_button.click()  # no question
+        self.assertEqual(self.questions, [])
         self.assertEqual(self.session.names, ("sim_device_1",))
         self.assertEqual(self.window.add("sim_device", address="SIM::C").name, "sim_device_0")
         self.app.processEvents()
@@ -209,6 +208,58 @@ class ListEditingTests(WindowTestCase):
         item.setText("mock_device_0")
         self.assertEqual(self.session.names, ("lockin", "mock_device_0"))
         self.assertEqual(self.cell("lockin", window_module.NAME_COLUMN), "lockin")
+
+    def test_a_name_that_is_used_or_not_valid_is_marked_while_typed(self):
+        self.make([
+            DeviceEntry(name="lockin", driver="sim_device", address="SIM::A"),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ])
+        table = self.window.table
+        item = table.item(self.row("lockin"), window_module.NAME_COLUMN)
+        self.assertTrue(item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
+        self.assertEqual(item.toolTip(), "Double-click to rename")
+        delegate = table.itemDelegateForColumn(window_module.NAME_COLUMN)
+        editor = delegate.createEditor(table.viewport(), QtWidgets.QStyleOptionViewItem(), table.indexFromItem(item))
+        label = self.window.name_problem_label
+        for text, problem in (
+            ("mock_device_0", "already used"),
+            ("2nd", "must start with a letter"),
+            ("lock in", "must start with a letter"),
+            ("lockin", ""),
+            ("lockin_2", ""),
+        ):
+            editor.setText(text)
+            if problem:
+                self.assertIn(problem, label.text(), text)
+                self.assertFalse(label.isHidden(), text)
+                self.assertIn(window_module.BAD_NAME_BACKGROUND, editor.styleSheet())
+            else:
+                self.assertTrue(label.isHidden(), text)
+                self.assertEqual(editor.styleSheet(), "")
+        editor.setText("2nd")
+        editor.deleteLater()
+        self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents)
+        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertTrue(label.isHidden())  # the mark goes with the editor
+
+    def test_a_connected_device_says_how_to_rename_it(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.CONNECTED)
+        item = self.window.table.item(self.row("sim"), window_module.NAME_COLUMN)
+        self.assertFalse(item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
+        self.assertEqual(item.toolTip(), "Disconnect the device to rename it")
+
+    def test_name_and_driver_columns_are_wide_and_identity_is_not_stretched(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        header = self.window.table.horizontalHeader()
+        for column, width in window_module.COLUMN_WIDTHS.items():
+            self.assertEqual(self.window.table.columnWidth(column), width)
+            self.assertEqual(header.sectionResizeMode(column), QtWidgets.QHeaderView.ResizeMode.Interactive)
+        self.assertEqual(
+            header.sectionResizeMode(window_module.ADDRESS_COLUMN), QtWidgets.QHeaderView.ResizeMode.Stretch
+        )
+        self.assertGreater(window_module.COLUMN_WIDTHS[window_module.NAME_COLUMN], 150)
 
     def test_address_change_while_disconnected_and_locked_while_connected(self):
         self.make([DeviceEntry(name="sim_device_0", driver="sim_device", address="SIM::A")])
@@ -248,7 +299,11 @@ class ListEditingTests(WindowTestCase):
         self.assertEqual(table.item(0, window_module.STATUS_COLUMN).text(), "Disconnected")
         self.assertEqual(table.item(1, window_module.STATUS_COLUMN).text(), "Build failed")
         self.assertEqual(table.cellWidget(0, window_module.ADDRESS_COLUMN).currentText(), "MOCK::A")
-        self.answers = [YES]
+        # The bad row is marked red; the valid one is not.
+        red = QtGui.QColor(window_module.BAD_NAME_BACKGROUND)
+        self.assertEqual(table.item(1, window_module.NAME_COLUMN).background().color(), red)
+        self.assertIn("used by another device", table.item(1, window_module.NAME_COLUMN).toolTip())
+        self.assertNotEqual(table.item(0, window_module.NAME_COLUMN).background().color(), red)
         table.cellWidget(1, window_module.ACTIONS_COLUMN).remove_button.click()
         devices = self.session.devices()
         self.assertEqual([(d.name, d.address, d.status) for d in devices],
@@ -450,28 +505,50 @@ class FileTests(WindowTestCase):
         self.assertEqual(load_device_config(copy.with_suffix(".json"), self.window.drivers.values()).names, ("only",))
         self.assertTrue(self.session.dirty)  # Save as writes a copy only
 
-    def test_unsaved_changes_prompt_before_load_and_quit(self):
+    def test_there_is_no_save_button(self):
+        self.make()
+        self.assertFalse(hasattr(self.window, "save_button"))
+        texts = [button.text() for button in self.window.findChildren(QtWidgets.QPushButton)]
+        self.assertNotIn("Save", texts)
+        self.assertIn("Save as…", texts)
+        self.window.add("mock_device")
+        self.assertIn("saved on Enter ZMeter or Quit", self.window.file_label.text())
+
+    def test_unsaved_changes_prompt_before_load(self):
+        self.make()
+        self.window.add("mock_device")
+        self.window.choose_open_file = lambda *_: ""
+        self.answers = [CANCEL]
+        self.assertFalse(self.window.load())
+        self.assertEqual(self.questions, ["Unsaved changes"])
+        self.answers = [SAVE]
+        self.assertFalse(self.window.load())  # saved, then no file was chosen
+        self.assertFalse(self.session.dirty)
+
+    def test_quit_saves_without_asking(self):
         self.make()
         self.window.add("mock_device")
         quits = []
         self.window.quit_requested.connect(lambda: quits.append(True))
-        self.window.choose_open_file = lambda *_: ""
-        self.answers = [CANCEL]
-        self.assertFalse(self.window.load())
-        self.answers = [CANCEL]
-        self.assertFalse(self.window.request_quit())
-        self.assertEqual(quits, [])
-        self.answers = [SAVE]
         self.assertTrue(self.window.request_quit())
+        self.assertEqual(self.questions, [])
         self.assertEqual(quits, [True])
         self.assertEqual(load_device_config(self.working, self.window.drivers.values()).names, ("mock_device_0",))
 
-    def test_quit_discard_does_not_write(self):
+    def test_quit_when_the_save_fails_asks_first(self):
         self.make()
         self.window.add("mock_device")
-        self.answers = [DISCARD]
+        self.working.mkdir(parents=True)  # a folder in the way: the save fails
+        quits = []
+        self.window.quit_requested.connect(lambda: quits.append(True))
+        self.answers = [CANCEL]
+        self.assertFalse(self.window.request_quit())
+        self.assertEqual(self.questions, ["Could not save"])
+        self.assertEqual(quits, [])
+        self.answers = [YES]
         self.assertTrue(self.window.request_quit())
-        self.assertFalse(self.working.exists())
+        self.assertEqual(quits, [True])
+        self.assertTrue(self.working.is_dir())
 
     def test_excel_import_and_first_start_choices(self):
         from tests.excel_config_fixture import write_test_device_config
@@ -559,7 +636,7 @@ class StartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             working = Path(directory) / "device_config.json"
             working.write_text(json.dumps(config), encoding="utf-8")
-            options = start_zmeter._parse_launch_options(["--device-manager", "--profile", str(working)])
+            options = start_zmeter._parse_launch_options(["--profile", str(working)])
             captured = {}
             original = DeviceManagerStart.create_window
 
@@ -603,24 +680,84 @@ class StartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             working = Path(directory) / "device_config.json"
             working.write_text('{"schema_version": 99, "devices": []}', encoding="utf-8")
-            options = start_zmeter._parse_launch_options(["--device-manager", "--profile", str(working)])
+            options = start_zmeter._parse_launch_options(["--profile", str(working)])
             with mock.patch.object(QtWidgets.QMessageBox, "critical") as critical:
                 code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
             self.assertEqual(code, 2)
             critical.assert_called_once()
             self.assertEqual(working.read_text(encoding="utf-8"), '{"schema_version": 99, "devices": []}')
 
+    def first_start_choices(self, workbook_exists):
+        """Start with no working file; return the choices of the first-start
+        question, then Quit."""
+        seen = {}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            workbook = folder / "device_config.xlsx"
+            if workbook_exists:
+                from tests.excel_config_fixture import write_test_device_config
+
+                write_test_device_config(workbook)
+
+            def ask(window, title, text, choices, default):
+                seen["title"] = title
+                seen["choices"] = [key for key, _label in choices]
+                seen["default"] = default
+                QtCore.QTimer.singleShot(0, window.request_quit)
+                return EMPTY
+
+            options = start_zmeter._parse_launch_options(["--profile", str(folder / "config" / "device_config.json")])
+            with mock.patch.object(start_zmeter, "DEFAULT_PROFILE_PATH", workbook), \
+                    mock.patch.object(window_module.DeviceManagerWindow, "ask", ask):
+                code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
+            self.assertEqual(code, 0)
+            self.assertFalse((folder / "config" / "device_config.json").exists())
+        return seen
+
+    def test_first_start_with_only_a_workbook_offers_the_import(self):
+        seen = self.first_start_choices(workbook_exists=True)
+        self.assertEqual(seen["title"], "First start")
+        self.assertEqual(seen["choices"], [IMPORT, PREVIOUS, EMPTY])
+        self.assertEqual(seen["default"], IMPORT)
+
+    def test_first_start_with_neither_file_offers_load_or_an_empty_list(self):
+        seen = self.first_start_choices(workbook_exists=False)
+        self.assertEqual(seen["choices"], [PREVIOUS, EMPTY])
+        self.assertEqual(seen["default"], PREVIOUS)
+
     def test_launch_paths(self):
-        working, workbook = start_zmeter._device_manager_paths(start_zmeter.DEFAULT_PROFILE_PATH)
+        working, workbook = start_zmeter._device_manager_paths(None)
         self.assertEqual(working, REPO_ROOT / "config" / "device_config.json")
         self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
         working, workbook = start_zmeter._device_manager_paths(Path("lab.json"))
         self.assertEqual(working, REPO_ROOT / "lab.json")
-        working, workbook = start_zmeter._device_manager_paths(Path("old.xlsx"))
-        self.assertEqual((working.name, workbook.name), ("device_config.json", "old.xlsx"))
-        self.assertTrue(start_zmeter._parse_launch_options(["--device-manager"]).device_manager)
-        self.assertFalse(start_zmeter._parse_launch_options([]).device_manager)
+        self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
+        # The three launch forms (phase 2 PR 8).
+        for argv, workbook_start in (([], False), (["--profile", "lab.json"], False),
+                                     (["--profile", "lab.JSON"], False), (["--profile", "old.xlsx"], True)):
+            with self.subTest(argv=argv):
+                options = start_zmeter._parse_launch_options(argv)
+                self.assertEqual(start_zmeter._is_workbook_start(options.profile), workbook_start)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            start_zmeter._parse_launch_options(["--device-manager"])  # the flag is gone
 
+    def test_main_starts_in_the_device_manager_by_default(self):
+        class FakeApplication:
+            def __init__(self, argv):
+                self._argv = list(argv)
+
+            def arguments(self):
+                return self._argv
+
+        with mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication), \
+                mock.patch.object(start_zmeter, "run_device_manager_start", return_value=0) as run, \
+                mock.patch.object(start_zmeter, "create_profile_session") as workbook:
+            self.assertEqual(start_zmeter.main([]), 0)
+            self.assertEqual(start_zmeter.main(["--profile", "lab.json"]), 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertIsNone(run.call_args_list[0].args[1].profile)
+        self.assertEqual(run.call_args_list[1].args[1].profile, Path("lab.json"))
+        workbook.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

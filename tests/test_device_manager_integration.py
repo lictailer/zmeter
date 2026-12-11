@@ -4,7 +4,6 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr
-from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,20 +16,21 @@ from PyQt6 import QtCore, QtWidgets
 import start_zmeter
 from core.mainWindow import MainWindow
 from core.device_management import (
-    ChannelFilters,
     DeviceLifecycleError,
-    DeviceManager,
     DeviceStartupError,
     LifecycleFailure,
     LifecycleReport,
-    build_default_registry,
 )
 from core.scan import Scan, ScanChannelReference
 from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
 from core.scanlist import ScanListShutdownTimeoutError
 from core.shared_runtime import RuntimeServices
-from tests.excel_config_fixture import write_test_device_config
+from tests.device_config_fixture import (
+    create_device_manager_start,
+    create_main_window,
+    write_test_json_config,
+)
 
 
 class _ArgumentApplication:
@@ -51,18 +51,13 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         self.addCleanup(self.temp_directory.cleanup)
         self.services = RuntimeServices()
         self.addCleanup(self.services.shutdown)
-        self.config_path = write_test_device_config(
-            Path(self.temp_directory.name) / "mock.xlsx"
+        self.config_path = write_test_json_config(
+            Path(self.temp_directory.name) / "device_config.json"
         )
-        self.profile, self.manager = start_zmeter.create_profile_session(
-            self.services,
-            self.config_path,
-        )
-        self.window = MainWindow(
-            info=ScanInfo,
-            save_path=self.temp_directory.name,
-            backup_main_path=None,
-            device_manager=self.manager,
+        self.start = create_device_manager_start(self.services, self.config_path)
+        self.manager = self.start.manager
+        self.window = create_main_window(
+            self.start, self.temp_directory.name, info=ScanInfo
         )
         self.addCleanup(self._cleanup_window)
 
@@ -163,27 +158,23 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         self.assertFalse(hooks.wants_plot_png(self.fail))
 
     def test_profile_filter_silently_skips_unknown_channels_end_to_end(self):
-        filtered_config = replace(
-            self.profile.devices[0],
-            id="filtered_mock",
-            scan_channels=ChannelFilters(
-                setters=("missing_setter", "channel_A"),
-                getters=("channel_B", "missing_getter"),
+        filtered_path = write_test_json_config(
+            Path(self.temp_directory.name) / "filtered.json",
+            (
+                {
+                    "name": "filtered_mock",
+                    "driver": "mock_device",
+                    "address": "MOCK::INSTR",
+                    "scan_channels": {
+                        "control": ["missing_setter", "channel_A"],
+                        "readout": ["channel_B", "missing_getter"],
+                    },
+                },
             ),
         )
-        filtered_profile = replace(
-            self.profile,
-            profile="filtered",
-            devices=(filtered_config,),
-        )
-        manager = DeviceManager(build_default_registry(), self.services)
-        manager.load_profile(filtered_profile)
-        window = MainWindow(
-            info=ScanInfo,
-            save_path=self.temp_directory.name,
-            backup_main_path=None,
-            device_manager=manager,
-        )
+        start = create_device_manager_start(self.services, filtered_path)
+        manager = start.manager
+        window = create_main_window(start, self.temp_directory.name, info=ScanInfo)
 
         try:
             self.assertEqual(
@@ -584,7 +575,7 @@ class LauncherTeardownTests(unittest.TestCase):
 
     def test_launch_options_select_default_or_explicit_repository_relative_workbook(self):
         options = start_zmeter._parse_launch_options([])
-        self.assertEqual(options.profile, start_zmeter.DEFAULT_PROFILE_PATH)
+        self.assertIsNone(options.profile)  # the Device Manager start (phase 2 PR 8)
 
         options = start_zmeter._parse_launch_options(
             [
@@ -713,7 +704,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
         ):
             with self.assertRaises(RuntimeError):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         return events
 
@@ -779,7 +770,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
         ):
             with self.assertRaises(ScanListShutdownTimeoutError):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         self.assertEqual(
             events,
@@ -813,7 +804,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow") as main_window,
         ):
             with self.assertRaisesRegex(RuntimeError, "profile load failed"):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         main_window.assert_not_called()
         self.assertEqual(events, ["manager_load_failed", "runtime_shutdown"])
@@ -856,7 +847,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow", FailingWindow),
         ):
             with self.assertRaisesRegex(RuntimeError, "window construction failed"):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         self.assertEqual(events, ["manager_teardown"])
 
@@ -900,7 +891,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow") as main_window,
         ):
             with self.assertRaises(DeviceStartupError):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         main_window.assert_not_called()
         self.assertEqual(events, [])
@@ -953,7 +944,7 @@ class LauncherTeardownTests(unittest.TestCase):
             mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
         ):
             with self.assertRaisesRegex(ValueError, "auxiliary close failed"):
-                start_zmeter.main([])
+                start_zmeter.main(["--profile", "device_config.xlsx"])
 
         self.assertEqual(events, ["unexpected_shutdown_error"])
 

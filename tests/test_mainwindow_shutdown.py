@@ -20,13 +20,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtCore, QtWidgets
 
-import start_zmeter
 from core.device_catalog import DeviceCatalogBusyError, DeviceCatalogError
 from core.device_management import (
     DeviceMutationBusyError,
     DeviceUnavailableError,
 )
-from core.mainWindow import MainWindow
 from core.scan import Scan
 from core.scan_info import ScanInfo
 from core.scanlist import (
@@ -36,7 +34,11 @@ from core.scanlist import (
 )
 from core.queue_model import LiveQueueModel
 from core.shared_runtime import RuntimeServices
-from tests.excel_config_fixture import write_test_device_config
+from tests.device_config_fixture import (
+    create_device_manager_start,
+    create_main_window,
+    write_test_json_config,
+)
 
 
 class MainWindowShutdownTests(unittest.TestCase):
@@ -47,18 +49,13 @@ class MainWindowShutdownTests(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.services = RuntimeServices()
-        self.config_path = write_test_device_config(
-            Path(self.temp_directory.name) / "mock.xlsx"
+        self.config_path = write_test_json_config(
+            Path(self.temp_directory.name) / "device_config.json"
         )
-        self.profile, self.manager = start_zmeter.create_profile_session(
-            self.services,
-            self.config_path,
-        )
-        self.window = MainWindow(
-            info=ScanInfo,
-            save_path=self.temp_directory.name,
-            backup_main_path=None,
-            device_manager=self.manager,
+        self.start = create_device_manager_start(self.services, self.config_path)
+        self.manager = self.start.manager
+        self.window = create_main_window(
+            self.start, self.temp_directory.name, info=ScanInfo
         )
 
     def tearDown(self):
@@ -130,7 +127,7 @@ class MainWindowShutdownTests(unittest.TestCase):
     def test_scan_range_log_reports_load_summary_and_denied_write(self):
         initial_log = self.window.scan_range_window.log_plainTextEdit.toPlainText()
         self.assertIn("[INFO]", initial_log)
-        self.assertIn("valid limit entries", initial_log)
+        self.assertIn("channel limit(s) from the device config", initial_log)
 
         writes = []
         self.window.setter_equipment_info_for_scanning = {

@@ -18,6 +18,7 @@ from start_zmeter import (
     REPOSITORY_ROOT,
     create_profile_session,
 )
+from tests.device_config_fixture import create_device_manager_start, write_test_json_config
 from tests.excel_config_fixture import write_test_device_config
 
 
@@ -27,6 +28,7 @@ class StartupSharedRuntimeTests(unittest.TestCase):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     def test_temporary_mock_workbook_constructs_no_vendor_runtime(self):
+        # The workbook start (--profile <file>.xlsx), kept until phase 2 call 5.
         config_directory = tempfile.TemporaryDirectory()
         self.addCleanup(config_directory.cleanup)
         config_path = write_test_device_config(
@@ -59,6 +61,32 @@ class StartupSharedRuntimeTests(unittest.TestCase):
                 not record.instance.logic.hardware.connected
                 for record in snapshot.records
             )
+        )
+        self.assertFalse(services.visa.diagnostics["manager_created"])
+        self.assertFalse(services.kinesis.diagnostics["validated"])
+
+    def test_mock_json_config_constructs_no_vendor_runtime(self):
+        """The default start (Device Manager, phase 2 PR 8) builds mock
+        devices from a JSON device config without any vendor runtime."""
+        config_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(config_directory.cleanup)
+        config_path = write_test_json_config(
+            Path(config_directory.name) / "device_config.json"
+        )
+        services = RuntimeServices()
+        self.addCleanup(services.shutdown)
+        start = create_device_manager_start(services, config_path)
+        self.addCleanup(start.manager.teardown_all)
+        snapshot = start.manager.snapshot()
+
+        self.assertEqual(start.session.names, ("mock_device_1", "mock_device_2"))
+        self.assertEqual(tuple(snapshot.equipment), ("mock_device_1", "mock_device_2"))
+        self.assertEqual(
+            dict(snapshot.setter_filters),
+            {"mock_device_1": None, "mock_device_2": None},
+        )
+        self.assertTrue(
+            all(not record.instance.logic.hardware.connected for record in snapshot.records)
         )
         self.assertFalse(services.visa.diagnostics["manager_created"])
         self.assertFalse(services.kinesis.diagnostics["validated"])
