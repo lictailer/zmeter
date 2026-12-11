@@ -437,19 +437,15 @@ class ScanAbortTests(unittest.TestCase):
                 calls.append((channel, is_scan_write))
                 return {"aborted": True}
 
-        scan_logic = SimpleNamespace(
-            channels=FakeChannelService((), artificial=ArtificialChannel()),
-            received_stop=False,
-            _point_channel=ScanLogic._point_channel,
+        scan_logic = ScanLogic(
+            channels=FakeChannelService((), artificial=ArtificialChannel())
         )
+        scan_logic.received_stop = False
+        scan_logic._build_write_payload = lambda *_indices: {
+            "artificial_channel": {"x": 0.1, "y": 0.2}
+        }
 
-        ScanLogic.write_single_device_all_channels(
-            scan_logic,
-            "artificial_channel",
-            {"x": 0.1, "y": 0.2},
-            level_index=0,
-            target_index=0,
-        )
+        scan_logic.multi_thread_write(0, 0)
 
         self.assertEqual(calls, [("x", True)])
         self.assertTrue(scan_logic.received_stop)

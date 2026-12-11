@@ -10,6 +10,13 @@ finds and calls the device.
 engine's sweep-point writes and reads of the artificial channel reach the
 artificial channel logic through it (an ADR 003 transition interface, replaced
 by the virtual channel of PR 14).
+
+``RunnerProvider`` (phase 2 PR 13) submits the reads and writes of declarative
+devices to their Runner with the real write source, as the bridge facade does
+for the old catalog. The system device (``default``) is in ``system.py``.
+
+A provider's ``write`` returns True for a write that ran, False for a partial
+write; it raises for an unknown channel and for a device error.
 """
 
 from __future__ import annotations
@@ -17,9 +24,12 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from zcore.results import DeviceOperationError, Status
+from zcore.runner import Operation, Priority, Source
+
 from .ids import ChannelId
 from .results import WriteResult, WriteSource
-from .specs import Access, ChannelSpec, Origin
+from .specs import Access, ChannelKind, ChannelSpec, Origin
 
 CallableMaps = Mapping[str, Mapping[str, Callable[..., Any]]]
 
@@ -70,10 +80,10 @@ class LegacyProvider:
 
     # --- calls -----------------------------------------------------------
 
-    def write(self, device: str, name: str, value, full: str) -> bool:
+    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> bool:
         """Call the setter. Returns False only for a partial write of a
         device in ``incomplete_on_false``. ``full`` is the name the caller
-        used, for the error text."""
+        used, for the error text. Reflected callables take no source."""
         setter = _callable(self._setters(), device, name, full)
         result = setter(value)
         return not (device in self._incomplete_on_false and result is False)
@@ -151,16 +161,144 @@ class ArtificialScanProvider:
         return (frozenset(ChannelId(self.device, name) for name in names),)
 
 
+RUNNER_SOURCES = {
+    WriteSource.SCAN: Source.SCAN,
+    WriteSource.QUEUE: Source.QUEUE,
+    WriteSource.ROUTER: Source.ROUTER,
+    WriteSource.PANEL: Source.PANEL,
+}
+
+
+class RunnerProvider:
+    """Declarative devices through their Runner (ADR 006, section 6).
+
+    ``runners()`` returns ``{device: runner}`` for the declarative devices of
+    the session; it is read at every call, as the catalog maps are.
+    ``setters()`` and ``getters()`` are the main window's catalog maps: a
+    name the catalog does not list as a scan control (or readout) is refused
+    with the old "Variable ... not found" error, so panel-only parameters stay
+    out of scans, as with the facade.
+
+    Every call is submitted at scan priority and waits for the Runner's answer
+    (the Runner answers by the operation's deadline), as the facade does. A
+    result other than ok raises ``DeviceOperationError``; a write that a scan
+    Stop halted (cancelled while the Runner is halted) is not an error, as in
+    the facade. The channel service turns a device-limit rejection of a sweep
+    point into a refused ``WriteResult``.
+    """
+
+    origin = Origin.PHYSICAL
+
+    def __init__(
+        self,
+        runners: Callable[[], Mapping[str, Any]],
+        setters: Callable[[], CallableMaps],
+        getters: Callable[[], CallableMaps],
+    ):
+        self._runners = runners
+        self._setters = setters
+        self._getters = getters
+
+    def devices(self) -> tuple[str, ...]:
+        return tuple(self._runners())
+
+    def _runner(self, maps, device, name, full):
+        _callable(maps, device, name, full)
+        return self._runners()[device]
+
+    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> bool:
+        runner = self._runner(self._setters(), device, name, full)
+        try:
+            runner_source = RUNNER_SOURCES[WriteSource(source)]
+        except KeyError:
+            raise ValueError(f"No Runner source for write source {source!r}") from None
+        operation = Operation.set(name, value, source=runner_source)
+        result = runner.submit(operation, Priority.SCAN).result()
+        if result.status is Status.CANCELLED and runner.halted:
+            # A scan Stop halted this write (a ramp stops where it is), as an
+            # old device's force stop ends its ramp early: not an error.
+            return True
+        if not result.is_ok:
+            raise DeviceOperationError(runner.name, operation.describe(), result)
+        return True
+
+    def read(self, device: str, name: str, full: str):
+        runner = self._runner(self._getters(), device, name, full)
+        operation = Operation.get(name, source=Source.SCAN)
+        result = runner.submit(operation, Priority.SCAN).result()
+        if not result.is_ok:
+            raise DeviceOperationError(runner.name, operation.describe(), result)
+        return result.value
+
+    def specs(self) -> tuple[ChannelSpec, ...]:
+        """Specs from each device's declaration: unit, device limit, access,
+        scalar or array."""
+        specs = []
+        for device, runner in self._runners().items():
+            spec = type(runner.device).spec()
+            writable = set(spec.controls)
+            readable = [*spec.readouts, *(n for n in spec.snapshot if n not in spec.readouts)]
+            names = list(dict.fromkeys([*spec.controls, *readable, *spec.arrays]))
+            for name in names:
+                array = spec.arrays.get(name)
+                if array is not None:
+                    specs.append(
+                        ChannelSpec(
+                            ChannelId(device, name),
+                            kind=ChannelKind.ARRAY,
+                            access=Access.READ,
+                            unit=array.unit or None,
+                            origin=self.origin,
+                        )
+                    )
+                    continue
+                if name in writable and name in readable:
+                    access = Access.READ_WRITE
+                elif name in writable:
+                    access = Access.WRITE
+                else:
+                    access = Access.READ
+                parameter = spec.parameters.get(name)
+                specs.append(
+                    ChannelSpec(
+                        ChannelId(device, name),
+                        access=access,
+                        unit=getattr(parameter, "unit", None) or None,
+                        limits=_numeric_limits(getattr(parameter, "limits", None)),
+                        origin=self.origin,
+                    )
+                )
+        return tuple(specs)
+
+
+def _numeric_limits(limits):
+    """A declared ``(low, high)`` device limit, or None (``Unlimited``, a
+    choice, no declaration)."""
+    if (
+        isinstance(limits, tuple)
+        and len(limits) == 2
+        and all(isinstance(bound, (int, float)) and not isinstance(bound, bool) for bound in limits)
+    ):
+        return (float(limits[0]), float(limits[1]))
+    return None
+
+
+def missing_channel_error(device: str, name: str, full: str) -> KeyError:
+    """The old error of ``write_info`` / ``read_info`` for a channel name the
+    device does not have (``full`` is the name the caller used)."""
+    return KeyError(
+        f"Variable '{name}' not found in equipment '{device}'. "
+        f"Check your channel name '{full}'."
+    )
+
+
 def _callable(maps: CallableMaps, device: str, name: str, full: str):
     """The callable of ``device``'s channel ``name``, with the old error text
     when it is missing (``full`` is the name the caller used)."""
     try:
         return maps[device][name]
     except KeyError:
-        raise KeyError(
-            f"Variable '{name}' not found in equipment '{device}'. "
-            f"Check your channel name '{full}'."
-        ) from None
+        raise missing_channel_error(device, name, full) from None
 
 
 def _first_match(maps: Mapping[str, Any], full: str) -> str | None:

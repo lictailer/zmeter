@@ -177,8 +177,17 @@ phase 5.
   keeps the suffix of its old `get_`/`set_` method so saved scans and queues
   keep working.
 - A call through the facade that does not succeed (failed, timeout, cancelled,
-  or unknown) raises `DeviceOperationError` naming the status, so the scan stops
-  with an error instead of recording a value.
+  or unknown) raises `DeviceOperationError` (`zcore.results`) naming the
+  status, so the scan stops with an error instead of recording a value.
+- Since phase 2 PR 13 the channel service reaches declarative devices through
+  `RunnerProvider` (`zcore/channels/providers.py`), not through the facade: the
+  same scan-priority calls and errors, with the real write source (`scan`,
+  `queue`, `router`) in the Runner's events. One difference: a **sweep point**
+  outside the device limit is a refused write, so that point's readouts are NaN
+  and the scan goes on, as for a scan-range refusal (ADR 006 section 6). Any
+  other write outside the device limit (a write before or after a level, a
+  queue manual set, the router) still raises. The facade stays for the
+  catalog, setup capture and array metadata.
 - The registration has no shared vendor runtime argument yet (ADR 004,
   decision 7), so a declarative device cannot receive `VisaRuntime` or
   `KinesisRuntime` from `RuntimeServices`.

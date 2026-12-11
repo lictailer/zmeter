@@ -154,13 +154,20 @@ class WriteTests(unittest.TestCase):
             self.service.write("dev_a", 0.1)
 
     def test_write_many_keeps_order_and_returns_each_result(self):
-        results = self.service.write_many({"dev_b": 0.1, "dev_a": 5.0, "default_wait": 0.0})
-        self.assertEqual(list(results), ["dev_b", "dev_a", "default_wait"])
-        self.assertEqual(
-            [result.status for result in results.values()],
-            [WriteStatus.WRITTEN, WriteStatus.REFUSED, WriteStatus.WRITTEN],
+        results = self.service.write_many(
+            {"dev": {"dev_b": 0.1, "dev_a": 5.0}, "default": {"default_wait": 0.0}}
         )
-        self.assertEqual(self.catalog.calls, [("dev_b", 0.1), ("default_wait", 0.0)])
+        self.assertEqual(
+            [(result.channel, result.status) for result in results],
+            [
+                ("dev_b", WriteStatus.WRITTEN),
+                ("dev_a", WriteStatus.REFUSED),
+                ("default_wait", WriteStatus.WRITTEN),
+            ],
+        )
+        self.assertEqual(
+            sorted(self.catalog.calls), [("default_wait", 0.0), ("dev_b", 0.1)]
+        )
 
 
 class ReadTests(unittest.TestCase):
@@ -183,7 +190,9 @@ class ReadTests(unittest.TestCase):
             self.service.read("dev_b")
 
     def test_read_many_in_order(self):
-        self.assertEqual(self.service.read_many(["dev_c", "dev_a"]), {"dev_c": 7.0, "dev_a": 1.5})
+        self.assertEqual(
+            self.service.read_many({"dev": ["dev_c", "dev_a"]}), {"dev_c": 7.0, "dev_a": 1.5}
+        )
 
 
 class LegacyProviderTests(unittest.TestCase):

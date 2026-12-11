@@ -12,6 +12,13 @@ the artificial channel go to the artificial channel provider. The scan engine
 reads both skip flags of ADR 006 section 8 here: the scan-range refusal flag
 (consumed after the writes of each point) and the artificial channel's flag.
 
+Since phase 2 PR 13 the service also chooses the provider by device: the
+Runner provider for declarative devices, the system device for ``default``,
+the legacy provider for the rest. ``write_many`` and ``read_many`` run one
+scan point's grouped calls on one thread pool per session, as the scan engine
+did with a new pool per point: devices in parallel, the channels of one device
+in order, later phases after the first.
+
 Qt-free; callbacks are plain callables.
 """
 
@@ -19,14 +26,35 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
+
+from zcore.results import DeviceOperationError
 
 from .ids import ChannelId
 from .providers import ArtificialScanProvider, LegacyProvider
-from .results import OUTSIDE_SCAN_LIMIT, WriteResult, WriteSource
+from .results import OUTSIDE_DEVICE_LIMIT, OUTSIDE_SCAN_LIMIT, WriteResult, WriteSource, WriteStatus
 from .value_record import ChannelValueRecord
 
 ScanLimits = Mapping[tuple[str, str], tuple[float, float]]
+# One session pool for the grouped calls of scan points. More devices than
+# workers in one phase only queue; nothing in a batch submits to the pool.
+POOL_WORKERS = 32
+
+
+class ChannelIOError(Exception):
+    """A grouped read or write failed. ``channel`` is the full name, ``value``
+    the value being written (None for a read), ``cause`` the original
+    exception, ``results`` the write results of the call so far (devices that
+    finished). The scan engine turns it into its scan I/O error."""
+
+    def __init__(self, operation: str, channel: str, value, cause: BaseException, results=()):
+        self.operation = operation
+        self.channel = channel
+        self.value = value
+        self.cause = cause
+        self.results = list(results)
+        super().__init__(f"{operation} {channel}: {type(cause).__name__}: {cause}")
 
 
 def is_nan(value) -> bool:
@@ -62,6 +90,21 @@ class ChannelService:
         self._lock = threading.Lock()
         self._scan_limit_refused = False
         self._artificial: ArtificialScanProvider | None = None
+        self._device_providers: list = []
+        self._pool: ThreadPoolExecutor | None = None
+        self._closed = False
+
+    def add_provider(self, provider) -> None:
+        """Serve the devices in ``provider.devices()`` (read at every call)
+        from ``provider`` instead of the legacy provider. The legacy maps
+        still find a full name's device, so the old label rule is kept."""
+        self._device_providers.append(provider)
+
+    def _provider_for(self, device: str):
+        for provider in self._device_providers:
+            if device in provider.devices():
+                return provider
+        return self._provider
 
     def set_artificial_provider(self, provider: ArtificialScanProvider | None) -> None:
         """Route sweep-point writes and reads of the artificial channel to
@@ -118,7 +161,17 @@ class ChannelService:
                 return WriteResult.refusal(
                     full, value, f"{OUTSIDE_SCAN_LIMIT}: {number} not in [{low}, {high}]", source
                 )
-        if not self._provider.write(device, name, value, full):
+        try:
+            complete = self._provider_for(device).write(device, name, value, full, source)
+        except DeviceOperationError as exc:
+            reason = exc.result.reason
+            if scan_point and reason.startswith(OUTSIDE_DEVICE_LIMIT):
+                # A device-limit rejection of a sweep point: that point is NaN,
+                # as for a scan-range refusal (ADR 006 section 6).
+                self.mark_scan_limit_refusal()
+                return WriteResult.refusal(full, value, reason, source)
+            raise
+        if not complete:
             return WriteResult.incomplete(full, value, "the write ran only partly", source)
         self.record.record_write(full, value)
         return WriteResult.ok(full, value, source)
@@ -139,7 +192,7 @@ class ChannelService:
             if device is None:
                 raise KeyError(f"No equipment found that matches channel '{full}'.")
             name = full[len(device) + 1 :]
-        value = self._provider.read(device, name, full)
+        value = self._provider_for(device).read(device, name, full)
         self.record.record_read(full, value)
         return value
 
@@ -147,20 +200,97 @@ class ChannelService:
 
     def write_many(
         self,
-        values: Mapping[ChannelId | str, object],
+        batches: Mapping[str, Mapping[ChannelId | str, object]],
         source: WriteSource = WriteSource.SCAN,
         *,
         scan_point: bool = False,
-    ) -> dict[str, WriteResult]:
-        """Write each value in order; returns ``{full name: WriteResult}``."""
-        return {
-            _full(channel): self.write(channel, value, source, scan_point=scan_point)
-            for channel, value in values.items()
-        }
+        later_phases: Sequence[Sequence[str]] = (),
+    ) -> list[WriteResult]:
+        """Write one scan point: ``batches`` is ``{group: {channel: value}}``.
 
-    def read_many(self, channels: Iterable[ChannelId | str], *, scan_point: bool = False) -> dict[str, object]:
-        """Read each channel in order; returns ``{full name: value}``."""
-        return {_full(channel): self.read(channel, scan_point=scan_point) for channel in channels}
+        Groups (devices) run in parallel, the channels of one group in order;
+        a group stops at an ``aborted`` result. Groups named in
+        ``later_phases`` run afterwards, one phase after another (the scan
+        engine passes the compensated source group, then the target group).
+        Returns the results in submission order. When a group fails, the
+        failure of the first group in submission order is raised as a
+        ``ChannelIOError`` after every group of that phase has finished.
+        """
+
+        def run(items):
+            results = []
+            for channel, value in items.items():
+                try:
+                    result = self.write(channel, value, source, scan_point=scan_point)
+                except Exception as exc:
+                    raise ChannelIOError("write", _full(channel), value, exc, results) from exc
+                results.append(result)
+                if result.status is WriteStatus.ABORTED:
+                    break
+            return results
+
+        return self._run_phases(batches, later_phases, run, list.extend, [])
+
+    def read_many(
+        self,
+        batches: Mapping[str, Sequence[ChannelId | str]],
+        *,
+        scan_point: bool = False,
+        later_phases: Sequence[Sequence[str]] = (),
+    ) -> dict[str, object]:
+        """Read one scan point: ``batches`` is ``{group: [channel, ...]}``,
+        run as in ``write_many``. Returns ``{full name: value}``."""
+
+        def run(channels):
+            values = {}
+            for channel in channels:
+                try:
+                    values[_full(channel)] = self.read(channel, scan_point=scan_point)
+                except Exception as exc:
+                    raise ChannelIOError("read", _full(channel), None, exc) from exc
+            return values
+
+        return self._run_phases(batches, later_phases, run, dict.update, {})
+
+    def _run_phases(self, batches, later_phases, run, merge, combined):
+        phases = _phases(batches, later_phases)
+        for phase in phases:
+            if not phase:
+                continue
+            pool = self._executor()
+            futures = [pool.submit(run, items) for items in phase.values()]
+            wait(futures)
+            first_error = None
+            for future in futures:
+                error = future.exception()
+                if error is None:
+                    merge(combined, future.result())
+                elif first_error is None:
+                    first_error = error
+            if first_error is not None:
+                if isinstance(first_error, ChannelIOError) and isinstance(combined, list):
+                    first_error.results = combined + first_error.results
+                raise first_error
+        return combined
+
+    def _executor(self) -> ThreadPoolExecutor:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("the channel service is closed")
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=POOL_WORKERS, thread_name_prefix="zmeter-channels"
+                )
+            return self._pool
+
+    def close(self) -> None:
+        """Stop the session pool (application shutdown). Does not wait for a
+        call that is still running on a device."""
+        with self._lock:
+            self._closed = True
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # --- the scan-range refusal flag (ADR 006 section 8) ----------------
 
@@ -209,6 +339,17 @@ class ChannelService:
         if self._artificial is None:
             return ()
         return self._artificial.coupled_groups()
+
+
+def _phases(batches, later_phases):
+    """``batches`` split into the first phase (every group not named later)
+    and one phase per entry of ``later_phases``, keeping the batch order."""
+    later = [tuple(phase) for phase in later_phases]
+    named = {group for phase in later for group in phase}
+    phases = [{group: items for group, items in batches.items() if group not in named}]
+    for phase in later:
+        phases.append({group: items for group, items in batches.items() if group in phase})
+    return phases
 
 
 def _full(channel: ChannelId | str) -> str:

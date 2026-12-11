@@ -12,10 +12,12 @@ import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
 from zcore.channels import WriteSource
-from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
+from zcore.channels.providers import ArtificialScanProvider, LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelService
+from zcore.channels.system import SystemDevice
 from zcore.scan_settings import scan_limits
 from zcore.session import DeviceStatus
+from zui.bridge.facade import LogicFacade
 from zui.device_log import append_device_log, configure_device_log
 
 from .device_catalog import (
@@ -249,6 +251,18 @@ class MainWindow(QtWidgets.QWidget):
         # Slack messages; the default_slack_notification setter needs it.
         self.slack_notifier = SlackNotifier(log=self.log_system_message, parent=self)
         register_slack_scan_hook(self.scan_hooks, self.slack_notifier)
+        # The system device (default_wait, default_count,
+        # default_slack_notification) and the declarative devices' Runners
+        # serve their channels in the channel service (ADR 006, PR 13).
+        self.system_device = SystemDevice(self.slack_notifier.channel_written)
+        self.channel_service.add_provider(self.system_device)
+        self.channel_service.add_provider(
+            RunnerProvider(
+                self._declarative_runners,
+                lambda: self.setter_equipment_info_for_scanning,
+                lambda: self.getter_equipment_info_for_scanning,
+            )
+        )
 
         self.make_equipment_info()
         self.setup_default_channel_info()
@@ -854,11 +868,17 @@ class MainWindow(QtWidgets.QWidget):
         )
 
     def _default_setter_callables(self):
-        """Built-in ``default_*`` setters: timing helpers and the Slack ping."""
+        """Built-in ``default_*`` setters (the system device): timing helpers
+        and the Slack ping."""
+        return self.system_device.setters()
+
+    def _declarative_runners(self):
+        """``{label: Runner}`` of the declarative devices (their logic is the
+        bridge facade); the channel service submits to these Runners."""
         return {
-            "wait": self._set_default_wait,
-            "count": self._set_default_count,
-            "slack_notification": self.slack_notifier.channel_written,
+            label: equipment.logic.runner
+            for label, equipment in self.equips.items()
+            if isinstance(getattr(equipment, "logic", None), LogicFacade)
         }
 
     def setup_default_channel_info(self):
@@ -867,12 +887,6 @@ class MainWindow(QtWidgets.QWidget):
         self.getter_equipment_info_for_scanning["default"] = {}
         self.setter_equipment_info["default"] = list(setters)
         self.getter_equipment_info["default"] = []
-
-    def _set_default_wait(self, val):
-        time.sleep(float(val))
-
-    def _set_default_count(self, _val):
-        time.sleep(0.01)
 
     def _default_scan_range_limits_path(self) -> str:
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -2679,6 +2693,7 @@ class MainWindow(QtWidgets.QWidget):
                 report = None
 
             self._session_shutdown_report = report
+            self.channel_service.close()
             self._session_shutdown_complete = True
             self._shutdown_retry_required = False
             self._shutdown_guard = None

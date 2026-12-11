@@ -274,16 +274,18 @@ class ArtificialRoutingTests(unittest.TestCase):
 
     def test_physical_channel_named_like_an_artificial_one_goes_to_its_device(self):
         logic, device_calls, artificial_calls = self.make_logic()
-        logic.write_single_device_all_channels("lockin", {"E": 0.5}, 0, 0)
-        reads = logic.read_single_device_all_channels("lockin", ["E"], 0, 0)
+        logic._build_write_payload = lambda *_indices: {"lockin": {"E": 0.5}}
+        logic.multi_thread_write(0, 0)
+        reads = logic.multi_thread_read({"lockin": ["E"]}, 0, 0)
         self.assertEqual(device_calls, [("write", "lockin_E", 0.5), ("read", "lockin_E")])
         self.assertEqual(artificial_calls, [])
         self.assertEqual(reads, {"lockin_E": 3.0})
 
     def test_artificial_device_channels_go_to_the_artificial_logic(self):
         logic, device_calls, artificial_calls = self.make_logic()
-        logic.write_single_device_all_channels("artificial_channel", {"E": 0.5}, 0, 0)
-        reads = logic.read_single_device_all_channels("artificial_channel", ["E"], 0, 0)
+        logic._build_write_payload = lambda *_indices: {"artificial_channel": {"E": 0.5}}
+        logic.multi_thread_write(0, 0)
+        reads = logic.multi_thread_read({"artificial_channel": ["E"]}, 0, 0)
         self.assertEqual(artificial_calls, [("write", "E", 0.5), ("read", "E")])
         self.assertEqual(device_calls, [])
         self.assertEqual(reads, {"artificial_channel_E": 7.0})

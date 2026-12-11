@@ -118,6 +118,8 @@ class Source(str, Enum):
     POLL = "poll"
     TEST = "test"
     RUNNER = "runner"  # reads the Runner makes itself (after connect and reset)
+    QUEUE = "queue"  # a queue manual set (through the channel service)
+    ROUTER = "router"  # the device command router (coordinators such as autofocus)
 
 
 DEFAULT_PRIORITY = {
@@ -126,6 +128,8 @@ DEFAULT_PRIORITY = {
     Source.POLL: Priority.POLL,
     Source.TEST: Priority.PANEL,
     Source.RUNNER: Priority.PANEL,
+    Source.QUEUE: Priority.SCAN,
+    Source.ROUTER: Priority.SCAN,
 }
 
 

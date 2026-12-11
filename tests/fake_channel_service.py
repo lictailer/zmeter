@@ -34,7 +34,7 @@ class _FunctionProvider:
 
     write_device = read_device = _first_match
 
-    def write(self, device, name, value, full):
+    def write(self, device, name, value, full, source=WriteSource.SCAN):
         if self._write is None:
             raise AssertionError(f"unexpected write {full}={value!r}")
         return self._write(value, full) is not False
