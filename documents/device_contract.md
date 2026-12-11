@@ -177,8 +177,20 @@ phase 5.
   keeps the suffix of its old `get_`/`set_` method so saved scans and queues
   keep working.
 - A call through the facade that does not succeed (failed, timeout, cancelled,
-  or unknown) raises `DeviceOperationError` naming the status, so the scan stops
-  with an error instead of recording a value.
+  or unknown) raises `DeviceOperationError` (`zcore.results`) naming the
+  status, so the scan stops with an error instead of recording a value.
+- Since phase 2 PR 13 the channel service reaches declarative devices through
+  `RunnerProvider` (`zcore/channels/providers.py`), not through the facade: the
+  same scan-priority calls and errors, under the same device manager call guard
+  (admission, catalog generation, in-flight count), with the real write source
+  (`scan`, `queue`, `router`) in the Runner's events. After a halt (scan Stop,
+  force stop) the Runner refuses queue and router writes as it refuses scan
+  writes. One difference: a **sweep point**
+  outside the device limit is a refused write, so that point's readouts are NaN
+  and the scan goes on, as for a scan-range refusal (ADR 006 section 6). Any
+  other write outside the device limit (a write before or after a level, a
+  queue manual set, the router) still raises. The facade stays for the
+  catalog, setup capture and array metadata.
 - The registration has no shared vendor runtime argument yet (ADR 004,
   decision 7), so a declarative device cannot receive `VisaRuntime` or
   `KinesisRuntime` from `RuntimeServices`.
@@ -360,7 +372,7 @@ every stored reference intersecting those full-channel or exact-label sets.
 The hook must be side-effect free and include unresolved selections associated
 with a removed device, not only channels currently exported by the catalog.
 
-Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` and its configured global range checks.
+Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` into the channel service and its configured global range checks, with the write source `router`.
 
 ### Registration checklist
 

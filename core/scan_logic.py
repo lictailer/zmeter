@@ -20,8 +20,10 @@ import datetime
 import time
 import random
 from copy import deepcopy
-from concurrent.futures import ThreadPoolExecutor
 import re
+
+from zcore.channels import ChannelId, UnknownChannelError, WriteSource, WriteStatus
+from zcore.channels.service import ChannelIOError
 
 from .shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP
 from .array_getters import validate_array
@@ -29,6 +31,8 @@ from .array_levels import FIXED_AXIS_KEY
 
 # Write phases after the plain writes of one scan point (see multi_thread_write).
 COMPENSATED_WRITE_ORDER = (SOURCE_GROUP, TARGET_GROUP)
+# Device names the scan engine knew before the channel service (PR 12).
+BUILT_IN_GROUPS = ("artificial_channel", *COMPENSATED_WRITE_ORDER, "default")
 
 # Example scan configuration structure showing the expected data format
 ScanInfo = {
@@ -152,9 +156,11 @@ class ScanLogic(QtCore.QThread):
     AI = ['AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7']  # Analog input channels
     AO = ['AO0', 'AO1', 'AO2', 'AO3']                              # Analog output channels
 
-    def __init__(self, main_window=None):
+    def __init__(self, channels=None):
         QtCore.QThread.__init__(self)
-        self.main_window = main_window
+        # The channel service (zcore.channels.service.ChannelService) every
+        # read and write goes through (ADR 006).
+        self.channels = channels
         self.participating_device_ids = ()
         self.setup_capture = None  # optional setup_capture.runtime.SnapshotRun
 
@@ -501,7 +507,7 @@ class ScanLogic(QtCore.QThread):
                 if self._pause_gate() or self.received_stop:
                     return
                 try:
-                    self.main_window.write_info(value, key)
+                    self.channels.write(key, value, WriteSource.SCAN)
                 except Exception as exc:
                     self._raise_scan_io_error(
                         operation="manual_before",
@@ -525,12 +531,11 @@ class ScanLogic(QtCore.QThread):
             if self._pause_gate() or self.received_stop:
                 return
 
-            skip_by_artificial = self.main_window.artificial_channel_logic.consume_skip_read_for_scan()
-            skip_by_global_limit = False
-            if hasattr(self.main_window, "consume_skip_read_for_scan_from_global_limit"):
-                skip_by_global_limit = (
-                    self.main_window.consume_skip_read_for_scan_from_global_limit()
-                )
+            # The two skip flags of ADR 006 section 8, kept exactly: the
+            # artificial channel's flag (not consumed) and the scan-range
+            # refusal flag (consumed here).
+            skip_by_artificial = self.channels.virtual_refusal_pending()
+            skip_by_global_limit = self.channels.consume_scan_limit_refusal()
             skip_current_point = bool(skip_by_artificial or skip_by_global_limit)
 
             if (not skip_current_point) and (not first_success_wait_done) and start_wait_time > 0:
@@ -631,7 +636,7 @@ class ScanLogic(QtCore.QThread):
                 if self._pause_gate() or self.received_stop:
                     return
                 try:
-                    self.main_window.write_info(value, key)
+                    self.channels.write(key, value, WriteSource.SCAN)
                 except Exception as exc:
                     self._raise_scan_io_error(
                         operation="manual_after",
@@ -644,25 +649,25 @@ class ScanLogic(QtCore.QThread):
         self.current_target_indices[current_level] = 0
 
     def _lower_level_completes_artificial_pair(self, current_level):
+        """True when this level writes one channel of the artificial pair and
+        the level below writes the other (a pair split over two levels)."""
         if current_level <= 0:
             return False
 
-        artificial_channels = tuple(
-            self.main_window.artificial_channel_logic.artificial_channels
-        )
-        if len(artificial_channels) != 2:
-            return False
-
-        first_channel = f"artificial_channel_{artificial_channels[0]}"
-        second_channel = f"artificial_channel_{artificial_channels[1]}"
         current_setters = set(self.level_setters[current_level])
         lower_setters = set(self.level_setters[current_level - 1])
-
-        return (
-            first_channel in current_setters and second_channel in lower_setters
-        ) or (
-            second_channel in current_setters and first_channel in lower_setters
-        )
+        for group in self.channels.coupled_groups():
+            names = sorted(channel.full for channel in group)
+            if len(names) != 2:
+                continue
+            first_channel, second_channel = names
+            if (
+                first_channel in current_setters and second_channel in lower_setters
+            ) or (
+                second_channel in current_setters and first_channel in lower_setters
+            ):
+                return True
+        return False
 
     def store_getter_value(self, level_index, getter_index, value):
         indices_slice = slice(self.max_level, level_index, -1)
@@ -698,38 +703,25 @@ class ScanLogic(QtCore.QThread):
         return float(np.nanmean(source_slice))
 
     def extract_device_from_channel(self, channel_name):
+        """Split a full channel name into ``(device, channel)``.
+
+        The name is parsed against the channel service's device list, the
+        longest device name first (``ChannelId.parse``), so device and
+        channel names may both contain underscores. A name that matches no
+        device returns ``(channel_name, "")``; reading or writing it then
+        fails with the service's "No equipment found" error.
         """
-        Extract device name from channel identifier by comparing against known devices.
-        
-        This method checks the channel name against the list of devices stored in 
-        main_window.equips to find the matching device name. This approach handles
-        devices with any number of underscores in their names correctly.
-        
-        Args:
-            channel_name: Full channel identifier string (e.g., "lockin_0_frequency")
-            
-        Returns:
-            tuple: (device_name, variable) where device_name matches a known device
-                   and variable is everything after the device name and underscore.
-                   If no match found, returns (channel_name, "")
-        """
-        if self.main_window and hasattr(self.main_window, 'equips'):
-            # Check if channel name starts with any known device name
-            for device_name in self.main_window.equips.keys():
-                if channel_name.startswith(f"{device_name}_"):
-                    # Extract the remaining part after device_name_
-                    variable = channel_name[len(device_name) + 1:]
-                    return device_name, variable
-            if channel_name.startswith("artificial_channel_"):
-                return "artificial_channel", channel_name[len("artificial_channel_"):]
-            for group in COMPENSATED_WRITE_ORDER:
-                if channel_name.startswith(f"{group}_"):
-                    return group, channel_name[len(group) + 1:]
-            if channel_name.startswith("default_"):
-                return "default", channel_name[len("default_"):]
-        
-        # If no pattern matches, return the whole string as device name with empty remaining part
-        return channel_name, ""
+        try:
+            channel = self.channels.channel_id(channel_name)
+        except UnknownChannelError:
+            # As before PR 12: a known device with an empty channel name, or
+            # a built-in group without channels yet, still names its device,
+            # so the error names the channel as written.
+            for device in (*self.channels.devices(), *BUILT_IN_GROUPS):
+                if channel_name.startswith(f"{device}_"):
+                    return device, channel_name[len(device) + 1 :]
+            return channel_name, ""
+        return channel.device, channel.name
 
     def extract_variable_from_channel(self, channel_name):
         """
@@ -774,42 +766,28 @@ class ScanLogic(QtCore.QThread):
         return device_channels
         
     def multi_thread_read(self, device_channels, level_index, target_index):
+        """Read one point's direct getters through the channel service:
+        devices in parallel, the channels of one device in order.
+        Compensated getters read the same devices as the plain getters, so
+        they run afterwards instead of in parallel with them."""
         if len(device_channels) == 0:
             return {}
-        # Compensated getters read the same devices as the plain getters, so
-        # they run afterwards instead of in parallel with them.
-        phases = [
-            {
-                device: channels
-                for device, channels in device_channels.items()
-                if device not in COMPENSATED_WRITE_ORDER
-            },
-            {
-                device: channels
-                for device, channels in device_channels.items()
-                if device in COMPENSATED_WRITE_ORDER
-            },
-        ]
-        combined_results = {}
-        for phase in phases:
-            if not phase:
-                continue
-            with ThreadPoolExecutor(max_workers=len(phase)) as executor:
-                futures = [
-                    executor.submit(
-                        self.read_single_device_all_channels,
-                        device,
-                        channel_list,
-                        level_index,
-                        target_index,
-                    )
-                    for device, channel_list in phase.items()
-                ]
-                # Combine all dictionary results into a single dictionary
-                for future in futures:
-                    result_dict = future.result()
-                    combined_results.update(result_dict)
-        return combined_results
+        batches = {
+            device: [self._point_channel(device, channel) for channel in channels]
+            for device, channels in device_channels.items()
+        }
+        try:
+            return self.channels.read_many(
+                batches, scan_point=True, later_phases=(COMPENSATED_WRITE_ORDER,)
+            )
+        except ChannelIOError as error:
+            self._raise_scan_io_error(
+                operation="read",
+                channel=error.channel,
+                level_index=level_index,
+                target_index=target_index,
+                exc=error.cause,
+            )
 
     def build_nan_measurements(self, device_channels):
         skipped_measurements = {}
@@ -818,49 +796,13 @@ class ScanLogic(QtCore.QThread):
                 skipped_measurements[f"{device}_{channel}"] = np.nan
         return skipped_measurements
 
-    def read_single_device_all_channels(self, device, channel_list, level_index, target_index):
-        result = {}
-        for channel in channel_list:
-            full_channel = f"{device}_{channel}"
-            try:
-                if self.main_window.artificial_channel_logic.has_artificial_channel(channel):
-                    result[full_channel] = self.main_window.artificial_channel_logic.read_channel_value(channel)
-                else:
-                    result[full_channel] = self.main_window.read_info(full_channel)
-            except Exception as exc:
-                self._raise_scan_io_error(
-                    operation="read",
-                    channel=full_channel,
-                    level_index=level_index,
-                    target_index=target_index,
-                    exc=exc,
-                )
-        return result
-
-    def write_single_device_all_channels(self, device, channel_value_list, level_index, target_index):
-        for channel, value in channel_value_list.items():
-            full_channel = f"{device}_{channel}"
-            try:
-                if self.main_window.artificial_channel_logic.has_artificial_channel(channel):
-                    result = self.main_window.artificial_channel_logic.set_channel_value(
-                        channel,
-                        value,
-                        is_scan_write=True,
-                    )
-                    if result.get("aborted", False):
-                        self.received_stop = True
-                        return
-                else:
-                    self.main_window.write_info(value, full_channel)
-            except Exception as exc:
-                self._raise_scan_io_error(
-                    operation="write",
-                    channel=full_channel,
-                    value=value,
-                    level_index=level_index,
-                    target_index=target_index,
-                    exc=exc,
-                )
+    def _point_channel(self, device, channel):
+        """The ``ChannelId`` of a grouped channel; the full name when it has
+        no channel part or its device is not in the service (the service then
+        raises the old error naming the channel as written)."""
+        if channel == "" or device not in self.channels.devices():
+            return f"{device}_{channel}"
+        return ChannelId(device, channel)
 
     def _build_write_payload(self, level_index, target_index):
         """
@@ -892,40 +834,44 @@ class ScanLogic(QtCore.QThread):
         return device_channels
 
     def multi_thread_write(self, level_index, target_index):
+        """Write one point through the channel service: devices in parallel,
+        the channels of one device in setter order. Shift-compensation groups
+        run after the plain writes of the point: compensated sources next,
+        compensated targets last, so a target correction always sees the
+        source value written at this point. An aborted write (a force stop
+        during an artificial ramp) stops the scan."""
         writing_device_channels = self._build_write_payload(level_index, target_index)
         if len(writing_device_channels) == 0:
             return
-
-        # Shift-compensation groups run after the plain writes of the point:
-        # compensated sources next, compensated targets last, so a target
-        # correction always sees the source value written at this point.
-        phases = [
-            {
-                device: channels
-                for device, channels in writing_device_channels.items()
-                if device not in COMPENSATED_WRITE_ORDER
+        batches = {
+            device: {
+                self._point_channel(device, channel): value
+                for channel, value in channel_values.items()
             }
-        ]
-        for group in COMPENSATED_WRITE_ORDER:
-            if group in writing_device_channels:
-                phases.append({group: writing_device_channels[group]})
+            for device, channel_values in writing_device_channels.items()
+        }
+        try:
+            results = self.channels.write_many(
+                batches,
+                WriteSource.SCAN,
+                scan_point=True,
+                later_phases=tuple((group,) for group in COMPENSATED_WRITE_ORDER),
+            )
+        except ChannelIOError as error:
+            self._stop_if_aborted(error.results)
+            self._raise_scan_io_error(
+                operation="write",
+                channel=error.channel,
+                value=error.value,
+                level_index=level_index,
+                target_index=target_index,
+                exc=error.cause,
+            )
+        self._stop_if_aborted(results)
 
-        for phase in phases:
-            if not phase:
-                continue
-            with ThreadPoolExecutor(max_workers=len(phase)) as executor:
-                futures = [
-                    executor.submit(
-                        self.write_single_device_all_channels,
-                        device,
-                        channel_value_list,
-                        level_index,
-                        target_index,
-                    )
-                    for device, channel_value_list in phase.items()
-                ]
-                for future in futures:
-                    future.result()
+    def _stop_if_aborted(self, results):
+        if any(result.status is WriteStatus.ABORTED for result in results):
+            self.received_stop = True
 
     def generate_file_for_save(self):
         """
@@ -965,9 +911,7 @@ class ScanLogic(QtCore.QThread):
         terminal_error = None
         try:
             # Start recursive scanning from the outermost level
-            self.main_window.artificial_channel_logic.reset_skip_next_scan_read()
-            if hasattr(self.main_window, "reset_skip_next_scan_read_from_global_limit"):
-                self.main_window.reset_skip_next_scan_read_from_global_limit()
+            self.channels.reset_scan_refusals()
             ScanLogic.take_setup_snapshot(self, "start")
             self.looping(self.max_level)
         except Exception as exc:
@@ -977,9 +921,7 @@ class ScanLogic(QtCore.QThread):
         finally:
             # Ensure proper cleanup regardless of how scan ends
             self.reset_flags()
-            self.main_window.artificial_channel_logic.reset_skip_next_scan_read()
-            if hasattr(self.main_window, "reset_skip_next_scan_read_from_global_limit"):
-                self.main_window.reset_skip_next_scan_read_from_global_limit()
+            self.channels.reset_scan_refusals()
             
             # Read the end snapshot while participating devices are still paused;
             # the Scan terminal-result handler restores them afterwards.
@@ -1010,7 +952,7 @@ class ScanLogic(QtCore.QThread):
             snapshot = run.take()
         except Exception as exc:
             snapshot = {"devices": {}, "error": f"{type(exc).__name__}: {exc}"}
-        record = getattr(getattr(self, "main_window", None), "channel_value_record", None)
+        record = getattr(getattr(self, "channels", None), "record", None)
         if record is not None:
             try:
                 record.record_snapshot(snapshot)

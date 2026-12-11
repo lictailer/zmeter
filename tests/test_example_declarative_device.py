@@ -114,7 +114,7 @@ class ExampleDeviceTests(unittest.TestCase):
                 "manual_set_after": [],
             }
         }
-        logic = ScanLogic(main_window=self.window)
+        logic = ScanLogic(channels=self.window.channel_service)
         errors = []
         logic.sig_scan_error.connect(errors.append)
         logic.initialize_scan_data({"levels": levels})

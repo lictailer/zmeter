@@ -823,16 +823,13 @@ class AutofocusQtTests(unittest.TestCase):
 
     def test_temperature_autofocus_measurement_levels_block_until_focus_completes(self):
         from core.scan_logic import ScanLogic
+        from tests.fake_channel_service import FakeChannelService
         logic, axis = self.make_logic()
         logic.connect_z()
         events = []
 
         class Window:
             equips = {"cryostat": object(), "auto_focus": object(), "measurement": object()}
-            artificial_channel_logic = SimpleNamespace(
-                artificial_channels=(), has_artificial_channel=lambda channel: False,
-                consume_skip_read_for_scan=lambda: False,
-            )
             def write_info(self, value, channel):
                 if channel == "cryostat_temperature":
                     events.append(("temperature", value))
@@ -852,7 +849,8 @@ class AutofocusQtTests(unittest.TestCase):
             return {"setters": {"setter0": {"channel": channel}}, "getters": list(getters),
                     "setting_array": np.array([values]), "settle_time": 0, "start_wait_time": 0,
                     "manual_set_before": [], "manual_set_after": []}
-        scan = ScanLogic(main_window=Window())
+        window = Window()
+        scan = ScanLogic(channels=FakeChannelService(window.equips, window.write_info, window.read_info))
         scan.initialize_scan_data({"levels": {
             "level2": level("cryostat_temperature", [100, 110]),
             "level1": level("auto_focus_focus", [0], ["auto_focus_focus_score"]),
