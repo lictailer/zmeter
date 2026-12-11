@@ -1,0 +1,23 @@
+{
+ "commands": {
+  "mock_device_1": [
+   "SET_CHANNEL_A value=0.1",
+   "SET_CHANNEL_A value=0.2",
+   "GET_CHANNEL_A result=0.199876199",
+   "SET_CHANNEL_A value=0.3",
+   "GET_CHANNEL_A result=0.300071525"
+  ],
+  "mock_device_2": [],
+  "mock_device_3": []
+ },
+ "data": [
+  [
+   [
+    null,
+    0.199876199204,
+    0.300071524963
+   ]
+  ]
+ ],
+ "errors": []
+}
