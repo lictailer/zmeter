@@ -261,6 +261,7 @@ class MainWindow(QtWidgets.QWidget):
                 self._declarative_runners,
                 lambda: self.setter_equipment_info_for_scanning,
                 lambda: self.getter_equipment_info_for_scanning,
+                guard=self._guarded_device_call,
             )
         )
 
@@ -871,6 +872,13 @@ class MainWindow(QtWidgets.QWidget):
         """Built-in ``default_*`` setters (the system device): timing helpers
         and the Slack ping."""
         return self.system_device.setters()
+
+    def _guarded_device_call(self, device, call):
+        """Run a Runner call of ``device`` under the device manager's call
+        guard (admission, catalog generation, in-flight accounting), as the
+        manager-bound catalog callables do."""
+        generations = self._device_record_generations(self._applied_device_snapshot)
+        return self._bind_manager_device_call(device, generations.get(device), call)()
 
     def _declarative_runners(self):
         """``{label: Runner}`` of the declarative devices (their logic is the

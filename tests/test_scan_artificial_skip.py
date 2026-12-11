@@ -289,3 +289,24 @@ class ArtificialRoutingTests(unittest.TestCase):
         self.assertEqual(artificial_calls, [("write", "E", 0.5), ("read", "E")])
         self.assertEqual(device_calls, [])
         self.assertEqual(reads, {"artificial_channel_E": 7.0})
+
+
+class UnmatchedChannelNameTests(unittest.TestCase):
+    """Names the service's device list does not parse keep the device the
+    scan engine named before PR 12, so errors name the channel as written."""
+
+    def test_built_in_groups_and_empty_channel_names(self):
+        logic = ScanLogic(channels=FakeChannelService(("daq",), write=lambda *_: None))
+        self.assertEqual(
+            logic.extract_device_from_channel("compensated_target_daq_AO0"),
+            ("compensated_target", "daq_AO0"),
+        )
+        self.assertEqual(logic.extract_device_from_channel("daq_"), ("daq", ""))
+        self.assertEqual(logic.extract_device_from_channel("nothing"), ("nothing", ""))
+        logic._build_write_payload = lambda *_indices: {"compensated_target": {"daq_AO0": 1.0}}
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "channel=compensated_target_daq_AO0; value=1.0; cause=KeyError: "
+            "\"No equipment found that matches channel 'compensated_target_daq_AO0'.\"",
+        ):
+            logic.multi_thread_write(0, 0)

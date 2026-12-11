@@ -131,7 +131,13 @@ class ArtificialScanProvider:
     def __init__(self, logic):
         self._logic = logic
 
+    def _check(self, name: str) -> None:
+        if name not in tuple(self._logic.artificial_channels):
+            full = f"{self.device}_{name}"
+            raise missing_channel_error(self.device, name, full)
+
     def write_point(self, name: str, value, source: WriteSource) -> WriteResult:
+        self._check(name)
         full = f"{self.device}_{name}"
         result = self._logic.set_channel_value(name, value, is_scan_write=True)
         if result.get("aborted", False):
@@ -142,6 +148,7 @@ class ArtificialScanProvider:
         return WriteResult.ok(full, value, source)
 
     def read_point(self, name: str):
+        self._check(name)
         return self._logic.read_channel_value(name)
 
     def refusal_pending(self) -> bool:
@@ -179,8 +186,12 @@ class RunnerProvider:
     with the old "Variable ... not found" error, so panel-only parameters stay
     out of scans, as with the facade.
 
-    Every call is submitted at scan priority and waits for the Runner's answer
-    (the Runner answers by the operation's deadline), as the facade does. A
+    ``guard(device, call)`` runs ``call()`` under the device manager's call
+    guard (admission, catalog generation, in-flight accounting), as the
+    manager-bound catalog callables of the facade did; the default runs it
+    directly. Every call is submitted at scan priority and waits for the
+    Runner's answer (the Runner answers by the operation's deadline), as the
+    facade does. A
     result other than ok raises ``DeviceOperationError``; a write that a scan
     Stop halted (cancelled while the Runner is halted) is not an error, as in
     the facade. The channel service turns a device-limit rejection of a sweep
@@ -194,10 +205,13 @@ class RunnerProvider:
         runners: Callable[[], Mapping[str, Any]],
         setters: Callable[[], CallableMaps],
         getters: Callable[[], CallableMaps],
+        *,
+        guard: Callable[[str, Callable[[], Any]], Any] | None = None,
     ):
         self._runners = runners
         self._setters = setters
         self._getters = getters
+        self._guard = guard if guard is not None else (lambda _device, call: call())
 
     def devices(self) -> tuple[str, ...]:
         return tuple(self._runners())
@@ -213,7 +227,7 @@ class RunnerProvider:
         except KeyError:
             raise ValueError(f"No Runner source for write source {source!r}") from None
         operation = Operation.set(name, value, source=runner_source)
-        result = runner.submit(operation, Priority.SCAN).result()
+        result = self._guard(device, lambda: runner.submit(operation, Priority.SCAN).result())
         if result.status is Status.CANCELLED and runner.halted:
             # A scan Stop halted this write (a ramp stops where it is), as an
             # old device's force stop ends its ramp early: not an error.
@@ -225,7 +239,7 @@ class RunnerProvider:
     def read(self, device: str, name: str, full: str):
         runner = self._runner(self._getters(), device, name, full)
         operation = Operation.get(name, source=Source.SCAN)
-        result = runner.submit(operation, Priority.SCAN).result()
+        result = self._guard(device, lambda: runner.submit(operation, Priority.SCAN).result())
         if not result.is_ok:
             raise DeviceOperationError(runner.name, operation.describe(), result)
         return result.value

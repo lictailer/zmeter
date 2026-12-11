@@ -131,6 +131,8 @@ DEFAULT_PRIORITY = {
     Source.QUEUE: Priority.SCAN,
     Source.ROUTER: Priority.SCAN,
 }
+# Sources whose writes and actions a halt (scan Stop, force stop) refuses.
+HALT_REFUSED_SOURCES = frozenset({Source.SCAN, Source.QUEUE, Source.ROUTER})
 
 
 class DeviceState(str, Enum):
@@ -1017,11 +1019,13 @@ class Runner:
         return resolved
 
     def _refusal_locked(self, operation):
-        """Why an operation is refused (a scan holds the device, or a scan
-        write after a halt), or None."""
+        """Why an operation is refused (a scan holds the device, or a scan,
+        queue or router write after a halt), or None. Queue and router writes
+        are refused after a halt like scan writes: before phase 2 PR 13 they
+        reached the Runner as scan writes through the bridge facade."""
         if (
             self._halted
-            and operation.source is Source.SCAN
+            and operation.source in HALT_REFUSED_SOURCES
             and operation.kind not in (Kind.GET, Kind.ARRAY_INFO)
         ):
             return "refused: the scan was stopped (halt or force stop)"

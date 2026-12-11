@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from zcore.results import DeviceOperationError
 
 from .ids import ChannelId
-from .providers import ArtificialScanProvider, LegacyProvider
+from .providers import ArtificialScanProvider, LegacyProvider, RunnerProvider
 from .results import OUTSIDE_DEVICE_LIMIT, OUTSIDE_SCAN_LIMIT, WriteResult, WriteSource, WriteStatus
 from .value_record import ChannelValueRecord
 
@@ -161,11 +161,14 @@ class ChannelService:
                 return WriteResult.refusal(
                     full, value, f"{OUTSIDE_SCAN_LIMIT}: {number} not in [{low}, {high}]", source
                 )
+        provider = self._provider_for(device)
         try:
-            complete = self._provider_for(device).write(device, name, value, full, source)
+            complete = provider.write(device, name, value, full, source)
         except DeviceOperationError as exc:
             reason = exc.result.reason
-            if scan_point and reason.startswith(OUTSIDE_DEVICE_LIMIT):
+            # Only the device's own rejection: a rejection of a write that a
+            # compound channel (Shift Compensation) makes inside stays an error.
+            if scan_point and isinstance(provider, RunnerProvider) and reason.startswith(OUTSIDE_DEVICE_LIMIT):
                 # A device-limit rejection of a sweep point: that point is NaN,
                 # as for a scan-range refusal (ADR 006 section 6).
                 self.mark_scan_limit_refusal()
@@ -262,7 +265,10 @@ class ChannelService:
             wait(futures)
             first_error = None
             for future in futures:
-                error = future.exception()
+                if future.cancelled():
+                    error = RuntimeError("the channel service closed during the call")
+                else:
+                    error = future.exception()
                 if error is None:
                     merge(combined, future.result())
                 elif first_error is None:

@@ -430,7 +430,7 @@ class ScanAbortTests(unittest.TestCase):
         calls = []
 
         class ArtificialChannel:
-            artificial_channels = ()
+            artificial_channels = ("x", "y")
 
             @staticmethod
             def set_channel_value(channel, _value, is_scan_write=False):

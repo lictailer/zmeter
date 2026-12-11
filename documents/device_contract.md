@@ -181,8 +181,11 @@ phase 5.
   status, so the scan stops with an error instead of recording a value.
 - Since phase 2 PR 13 the channel service reaches declarative devices through
   `RunnerProvider` (`zcore/channels/providers.py`), not through the facade: the
-  same scan-priority calls and errors, with the real write source (`scan`,
-  `queue`, `router`) in the Runner's events. One difference: a **sweep point**
+  same scan-priority calls and errors, under the same device manager call guard
+  (admission, catalog generation, in-flight count), with the real write source
+  (`scan`, `queue`, `router`) in the Runner's events. After a halt (scan Stop,
+  force stop) the Runner refuses queue and router writes as it refuses scan
+  writes. One difference: a **sweep point**
   outside the device limit is a refused write, so that point's readouts are NaN
   and the scan goes on, as for a scan-range refusal (ADR 006 section 6). Any
   other write outside the device limit (a write before or after a level, a

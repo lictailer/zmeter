@@ -31,6 +31,8 @@ from .array_levels import FIXED_AXIS_KEY
 
 # Write phases after the plain writes of one scan point (see multi_thread_write).
 COMPENSATED_WRITE_ORDER = (SOURCE_GROUP, TARGET_GROUP)
+# Device names the scan engine knew before the channel service (PR 12).
+BUILT_IN_GROUPS = ("artificial_channel", *COMPENSATED_WRITE_ORDER, "default")
 
 # Example scan configuration structure showing the expected data format
 ScanInfo = {
@@ -712,6 +714,12 @@ class ScanLogic(QtCore.QThread):
         try:
             channel = self.channels.channel_id(channel_name)
         except UnknownChannelError:
+            # As before PR 12: a known device with an empty channel name, or
+            # a built-in group without channels yet, still names its device,
+            # so the error names the channel as written.
+            for device in (*self.channels.devices(), *BUILT_IN_GROUPS):
+                if channel_name.startswith(f"{device}_"):
+                    return device, channel_name[len(device) + 1 :]
             return channel_name, ""
         return channel.device, channel.name
 
@@ -788,12 +796,12 @@ class ScanLogic(QtCore.QThread):
                 skipped_measurements[f"{device}_{channel}"] = np.nan
         return skipped_measurements
 
-    @staticmethod
-    def _point_channel(device, channel):
-        """The ``ChannelId`` of a grouped channel; the full string when the
-        name matched no device (the service then raises its KeyError)."""
-        if channel == "":
-            return f"{device}_"
+    def _point_channel(self, device, channel):
+        """The ``ChannelId`` of a grouped channel; the full name when it has
+        no channel part or its device is not in the service (the service then
+        raises the old error naming the channel as written)."""
+        if channel == "" or device not in self.channels.devices():
+            return f"{device}_{channel}"
         return ChannelId(device, channel)
 
     def _build_write_payload(self, level_index, target_index):

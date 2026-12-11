@@ -153,6 +153,64 @@ class ServiceWithRunnerTests(unittest.TestCase):
             service.write(ChannelId("sim", "channel_A"), "x", scan_point=True)
 
 
+    def test_device_rejection_inside_a_compound_write_stays_an_error(self):
+        # Shift Compensation writes its physical channels with write_info
+        # (not a sweep point); a rejection there must not become a refused
+        # compensated sweep point.
+        runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
+        service, _calls = service_with(runner)
+
+        def compensated(value):
+            service.write("sim_channel_A", value)  # the inner write, as write_info
+
+        service._provider._setters()["compensated_target"] = {"sim_channel_A": compensated}
+        with self.assertRaises(DeviceOperationError):
+            service.write(ChannelId("compensated_target", "sim_channel_A"), 20.0, scan_point=True)
+        self.assertFalse(service.consume_scan_limit_refusal())
+
+    def test_guard_wraps_every_runner_call(self):
+        runner = FakeRunner(answer=lambda operation: Result.ok(1.0))
+        guarded = []
+
+        def guard(device, call):
+            guarded.append(device)
+            return call()
+
+        setters = {"sim": {"channel_A": None}}
+        provider = RunnerProvider(lambda: {"sim": runner}, lambda: setters, lambda: setters, guard=guard)
+        provider.write("sim", "channel_A", 0.5, "sim_channel_A")
+        provider.read("sim", "channel_A", "sim_channel_A")
+        self.assertEqual(guarded, ["sim", "sim"])
+
+        def closed(device, call):
+            raise RuntimeError(f"{device} is unavailable")
+
+        refused = RunnerProvider(lambda: {"sim": runner}, lambda: setters, lambda: setters, guard=closed)
+        before = len(runner.submitted)
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            refused.write("sim", "channel_A", 0.5, "sim_channel_A")
+        self.assertEqual(len(runner.submitted), before)
+
+
+class ArtificialProviderNameTests(unittest.TestCase):
+    def test_names_that_are_not_artificial_channels_keep_the_old_error(self):
+        from zcore.channels.providers import ArtificialScanProvider
+
+        class Logic:
+            artificial_channels = ("n", "E")
+
+            def set_channel_value(self, name, value, is_scan_write=False):
+                raise AssertionError("not reached")
+
+            read_channel_value = set_channel_value
+
+        provider = ArtificialScanProvider(Logic())
+        with self.assertRaisesRegex(KeyError, "Variable 'nidaq_AO0' not found in equipment 'artificial_channel'"):
+            provider.write_point("nidaq_AO0", 1.0, WriteSource.SCAN)
+        with self.assertRaisesRegex(KeyError, "Variable 'x' not found in equipment 'artificial_channel'"):
+            provider.read_point("x")
+
+
 class SystemDeviceTests(unittest.TestCase):
     def setUp(self):
         self.sleeps = []

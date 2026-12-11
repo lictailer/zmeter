@@ -257,10 +257,6 @@ class SetupCaptureTests(TwoDeviceWindowCase):
         self.assertAlmostEqual(fields["temperature"], ROOM_TEMPERATURE_K, delta=0.01)
 
 
-@unittest.skipUnless(
-    os.environ.get("ZMETER_MEASURE_OVERHEAD") == "1",
-    "timing report; set ZMETER_MEASURE_OVERHEAD=1 to run it",
-)
 class DeviceLimitTests(TwoDeviceWindowCase):
     """Phase 2 PR 13: sim_device's channels go through its Runner in the
     channel service (``RunnerProvider``). A sweep point outside the device
@@ -279,6 +275,40 @@ class DeviceLimitTests(TwoDeviceWindowCase):
             self.window.write_info(20.0, f"{SIM}_channel_A", source=WriteSource.QUEUE)
 
 
+class RunnerProviderGuardTests(TwoDeviceWindowCase):
+    """The channel service's Runner calls go through the device manager's
+    call guard, as the manager-bound facade callables did (Fable review of
+    phase 2 PR 13)."""
+
+    def test_runner_calls_are_counted_in_flight(self):
+        manager = self.window.device_manager
+        runner = self.window.equips[SIM].runner
+        seen = []
+        submit = runner.submit
+
+        def spy(operation, priority=None):
+            seen.append(manager._records[SIM].in_flight)
+            return submit(operation, priority)
+
+        runner.submit = spy
+        self.addCleanup(setattr, runner, "submit", submit)
+        self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.QUEUE)
+        self.window.read_info(f"{SIM}_channel_A")
+        self.assertEqual(seen, [1, 1])
+
+    def test_closed_admission_refuses_runner_calls(self):
+        reservation = self.window.device_manager.begin_shutdown()
+        self.addCleanup(reservation.release)
+        with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
+            self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.ROUTER)
+        with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
+            self.window.read_info(f"{SIM}_channel_A")
+
+
+@unittest.skipUnless(
+    os.environ.get("ZMETER_MEASURE_OVERHEAD") == "1",
+    "timing report; set ZMETER_MEASURE_OVERHEAD=1 to run it",
+)
 class ScanOverheadMeasurement(TwoDeviceWindowCase):
     """Per-point time of a 100-point 1D scan on both devices (printed, never
     asserted: timing differs between PCs)."""
