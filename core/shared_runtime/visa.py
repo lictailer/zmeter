@@ -63,6 +63,11 @@ class VisaRuntime:
         self._leases: dict[str, VisaResourceLease | None] = {}
         self._lock = threading.RLock()
         self._shutdown = False
+        # Enumerations running outside the lock (list_resources). shutdown()
+        # never closes the manager under one: the last enumeration to finish
+        # closes it instead (``_close_after_listing``).
+        self._listings = 0
+        self._close_after_listing: Any | None = None
 
     def open_resource(self, owner: str, address: str, **kwargs: Any) -> VisaResourceLease:
         owner_key = _required_text(owner, "VISA owner")
@@ -93,18 +98,33 @@ class VisaRuntime:
         The runtime lock is held only to get the manager, not during the
         enumeration: a slow or stuck VISA listing (the Device Manager's
         Search) must not block opening, closing or shutdown. Creating the
-        manager does not hold the lock either."""
+        manager does not hold the lock either. A shutdown during the
+        enumeration does not close the manager under it: the enumeration
+        closes it when it returns."""
         manager = self._get_manager()
+        with self._lock:
+            self._require_active()
+            self._listings += 1
         try:
-            resources = manager.list_resources(query)
-        except TypeError:
-            if query != "?*::INSTR":
-                raise
-            resources = manager.list_resources()
-        return tuple(str(item) for item in resources)
+            try:
+                resources = manager.list_resources(query)
+            except TypeError:
+                if query != "?*::INSTR":
+                    raise
+                resources = manager.list_resources()
+            return tuple(str(item) for item in resources)
+        finally:
+            with self._lock:
+                self._listings -= 1
+                closing = None
+                if self._listings == 0 and self._close_after_listing is not None:
+                    closing, self._close_after_listing = self._close_after_listing, None
+            _safe_close(closing)
 
     def shutdown(self) -> None:
-        """Close every remaining session, then the shared manager, once."""
+        """Close every remaining session, then the shared manager, once.
+        Never waits for an enumeration: while one runs, the manager is closed
+        by the enumeration when it returns (never, if it never returns)."""
         with self._lock:
             if self._shutdown:
                 return
@@ -116,6 +136,8 @@ class VisaRuntime:
             self._manager = None
             self._shutdown = True
             creation = self._manager_creation
+            if self._listings and manager is not None:
+                self._close_after_listing, manager = manager, None
         if creation is not None:
             creation.set()  # waiters see the shutdown; the creator closes its late manager
         _safe_close(manager)
@@ -127,6 +149,7 @@ class VisaRuntime:
             return {
                 "backend": self.backend or "default",
                 "manager_created": self._manager is not None,
+                "listings_running": self._listings,
                 "owners": owners,
                 "shutdown": self._shutdown,
             }
