@@ -27,7 +27,7 @@ from core.device_management.models import DriverConfigSpec
 from core.device_management.registry import DriverRegistration, build_default_registry
 from core.mainWindow import MainWindow
 from core.scan_info import ScanInfo
-from core.shared_runtime import RuntimeServices
+from tests.offline_visa import offline_runtime_services
 from zcore.device_config import (
     DeviceConfig,
     DeviceEntry,
@@ -87,7 +87,8 @@ class WindowTestCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.working = Path(self.temp.name) / "config" / "device_config.json"
-        self.services = RuntimeServices()
+        # Real sr860 panels list VISA when built; never reach the VISA library.
+        self.services = offline_runtime_services()
         self.addCleanup(self.services.shutdown)
         self.search = search or FakeSearch()
         self.start = DeviceManagerStart(
