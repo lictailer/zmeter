@@ -448,18 +448,11 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         finishes = []
         terminals = []
         resets = []
-        artificial_logic = SimpleNamespace(
-            reset_skip_next_scan_read=lambda: resets.append("artificial")
-        )
-        main_window = SimpleNamespace(
-            artificial_channel_logic=artificial_logic,
-            reset_skip_next_scan_read_from_global_limit=lambda: resets.append(
-                "global"
-            ),
-            start_equipments=lambda device_ids: restart_calls.append(device_ids),
+        channels = SimpleNamespace(
+            reset_scan_refusals=lambda: resets.append("refusals")
         )
         logic = SimpleNamespace(
-            main_window=main_window,
+            channels=channels,
             max_level=0,
             participating_device_ids=("device_a",),
             looping=lambda _level: (_ for _ in ()).throw(RuntimeError("scan failed")),
@@ -482,12 +475,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
     def test_successful_scan_worker_emits_terminal_result(self):
         terminals = []
         logic = SimpleNamespace(
-            main_window=SimpleNamespace(
-                artificial_channel_logic=SimpleNamespace(
-                    reset_skip_next_scan_read=lambda: None
-                ),
-                reset_skip_next_scan_read_from_global_limit=lambda: None,
-            ),
+            channels=SimpleNamespace(reset_scan_refusals=lambda: None),
             max_level=0,
             participating_device_ids=("device_a",),
             looping=lambda _level: None,

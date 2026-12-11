@@ -11,6 +11,9 @@ from dataclasses import dataclass, replace
 import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
+from zcore.channels import WriteSource
+from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
+from zcore.channels.service import ChannelService
 from zcore.scan_settings import scan_limits
 from zcore.session import DeviceStatus
 from zui.device_log import append_device_log, configure_device_log
@@ -53,7 +56,6 @@ from .slack_notify.notifier import SlackNotifier
 from .slack_notify.scan_hook import register_slack_scan_hook
 from .slack_notify.settings import SlackTokenStore
 from .slack_notify.widgets import SlackPanel
-from .channel_value_record import ChannelValueRecord
 from .array_getters import ArrayCatalog, array_getter_specs
 from .shift_compensation.logic import (
     GROUPS as SHIFT_COMPENSATION_GROUPS,
@@ -220,16 +222,27 @@ class MainWindow(QtWidgets.QWidget):
         self.device_channel_catalog = {}
         self.scan_range_limits = {}
         self.active_scan_range_limits = {}
-        self._skip_next_scan_read_from_global_limit = False
         self._force_stop_requested = False
         self.scan_range_limits_path = (
             self._default_scan_range_limits_path()
             if device_session is None
             else str(device_config_path or "")
         )
-        # Newest value of each channel written or read through write_info /
-        # read_info (and the scan setup snapshots).
-        self.channel_value_record = ChannelValueRecord()
+        # Every channel read and write goes through the channel service
+        # (ADR 006); write_info and read_info forward to it. It owns the
+        # newest value of each channel written or read (and the scan setup
+        # snapshots). The legacy provider reads the catalog maps at every
+        # call, because a catalog change replaces them.
+        self.channel_service = ChannelService(
+            LegacyProvider(
+                lambda: self.setter_equipment_info_for_scanning,
+                lambda: self.getter_equipment_info_for_scanning,
+                incomplete_on_false=SHIFT_COMPENSATION_GROUPS,
+            ),
+            scan_limits=lambda: self.active_scan_range_limits,
+            on_scan_limit_refusal=lambda message: self._log_scan_range("WARNING", message),
+        )
+        self.channel_value_record = self.channel_service.record
 
         # Called after every finished scan; Slack is the first hook.
         self.scan_hooks = ScanHooks()
@@ -804,6 +817,10 @@ class MainWindow(QtWidgets.QWidget):
             resolve_device_label=self.resolve_device_label_for_channel,
         )
         self.update_artificial_channel_scan_info()
+        # Sweep-point writes and reads of the artificial channel (ADR 006).
+        self.channel_service.set_artificial_provider(
+            ArtificialScanProvider(self.artificial_channel_logic)
+        )
 
         self.artificial_channel_2d = ArtificialChannel2D(
             logic=self.artificial_channel_logic,
@@ -864,9 +881,6 @@ class MainWindow(QtWidgets.QWidget):
     def open_scan_range_window_clicked(self):
         self._show_and_focus_window(self.scan_range_window)
 
-    def mark_skip_next_scan_read_from_global_limit(self):
-        self._skip_next_scan_read_from_global_limit = True
-
     def should_abort_artificial_ramp(self) -> bool:
         return bool(getattr(self, "_force_stop_requested", False))
 
@@ -880,14 +894,6 @@ class MainWindow(QtWidgets.QWidget):
         if "_" in channel_name:
             return channel_name.rsplit("_", 1)[0]
         return channel_name
-
-    def consume_skip_read_for_scan_from_global_limit(self) -> bool:
-        skip = bool(self._skip_next_scan_read_from_global_limit)
-        self._skip_next_scan_read_from_global_limit = False
-        return skip
-
-    def reset_skip_next_scan_read_from_global_limit(self) -> None:
-        self._skip_next_scan_read_from_global_limit = False
 
     def _set_scan_range_status(self, message):
         if hasattr(self, "scan_range_window"):
@@ -2399,52 +2405,15 @@ class MainWindow(QtWidgets.QWidget):
     #             variable = self.get_variable(master)
     #             equipment[variable](val)
 
-    def write_info(self, val, master):
-        """Write ``val`` to channel ``master``.
+    def write_info(self, val, master, source=WriteSource.SCAN):
+        """Write ``val`` to channel ``master`` through the channel service.
 
         Returns True when the write ran, False when it was skipped (NaN),
         denied by a scan-range limit, or a compensated write was incomplete.
+        ``source`` says who asked (ADR 006); nothing depends on it yet.
         """
 
-        if self._is_nan_value(val):
-            return False
-
-        label = self._setter_label_for_channel(master)
-        if label is None:
-            raise KeyError(f"No equipment found that matches channel '{master}'.")
-        setters = self.setter_equipment_info_for_scanning[label]
-        variable = self.get_variable(master, label)
-        scan_range_limits = getattr(self, "active_scan_range_limits", {})
-        limits = scan_range_limits.get((label, variable))
-        if limits is not None:
-            low_limit, high_limit = limits
-            numeric_val = float(val)
-            if numeric_val < low_limit or numeric_val > high_limit:
-                message = (
-                    f"[ScanRange] Denied write '{master}'={numeric_val} "
-                    f"outside [{low_limit}, {high_limit}]."
-                )
-                self._log_scan_range("WARNING", message)
-                self.mark_skip_next_scan_read_from_global_limit()
-                return False
-        try:
-            setter = setters[variable]
-        except KeyError:
-            raise KeyError(
-                f"Variable '{variable}' not found in equipment '{label}'. "
-                f"Check your channel name '{master}'."
-            ) from None
-        result = setter(val)
-        # Only compensated setters report partial failure; a device
-        # setter's return value carries no meaning here.
-        written = not (
-            label in SHIFT_COMPENSATION_GROUPS and result is False
-        )
-        if written:
-            record = getattr(self, "channel_value_record", None)
-            if record is not None:
-                record.record_write(master, val)
-        return written
+        return self.channel_service.write(master, val, source).written
 
     def _setter_label_for_channel(self, channel):
         """Device label of a writable channel, as ``write_info`` resolves it.
@@ -2482,12 +2451,6 @@ class MainWindow(QtWidgets.QWidget):
                 missing.append(channel)
         return missing
 
-    def _is_nan_value(self, value) -> bool:
-        try:
-            return bool(np.isnan(value))
-        except (TypeError, ValueError):
-            return False
-
     # def get_variable(self, name):
     #     counter = False
     #     for index, character in enumerate(name):
@@ -2520,28 +2483,11 @@ class MainWindow(QtWidgets.QWidget):
     #     return result
 
     def read_info(self, slave):
-        if slave == "none":
-            return np.nan
+        """Read channel ``slave`` through the channel service."""
 
-        for label, getters in self.getter_equipment_info_for_scanning.items():
-            if slave.startswith(f"{label}_"):
-                variable = self.get_variable(slave, label)
-                try:
-                    getter = getters[variable]
-                except KeyError:
-                    raise KeyError(
-                        f"Variable '{variable}' not found in equipment '{label}'. "
-                        f"Check your channel name '{slave}'."
-                    ) from None
-                value = getter()
-                record = getattr(self, "channel_value_record", None)
-                if record is not None:
-                    record.record_read(slave, value)
-                return value
+        return self.channel_service.read(slave)
 
-        raise KeyError(f"No equipment found that matches channel '{slave}'.")
-    
-    
+
     _serial_regex = re.compile(r"^(\d{4})_")      # “0000_ …”
 
     def _serial_folder(self) -> str:

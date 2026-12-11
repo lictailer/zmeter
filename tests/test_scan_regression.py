@@ -11,28 +11,20 @@ from PyQt6 import QtCore, QtWidgets
 
 from core.scan_logic import ScanLogic
 from core.scanlist import ScanListLogic
-
-
-class _NoArtificialChannels:
-    artificial_channels = ()
-
-    @staticmethod
-    def consume_skip_read_for_scan():
-        return False
-
-    @staticmethod
-    def has_artificial_channel(_channel):
-        return False
+from tests.fake_channel_service import FakeChannelService
 
 
 class _ScalarMainWindow:
     def __init__(self):
         self.equips = {"alpha_device": object(), "beta": object()}
-        self.artificial_channel_logic = _NoArtificialChannels()
         self.writes = []
         self.reads = []
         self._read_counts = {}
         self._lock = threading.Lock()
+
+    @property
+    def channel_service(self):
+        return FakeChannelService(self.equips, self.write_info, self.read_info)
 
     def write_info(self, value, channel):
         with self._lock:
@@ -97,7 +89,7 @@ class ScanScalarRegressionTests(unittest.TestCase):
 
     def test_nested_scalar_shape_dtype_order_grouping_average_and_signals(self):
         main_window = _ScalarMainWindow()
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         payloads = []
         progress = []
         logic.sig_new_data.connect(payloads.append)
@@ -174,7 +166,7 @@ class ScanScalarRegressionTests(unittest.TestCase):
 
     def test_duplicate_and_nan_setters_keep_current_payload_rules(self):
         main_window = _ScalarMainWindow()
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         config = _scalar_scan_config()
         config["levels"]["level0"]["setters"] = {
             "setter0": {"channel": "alpha_device_x"},
@@ -196,7 +188,7 @@ class ScanScalarRegressionTests(unittest.TestCase):
         )
 
     def test_pause_resume_stop_and_hourly_autosave_trigger_are_stable(self):
-        logic = ScanLogic(main_window=_ScalarMainWindow())
+        logic = ScanLogic(channels=_ScalarMainWindow().channel_service)
         autosaves = []
         logic.sig_auto_backup.connect(autosaves.append)
 

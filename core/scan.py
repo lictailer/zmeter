@@ -375,6 +375,13 @@ def _persist_scan_outputs(snapshot):
     )
 
 
+def _channel_service(main_window):
+    """The channel service the scan engine reads and writes through: the main
+    window's (ADR 006). Scan windows built without a main window (tests,
+    previews) get none and cannot run a scan."""
+    return getattr(main_window, "channel_service", None)
+
+
 class Scan(QtWidgets.QWidget):
     MAX_UI_LOG_LINES = 1000
 
@@ -385,7 +392,7 @@ class Scan(QtWidgets.QWidget):
         super(Scan, self).__init__()
         uic.loadUi("core/ui/scan.ui", self)
 
-        self.logic = ScanLogic(main_window=main_window)
+        self.logic = ScanLogic(channels=_channel_service(main_window))
         self._pending_progress_text = {}
         self._live_redraw_timer = QtCore.QTimer(self)
         self._live_redraw_timer.setInterval(LIVE_REDRAW_INTERVAL_MS)
@@ -1407,7 +1414,7 @@ class Scan(QtWidgets.QWidget):
 
     def set_main_window(self, mainwindow):
         self.main_window = mainwindow
-        self.logic.main_window = mainwindow
+        self.logic.channels = _channel_service(mainwindow)
 
     def _resolve_participating_device_ids(self):
         """Resolve the physical devices used by the current executable scan model."""

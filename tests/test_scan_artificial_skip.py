@@ -7,6 +7,7 @@ import numpy as np
 
 from core.artificial_channel_logic import ArtificialChannelLogic
 from core.scan_logic import ScanLogic
+from tests.fake_channel_service import FakeChannelService
 from tests.simulated_devices import DRIVERS, connected_logic
 
 
@@ -37,6 +38,12 @@ class FakeMainWindow:
         self.artificial_channel_logic = FakeArtificialChannelLogic(rejected_values)
         self.writes = []
         self.reads = []
+
+    @property
+    def channel_service(self):
+        return FakeChannelService(
+            self.equips, self.write_info, self.read_info, artificial=self.artificial_channel_logic
+        )
 
     def write_info(self, value, channel):
         self.writes.append((channel, value))
@@ -73,6 +80,12 @@ class CoupledArtificialMainWindow:
             resolve_device_label=lambda _channel: "shared_device",
         )
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
+
+    @property
+    def channel_service(self):
+        return FakeChannelService(
+            self.equips, self.write_info, self.read_info, artificial=self.artificial_channel_logic
+        )
 
     def write_info(self, value, channel):
         logic, name = self.channels[channel]
@@ -141,7 +154,7 @@ def make_coupled_scan_config():
 class ScanArtificialSkipTests(unittest.TestCase):
     def test_rejected_outer_artificial_write_skips_only_its_inner_slice(self):
         main_window = FakeMainWindow(rejected_values={0.0})
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         logic.initialize_scan_data(make_scan_config("artificial_channel_E"))
 
         logic.looping(logic.max_level)
@@ -157,7 +170,7 @@ class ScanArtificialSkipTests(unittest.TestCase):
 
     def test_non_artificial_outer_write_still_runs_every_inner_slice(self):
         main_window = FakeMainWindow()
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         logic.initialize_scan_data(make_scan_config("mock_outer"))
 
         logic.looping(logic.max_level)
@@ -174,7 +187,7 @@ class ScanArtificialSkipTests(unittest.TestCase):
                 self._check_nested_artificial_pair(CoupledArtificialMainWindow(self, driver))
 
     def _check_nested_artificial_pair(self, main_window):
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         config = make_coupled_scan_config()
         logic.initialize_scan_data(config)
 
@@ -229,3 +242,48 @@ class ScanArtificialSkipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtificialRoutingTests(unittest.TestCase):
+    """Phase 2 PR 12 routes a scan point to the artificial channel by its
+    device (``artificial_channel``). Before, the bare channel name decided,
+    so a physical channel named like an artificial one (``lockin_E``) went to
+    the artificial channel logic."""
+
+    def make_logic(self):
+        artificial = FakeArtificialChannelLogic()
+        artificial_calls = []
+        original_set = artificial.set_channel_value
+
+        def set_channel_value(channel, value, is_scan_write=False):
+            artificial_calls.append(("write", channel, value))
+            return original_set(channel, value, is_scan_write)
+
+        artificial.set_channel_value = set_channel_value
+        artificial.read_channel_value = lambda channel: (
+            artificial_calls.append(("read", channel)) or 7.0
+        )
+        device_calls = []
+        channels = FakeChannelService(
+            ("lockin",),
+            write=lambda value, full: device_calls.append(("write", full, value)),
+            read=lambda full: device_calls.append(("read", full)) or 3.0,
+            artificial=artificial,
+        )
+        return ScanLogic(channels=channels), device_calls, artificial_calls
+
+    def test_physical_channel_named_like_an_artificial_one_goes_to_its_device(self):
+        logic, device_calls, artificial_calls = self.make_logic()
+        logic.write_single_device_all_channels("lockin", {"E": 0.5}, 0, 0)
+        reads = logic.read_single_device_all_channels("lockin", ["E"], 0, 0)
+        self.assertEqual(device_calls, [("write", "lockin_E", 0.5), ("read", "lockin_E")])
+        self.assertEqual(artificial_calls, [])
+        self.assertEqual(reads, {"lockin_E": 3.0})
+
+    def test_artificial_device_channels_go_to_the_artificial_logic(self):
+        logic, device_calls, artificial_calls = self.make_logic()
+        logic.write_single_device_all_channels("artificial_channel", {"E": 0.5}, 0, 0)
+        reads = logic.read_single_device_all_channels("artificial_channel", ["E"], 0, 0)
+        self.assertEqual(artificial_calls, [("write", "E", 0.5), ("read", "E")])
+        self.assertEqual(device_calls, [])
+        self.assertEqual(reads, {"artificial_channel_E": 7.0})
