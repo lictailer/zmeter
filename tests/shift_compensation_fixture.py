@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from core.channel_value_record import ChannelValueRecord
+from zcore.channels.value_record import ChannelValueRecord
 from core.shift_compensation.logic import (
     SOURCE_GROUP,
     TARGET_GROUP,

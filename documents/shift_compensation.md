@@ -8,7 +8,7 @@ code is specific to that case: any channel with a setter and a getter can be
 a source or a target.
 
 Code: `core/shift_compensation/` (fits, logic, set files, window) and
-`core/channel_value_record.py`. Tests: `tests/test_shift_compensation_*.py`,
+`zcore/channels/value_record.py`. Tests: `tests/test_shift_compensation_*.py`,
 `tests/test_channel_value_record.py`, `tests/test_shift_mapping_skill.py`.
 
 ## Terms
@@ -89,7 +89,7 @@ coupled target devices during the scan.
 
 ## Value record and readback cache
 
-`MainWindow.channel_value_record` keeps the newest value of every channel
+`MainWindow.channel_value_record` (owned by the channel service since phase 2 PR 11) keeps the newest value of every channel
 written or read through `write_info` / `read_info` (denied writes do not
 count) and of the scan start and end setup snapshots. Values set from a
 device's own panel are not seen. The **Value record** button shows it.

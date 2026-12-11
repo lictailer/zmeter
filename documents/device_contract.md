@@ -360,7 +360,7 @@ every stored reference intersecting those full-channel or exact-label sets.
 The hook must be side-effect free and include unresolved selections associated
 with a removed device, not only channels currently exported by the catalog.
 
-Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` and its configured global range checks.
+Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` into the channel service and its configured global range checks, with the write source `router`.
 
 ### Registration checklist
 
