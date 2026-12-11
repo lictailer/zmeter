@@ -1,0 +1,36 @@
+{
+ "commands": {
+  "mock_device_1": [
+   "SET_CHANNEL_A value=0.1",
+   "GET_CHANNEL_A result=0.0998761992",
+   "SET_CHANNEL_A value=0.2",
+   "GET_CHANNEL_A result=0.200071525"
+  ],
+  "mock_device_2": [
+   "SET_CHANNEL_A value=0.1",
+   "GET_CHANNEL_A result=0.0998761992",
+   "SET_CHANNEL_A value=0.2",
+   "GET_CHANNEL_A failed: MockDeviceFailAfterError: Simulated fail-after fault during GET_CHANNEL_A."
+  ],
+  "mock_device_3": []
+ },
+ "data": [
+  [
+   [
+    0.0998761992044,
+    null,
+    null,
+    null
+   ],
+   [
+    0.0998761992044,
+    null,
+    null,
+    null
+   ]
+  ]
+ ],
+ "errors": [
+  "RuntimeError: operation=read; level=0; target_index=1; indices=[1]; channel=mock_device_2_channel_A; cause=MockDeviceFailAfterError: Simulated fail-after fault during GET_CHANNEL_A."
+ ]
+}

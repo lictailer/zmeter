@@ -1,0 +1,38 @@
+{
+ "commands": {
+  "mock_device_1": [
+   "SET_CHANNEL_A value=-0.5",
+   "GET_CHANNEL_A result=-0.500123801",
+   "SET_CHANNEL_A value=0",
+   "GET_CHANNEL_A result=7.15249635e-05",
+   "SET_CHANNEL_A value=0.5",
+   "GET_CHANNEL_A result=0.500383369",
+   "SET_CHANNEL_A value=1",
+   "GET_CHANNEL_A result=0.999250003"
+  ],
+  "mock_device_2": [
+   "GET_CHANNEL_B result=-0.000123800796",
+   "GET_CHANNEL_B result=7.15249635e-05",
+   "GET_CHANNEL_B result=0.000383369194",
+   "GET_CHANNEL_B result=-0.000749997061"
+  ],
+  "mock_device_3": []
+ },
+ "data": [
+  [
+   [
+    -0.500123800796,
+    7.15249634757e-05,
+    0.500383369194,
+    0.999250002939
+   ],
+   [
+    -0.000123800795589,
+    7.15249634757e-05,
+    0.000383369194317,
+    -0.000749997060887
+   ]
+  ]
+ ],
+ "errors": []
+}
