@@ -97,7 +97,7 @@ matching `*environment.yml`.
 
 ## Launching ZMeter
 
-ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json` (not committed; one per machine). Nothing connects by itself: add or remove devices, pick addresses (Search lists what is plugged in and sends nothing), set scan settings, connect, then click **Enter ZMeter**. The list is saved on Save and on Enter, and is fixed after Enter.
+ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json` (not committed; one per machine). Nothing connects by itself: add or remove devices, pick addresses (Search lists what is plugged in and sends nothing), set scan settings, connect, then click **Enter ZMeter**. The list is saved automatically on Enter and on Quit, and is fixed after Enter.
 
 1. Activate `zmeter_Aug2026`.
 2. From the repository root, launch:

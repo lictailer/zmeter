@@ -39,7 +39,13 @@ and 2.
 - The window lists one row per device: name, driver, address, identity, range,
   status, and the actions Connect/Disconnect, Open panel and Remove. The
   toolbar has Add device, Search, Connect all, Disconnect all,
-  Load..., Save, Save as..., Enter ZMeter and Quit.
+  Load..., Save as..., Enter ZMeter and Quit. There is no Save button: the
+  list is saved automatically on Enter ZMeter and on Quit (amended after the
+  phase 2 call 2 review). Remove takes the row away without a question.
+  Names can be edited in the table until Enter ZMeter; a name that is not
+  valid or that is already used is marked red while it is typed and is
+  refused, and a loaded row whose name is not valid or repeats another row's
+  name is marked red.
 - Every valid entry is built (panel and logic constructed) when it is loaded or
   added. Building opens no connection. Nothing connects by itself.
 - Connect all connects every built, disconnected device in list order without
@@ -53,8 +59,9 @@ and 2.
   that, and the Device Manager cannot be reopened. To change the list, restart.
   A device left unconnected can still be connected from its own panel, and scan
   ranges stay editable from the main window.
-- Quit tears every device down through the normal shutdown path. With unsaved
-  changes it asks Save / Discard / Cancel.
+- Quit saves the list to the working file and tears every device down through
+  the normal shutdown path. It asks only when the save fails (Quit without
+  saving / Cancel).
 - The Device Manager is the default start since phase 2 PR 8
   (`python start_zmeter.py`, or `--profile <file>.json` for another working
   file). Before PR 8 it was reached with a `--device-manager` launch flag,
@@ -133,8 +140,8 @@ replaces both `device_config.xlsx` and `scan_range_limits.json`.
   (`mock_device_0` and `sim_device_0`), the example for a first start and for
   tests. With `--profile <path>.json` that file is the working file for the
   run.
-- Start opens the working file. Save and the automatic save on Enter ZMeter
-  write only to it. Save as... writes a named copy and the working file stays
+- Start opens the working file. The automatic saves on Enter ZMeter and on
+  Quit write only to it. Save as... writes a named copy and the working file stays
   the working file. Load... replaces the current list with the list in a chosen
   file and only reads that file; it asks Save / Discard / Cancel if there are
   unsaved changes, tears the current devices down and builds the loaded list,
@@ -366,6 +373,10 @@ Made precise in phase 2 PR 7 (user decisions of 2026-12-09):
   at once (a failed save keeps the previous ranges).
 - Changing ticks or ranges in the Device Manager does not rebuild or
   disconnect the device.
+- "Set all to default" empties every scan range of the device (each channel
+  then uses its default range). Closing the popup (Cancel, Esc or the close
+  button) with changes that are not applied asks Apply / Discard / Keep
+  editing (amended after the phase 2 call 2 review).
 
 ## Relation to earlier ADRs
 

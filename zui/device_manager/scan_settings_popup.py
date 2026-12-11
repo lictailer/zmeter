@@ -11,6 +11,11 @@ The Device Manager opens it with everything editable. The main window's Scan
 Range window opens it with the ticks read-only (they are fixed after Enter
 ZMeter) and the scan ranges read-only while a scan or the queue runs.
 
+"Set all to default" empties every scan range, so each control channel uses
+its default range. Closing the popup (Cancel, Esc or the window's close
+button) with changes that are not applied asks Apply / Discard / Keep
+editing.
+
 The popup only edits values; the caller applies ``scan_ranges()`` and
 ``scan_channels()`` to the Session.
 """
@@ -34,6 +39,8 @@ CONTROL_COLUMNS = ("Use in scans", "Channel", "Unit", "Default range", "Scan low
 READOUT_COLUMNS = ("Use in scans", "Channel", "Unit")
 
 CONTROL, READOUT = "control", "readout"
+
+APPLY, DISCARD, KEEP_EDITING = "apply", "discard", "keep_editing"
 
 
 def _bound_text(value) -> str:
@@ -108,6 +115,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self._validate()
+        self._initial_state = self._state()
 
     # --- layout -------------------------------------------------------------
 
@@ -123,6 +131,12 @@ class ScanSettingsDialog(QtWidgets.QDialog):
             button.setEnabled(self.ticks_editable)
             button.clicked.connect(lambda _=False, k=kind, s=state: self.set_all_ticks(k, s))
             row.addWidget(button)
+        if kind == CONTROL:
+            self.default_button = QtWidgets.QPushButton("Set all to default", box)
+            self.default_button.setToolTip("Empty every scan range, so each channel uses its default range")
+            self.default_button.setEnabled(self.ranges_editable and bool(self.channels.controls))
+            self.default_button.clicked.connect(self.set_all_to_default)
+            row.addWidget(self.default_button)
         return box
 
     def _tick_item(self, checked: bool) -> QtWidgets.QTableWidgetItem:
@@ -216,6 +230,66 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         low_edit, high_edit = self.range_edits(name)
         low_edit.setText(low)
         high_edit.setText(high)
+
+    def set_all_to_default(self) -> None:
+        """Empty every scan range: each channel then uses its default range."""
+        if not self.ranges_editable:
+            raise RuntimeError("the scan ranges are read-only here")
+        for name in self.channels.control_names:
+            for edit in self.range_edits(name):
+                edit.setText("")
+
+    # --- unsaved changes ----------------------------------------------------------
+
+    def _state(self) -> tuple:
+        ticks = tuple(self.ticked_names(CONTROL)) + ("|",) + tuple(self.ticked_names(READOUT))
+        texts = tuple(
+            edit.text().strip() for name in self.channels.control_names for edit in self.range_edits(name)
+        )
+        return ticks, texts
+
+    def has_changes(self) -> bool:
+        """True when a tick or a scan range differs from what the popup
+        opened with."""
+        if not (self.ticks_editable or self.ranges_editable):
+            return False
+        return self._state() != self._initial_state
+
+    def ask(self, title: str, text: str, choices, default: str) -> str:
+        """Ask one question; ``choices`` are ``(key, button text)``. Tests
+        replace this."""
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        buttons = {}
+        for key, label in choices:
+            role = (
+                QtWidgets.QMessageBox.ButtonRole.RejectRole
+                if key == KEEP_EDITING
+                else QtWidgets.QMessageBox.ButtonRole.AcceptRole
+            )
+            button = box.addButton(label, role)
+            buttons[button] = key
+            if key == default:
+                box.setDefaultButton(button)
+        box.exec()
+        return buttons.get(box.clickedButton(), KEEP_EDITING)
+
+    def reject(self) -> None:
+        """Cancel, Esc and the close button: ask before dropping changes."""
+        if self.has_changes():
+            answer = self.ask(
+                "Unsaved scan settings",
+                f"The scan settings of {self.device} have changes that are not applied.",
+                ((APPLY, "Apply"), (DISCARD, "Discard"), (KEEP_EDITING, "Keep editing")),
+                APPLY,
+            )
+            if answer == APPLY:
+                self.accept()  # stays open when a scan range is not valid
+                return
+            if answer != DISCARD:
+                return
+        super().reject()
 
     # --- result -----------------------------------------------------------------
 
