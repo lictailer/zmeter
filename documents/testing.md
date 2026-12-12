@@ -203,6 +203,16 @@ python -B -m unittest -v tests.test_scan_boundary_deadlock
 - Proves: while a device callback of `stop_for_scan` or `start_after_scan` runs on a worker thread, the manager calls the GUI thread makes (snapshot, device instance, connection check, reservation, router lease, device call) return at once; teardown, disconnect and terminate are refused meanwhile and work again afterwards; a failed callback still marks the device; the `is_connected` and `is_busy` probes do not wait for a lifecycle callback of the same device; 20 scan boundaries finish beside the Session host's panel watch at 1 ms and a GUI timer that uses the manager. Every call that could wait is bounded, so a regression fails instead of hanging the run. `tests.test_session_host` adds that a panel-watch tick uses the manager only when a device's connection flag changed.
 - Does not prove: the real panels' boundaries on Windows with instruments (lab check: repeated scan starts with two or more devices after a Device Manager start).
 
+### Scan copied between Scan list blocks
+
+```powershell
+python -B -m unittest -v tests.test_scan_copy_keeps_settings
+```
+
+- Hardware: none. Offscreen scan windows built by `ScanItem`, copied with `ScanListWidget.clone_scan_item` as a drop on another block does.
+- Proves: a setting method typed into the level editor (`A+B,C+D`) and the tick box are kept by a copy, by a copy of the copy and by a rebuild of the level editor, and the copy builds its setting array from it; the plots-per-page layout is kept by a copy and by Save setting and Load; a stored plot count (`4`, `"4"`) is read as a layout and an unknown value leaves the layout unchanged; the scan planner's layouts are the window's.
+- Does not prove: a drag with the mouse on Windows.
+
 ### Queue model and manual-item tests
 
 ```powershell
