@@ -11,7 +11,7 @@ Everything here is run by the operator. An AI agent never runs this test
 
 ## What is needed
 
-Seven devices. Nothing that the ranges below could damage may be connected to
+Six devices. Nothing that the ranges below could damage may be connected to
 the Keithley outputs or the DAQ outputs.
 
 | Name in the test | Driver | Used as | Range written |
@@ -20,7 +20,6 @@ the Keithley outputs or the DAQ outputs.
 | `keithley24xx_bg` | keithley24xx | back gate; voltage and current read | -0.1 to 0.1 V |
 | `sr860_0` | sr860 | read only (X, Y, R, Theta) | none |
 | `sr830_1` | sr830 | read only | none |
-| `sr830_2` | sr830 | read only | none |
 | `k10cr1_0` | k10cr1 | waveplate | 0 to 2 deg |
 | `nidaq_0` | nidaq | AO0 and AO1; AI0, the counter and the AO readbacks read | -1 to 1 V |
 
@@ -46,7 +45,7 @@ The copy keeps your addresses. Your normal device list is not touched.
 
 | Step | What to do | Time |
 | --- | --- | --- |
-| 1 | Start with `python start_zmeter.py --profile config\lab_test.json`. The first time, choose each address in the Device Manager (Search helps). Connect all, check that all seven devices are connected, Enter ZMeter. | 2 min |
+| 1 | Start with `python start_zmeter.py --profile config\lab_test.json`. The first time, choose each address in the Device Manager (Search helps). Connect all, check that all six devices are connected, Enter ZMeter. | 2 min |
 | 2 | Open **Artificial Channel 2D**, press **Load** and choose `tests\lab_test\artificial_nE.json`. The window then shows n and E on the two Keithleys. | 30 s |
 | 3 | In the **Scan list**, make a scan with **+**, open it, **Load** `tests\lab_test\scans\1_transport_dual_gate_map.json`, press **Scan**. Press **Pause** once while it runs, then **Resume**. | 1 min |
 | 4 | Make a second scan, **Load** `tests\lab_test\scans\2_shg_polar_parallel_series.json`, press **Scan**. Press **Stop** halfway, then **Scan** again and let it finish. | 1 min |
@@ -87,13 +86,13 @@ that all its plots are on the first plot page.
 
 | Scan | What it tests | What you should see |
 | --- | --- | --- |
-| `labtest_transport_dual_gate_map` (single 1) | Two levels, 10 getters on 5 devices, image and line plots, Pause and Resume | Back gate image: a gradient along the fast axis. Top gate image: a gradient along the slow axis. Both from -0.05 to 0.05 V |
+| `labtest_transport_dual_gate_map` (single 1) | Two levels, 8 getters on 4 devices, image and line plots, Pause and Resume | Back gate image: a gradient along the fast axis. Top gate image: a gradient along the slow axis. Both from -0.05 to 0.05 V |
 | `labtest_shg_polar_parallel_series` (single 2) | Setters together and one after another (`A+B,C`), Stop and start again | The angle (0 to 2 deg) and AO0 (0 to 0.4 V) rise together for 5 points, then only AO1 rises |
 | `labtest_galvo_map_vs_waveplate` (queue) | Three levels, averaged getter, image plots that refill | Two maps of 21 by 11 points, one for each waveplate angle |
 | `labtest_linecut_vs_nE` (queue) | n and E moved together as the outer level, value set before the scan | Top gate voltage from -0.02 to 0.02 V (n + E), back gate voltage from -0.06 to 0.06 V (n - E) |
-| `labtest_nlh_n_sweep` (queue) | One artificial channel as the fast axis, 16 getters, wait at the start | Both gate voltages rise together from -0.05 to 0.05 V |
+| `labtest_nlh_n_sweep` (queue) | One artificial channel as the fast axis, 12 getters, wait at the start | Both gate voltages rise together from -0.05 to 0.05 V |
 | `labtest_nE_map_limit_corners` (queue) | Points past the gate limit are refused and left empty | A diamond of 13 measured points in a 5 by 5 map; the other 12 stay blank |
-| `labtest_quick_start_01` to `_10` (queue) | Ten scan starts and ends in a row with all seven devices | Ten short scans go to Past Scans one after the other |
+| `labtest_quick_start_01` to `_10` (queue) | Ten scan starts and ends in a row with all six devices | Ten short scans go to Past Scans one after the other |
 
 The queue ends by setting both gates, AO0, AO1 and the waveplate to 0. Every
 scan also sets what it moved back to 0 when it ends.

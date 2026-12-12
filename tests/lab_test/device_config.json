@@ -81,20 +81,6 @@
       }
     },
     {
-      "name": "sr830_2",
-      "driver": "sr830",
-      "address": "",
-      "scan_channels": {
-        "control": [],
-        "readout": [
-          "X",
-          "Y",
-          "R",
-          "Theta"
-        ]
-      }
-    },
-    {
       "name": "k10cr1_0",
       "driver": "k10cr1",
       "address": "",

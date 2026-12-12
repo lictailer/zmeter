@@ -142,7 +142,6 @@ class DeviceListTests(unittest.TestCase):
                 ("keithley24xx_bg", "keithley24xx"),
                 ("sr860_0", "sr860"),
                 ("sr830_1", "sr830"),
-                ("sr830_2", "sr830"),
                 ("k10cr1_0", "k10cr1"),
                 ("nidaq_0", "nidaq"),
             ],
@@ -175,7 +174,7 @@ class DeviceListTests(unittest.TestCase):
             for rng in entry.scan_ranges.values():
                 self.assertIsNotNone(rng.low)
                 self.assertIsNotNone(rng.high)
-        for name in ("sr860_0", "sr830_1", "sr830_2"):
+        for name in ("sr860_0", "sr830_1"):
             self.assertEqual(self.config.entry(name).scan_channels.control, ())
 
 
@@ -380,7 +379,7 @@ class ScanFileTests(unittest.TestCase):
 
 
 class _Bench:
-    """The seven test devices as plain values, behind the real artificial
+    """The six test devices as plain values, behind the real artificial
     channel and Shift Compensation logic. A Keithley reads back the voltage it
     sources, the DAQ and the waveplate read back what was written, and the
     lock-ins, the current, AI0 and the counter read 0 (no sample)."""
@@ -575,7 +574,7 @@ class SimulatedRunTests(unittest.TestCase):
         self.assertEqual(level0["keithley24xx_bg_voltage"].shape, (6, 11))
         np.testing.assert_allclose(level0["keithley24xx_bg_voltage"], np.tile(bg, (6, 1)))
         np.testing.assert_allclose(level0["keithley24xx_tg_voltage"], np.tile(tg[:, None], (1, 11)))
-        self.assertEqual(len(level0), 10)
+        self.assertEqual(len(level0), 8)
         self.assertFalse(any(np.isnan(array).any() for array in level0.values()))
         self.assertEqual(self.bench.outputs(), self.zero)
         self.assertEqual(self.bench.outside, [])
@@ -613,7 +612,7 @@ class SimulatedRunTests(unittest.TestCase):
 
         info, (level0,) = results["labtest_nlh_n_sweep"]
         n = targets(info, 0)
-        self.assertEqual(len(level0), 16)
+        self.assertEqual(len(level0), 12)
         np.testing.assert_allclose(level0["keithley24xx_tg_voltage"], n, atol=1e-12)
         np.testing.assert_allclose(level0["keithley24xx_bg_voltage"], n, atol=1e-12)
 
@@ -630,7 +629,7 @@ class SimulatedRunTests(unittest.TestCase):
 
         for number in range(1, 11):
             _info, (level0,) = results[f"labtest_quick_start_{number:02d}"]
-            self.assertEqual(len(level0), 7)
+            self.assertEqual(len(level0), 6)
             for array in level0.values():
                 self.assertEqual(array.shape, (3,))
                 self.assertFalse(np.isnan(array).any())

@@ -416,7 +416,7 @@ Label it **User-executed hardware test**. The agent must not run it, even after 
 
 ### Lab PC scan test
 
-`tests/lab_test/README.md` is the standing user-executed hardware test for a new version: about 10 minutes on the lab PC with the sample disconnected, two Keithley 24xx, one SR860, two SR830, one K10CR1 and one NI DAQ. The operator loads the test device list, the artificial channel preset, two scans and one queue from `tests/lab_test/`; it passes when everything finishes without an error, the plots look as its table says and the watchdog log is clean. The gates stay within 0.1 V, the DAQ outputs within 1 V and the waveplate within 2 degrees, enforced as scan ranges of the test device list. An agent never runs it.
+`tests/lab_test/README.md` is the standing user-executed hardware test for a new version: about 10 minutes on the lab PC with the sample disconnected, two Keithley 24xx, one SR860, one SR830, one K10CR1 and one NI DAQ. The operator loads the test device list, the artificial channel preset, two scans and one queue from `tests/lab_test/`; it passes when everything finishes without an error, the plots look as its table says and the watchdog log is clean. The gates stay within 0.1 V, the DAQ outputs within 1 V and the waveplate within 2 degrees, enforced as scan ranges of the test device list. An agent never runs it.
 
 ## Reporting
 

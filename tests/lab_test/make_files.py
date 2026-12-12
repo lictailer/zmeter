@@ -35,7 +35,6 @@ TOP_GATE = "keithley24xx_tg"
 BACK_GATE = "keithley24xx_bg"
 LOCKIN_A = "sr860_0"
 LOCKIN_B = "sr830_1"
-LOCKIN_C = "sr830_2"
 WAVEPLATE = "k10cr1_0"
 DAQ = "nidaq_0"
 
@@ -84,7 +83,6 @@ def device_config():
             _keithley(BACK_GATE),
             _lockin(LOCKIN_A, "sr860"),
             _lockin(LOCKIN_B, "sr830"),
-            _lockin(LOCKIN_C, "sr830"),
             {
                 "name": WAVEPLATE,
                 "driver": "k10cr1",
@@ -228,14 +226,14 @@ def _image(level, z):
 def transport_dual_gate_map():
     getters = [
         f"{LOCKIN_A}_X", f"{LOCKIN_A}_Y", f"{LOCKIN_B}_R", f"{LOCKIN_B}_Theta",
-        f"{LOCKIN_C}_X", f"{LOCKIN_C}_Theta", TG_V, TG_I, BG_V, BG_I,
+        TG_V, TG_I, BG_V, BG_I,
     ]
     return {
         "type": "scan",
         "name": "labtest_transport_dual_gate_map",
         "comments": (
             "Lab PC scan test, single scan 1. Dual gate map: back gate fast, top gate slow, "
-            "10 getters on 5 devices. Press Pause once while it runs, then Resume. "
+            "8 getters on 4 devices. Press Pause once while it runs, then Resume. "
             "Expected: the two Keithley voltage images are clean gradients, one along each "
             "gate; the lock-in images are noise."
         ),
@@ -366,7 +364,6 @@ def nlh_n_sweep():
     getters = (
         _lockin_channels(LOCKIN_A)
         + _lockin_channels(LOCKIN_B)
-        + _lockin_channels(LOCKIN_C)
         + [TG_V, TG_I, BG_V, BG_I]
     )
     return {
@@ -374,7 +371,7 @@ def nlh_n_sweep():
         "name": "labtest_nlh_n_sweep",
         "comments": (
             "Lab PC scan test, queue scan 3. One artificial channel as the fast axis with "
-            "16 getters and a 2 s wait at the start. Expected: both gate voltages rise "
+            "12 getters and a 2 s wait at the start. Expected: both gate voltages rise "
             "together from -0.05 to 0.05 V."
         ),
         "levels": [
@@ -394,8 +391,8 @@ def nlh_n_sweep():
             _line(0, N, f"{LOCKIN_A}_Y"),
             _line(0, N, f"{LOCKIN_B}_X"),
             _line(0, N, f"{LOCKIN_B}_Y"),
-            _line(0, N, f"{LOCKIN_C}_R"),
-            _line(0, N, f"{LOCKIN_C}_Theta"),
+            _line(0, N, f"{LOCKIN_B}_R"),
+            _line(0, N, f"{LOCKIN_B}_Theta"),
         ],
     }
 
@@ -431,14 +428,14 @@ def quick_start(number):
         "name": f"labtest_quick_start_{number:02d}",
         "comments": (
             "Lab PC scan test, quick start scans. Three points that read one value from "
-            "each of the seven devices; ten of these run in a row to repeat the scan start "
+            "each of the six devices; ten of these run in a row to repeat the scan start "
             "and the scan end."
         ),
         "levels": [
             {
                 "setters": [{"channel": "default_count", "start": 1, "end": 3, "points": 3}],
                 "getters": [
-                    f"{LOCKIN_A}_X", f"{LOCKIN_B}_X", f"{LOCKIN_C}_X", TG_V, BG_V, ANGLE, AI0,
+                    f"{LOCKIN_A}_X", f"{LOCKIN_B}_X", TG_V, BG_V, ANGLE, AI0,
                 ],
             }
         ],
