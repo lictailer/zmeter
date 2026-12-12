@@ -395,6 +395,20 @@ class ScenarioTests(_WatchdogCase):
         self.assertIn("the whole program was held for", log)
 
 
+def _scan_logic():
+    """A ScanLogic over the scan regression test's fake devices. The scan
+    engine takes a channel service from phase 2 PR 12 on and the main window
+    before it; this pull request may be merged before or after that one."""
+    from core.scan_logic import ScanLogic
+    from tests.test_scan_regression import _ScalarMainWindow
+
+    main_window = _ScalarMainWindow()
+    channels = getattr(main_window, "channel_service", None)
+    if channels is not None:
+        return ScanLogic(channels=channels)
+    return ScanLogic(main_window=main_window)
+
+
 class ScanHookTests(unittest.TestCase):
     def setUp(self):
         self.dog = mock.Mock()
@@ -423,12 +437,11 @@ class ScanHookTests(unittest.TestCase):
     def test_every_finished_point_is_reported_under_the_same_key(self):
         from PyQt6 import QtWidgets
 
-        from core.scan_logic import ScanLogic
-        from tests.test_scan_regression import _ScalarMainWindow, _scalar_scan_config
+        from tests.test_scan_regression import _scalar_scan_config
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.assertIsNotNone(app)
-        logic = ScanLogic(main_window=_ScalarMainWindow())
+        logic = _scan_logic()
         logic.initialize_scan_data(_scalar_scan_config())
         logic.looping(logic.max_level)
         self.assertEqual(logic.completed_points, 6)
@@ -440,12 +453,9 @@ class ScanHookTests(unittest.TestCase):
     def test_a_paused_scan_keeps_reporting(self):
         from PyQt6 import QtWidgets
 
-        from core.scan_logic import ScanLogic
-        from tests.test_scan_regression import _ScalarMainWindow
-
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.assertIsNotNone(app)
-        logic = ScanLogic(main_window=_ScalarMainWindow())
+        logic = _scan_logic()
         logic.received_pause = True
         timer = threading.Timer(0.5, logic.request_resume)
         timer.start()
