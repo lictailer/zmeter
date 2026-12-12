@@ -18,7 +18,7 @@ The top-level fields are:
 | `plots` | `{ "line_plots": {...}, "image_plots": {...} }` |
 | `comments` | Operator text |
 | `scan_log` | Ordered strings for the current run log |
-| `plots_per_page` | Persisted UI selection, stored as text |
+| `plots_per_page` | Persisted UI selection, stored as the layout text (`2x1`, `2x2`, `2x4`, `3x3`, `3x4`). A plot count (`4` or `"4"`, as in the scan template and files from other tools) is read as the smallest layout with at least that many plots; any other value leaves the layout shown unchanged |
 | `shift_compensation` | Output files only (since the Shift Compensation feature): the Shift Compensation record written at scan start; see below. Not part of the scan settings and ignored on load |
 
 Each level stores ordered `setters`, `setting_method`, ordered `getters`, `setting_array`, `settle_time`, `start_wait_time`, `manual_set_before`, and `manual_set_after`. A fixed level (one axis of an array getter) also stores `fixed_axis: {"channel", "axis", "name", "units"}`; its setter is `none` and its destinations are the axis values (for example wavelengths in nm). Each setter stores its full scan channel, explicit/linear selection, both setting descriptions, and selected destinations. See [scan_engine.md](scan_engine.md) for execution semantics.

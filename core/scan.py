@@ -182,6 +182,36 @@ def read_scan_file(path):
     return info
 
 
+def plots_per_page_choice(value, choices):
+    """The plots-per-page layout in ``choices`` for a stored value, or None.
+
+    ZMeter stores the layout text ("2x2").  The scan template and scan files
+    written by other tools may hold a plot count instead (4 or "4"); that is
+    read as the smallest layout showing at least that many plots.
+    """
+    text = str(value).strip()
+    if text in choices:
+        return text
+    try:
+        count = int(text)
+    except ValueError:
+        return None
+    if count < 1:
+        return None
+    sizes = []
+    for choice in choices:
+        rows, _, columns = choice.partition("x")
+        try:
+            sizes.append((int(rows) * int(columns), choice))
+        except ValueError:
+            continue
+    sizes.sort()
+    for size, choice in sizes:
+        if size >= count:
+            return choice
+    return sizes[-1][1] if sizes else None
+
+
 def data_folder(main_window):
     """The folder in the main window's save path box, used to start file dialogs."""
     text = main_window.save_info_path.toPlainText().strip()
@@ -507,11 +537,7 @@ class Scan(QtWidgets.QWidget):
         self.all_level_setting.sig_info_changed.emit(self.all_level_setting.all_level_info)
         # When Scan is instantiated from an existing info dict (e.g. drag-copy
         # across scan-list areas), rehydrate persisted UI choices.
-        ppp_val = self.info.get("plots_per_page", None)
-        if ppp_val is not None:
-            idx = self.PlotsPerPage.findText(str(ppp_val))
-            if idx != -1:
-                self.PlotsPerPage.setCurrentIndex(idx)
+        self._show_plots_per_page(self.info.get("plots_per_page", None))
         plots_info = self.info.get("plots", None)
         if isinstance(plots_info, dict):
             self.all_plot_setting.update_ui(plots_info)
@@ -2110,6 +2136,18 @@ class Scan(QtWidgets.QWidget):
             return
         self.load_info(loaded_info, fileName)
 
+    def _show_plots_per_page(self, value):
+        """Select the stored plots-per-page layout; keep the current one if unknown."""
+        if value is None:
+            return
+        choices = [
+            self.PlotsPerPage.itemText(index)
+            for index in range(self.PlotsPerPage.count())
+        ]
+        choice = plots_per_page_choice(value, choices)
+        if choice is not None:
+            self.PlotsPerPage.setCurrentIndex(choices.index(choice))
+
     def load_info(self, loaded_info, fileName):
         """Show a scan read by read_scan_file from fileName in this window."""
         self.info = loaded_info
@@ -2124,11 +2162,7 @@ class Scan(QtWidgets.QWidget):
         if not isinstance(self.info.get("scan_log"), list):
             self.info["scan_log"] = []
 
-        ppp_val = self.info.get("plots_per_page", None)
-        if ppp_val is not None:
-            idx = self.PlotsPerPage.findText(str(ppp_val))
-            if idx != -1:
-                self.PlotsPerPage.setCurrentIndex(idx)
+        self._show_plots_per_page(self.info.get("plots_per_page", None))
 
         loaded_log_lines = list(self.info.get("scan_log", []))
 

@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "about": "Device list of the lab PC scan test (tests/lab_test/README.md). The addresses are empty: pick them in the Device Manager and use Save as to keep your own copy.",
+  "devices": [
+    {
+      "name": "keithley24xx_tg",
+      "driver": "keithley24xx",
+      "address": "",
+      "scan_ranges": {
+        "direct_source_voltage": [
+          -0.1,
+          0.1
+        ],
+        "ramp_source_voltage": [
+          -0.1,
+          0.1
+        ]
+      },
+      "scan_channels": {
+        "control": [
+          "direct_source_voltage",
+          "ramp_source_voltage"
+        ],
+        "readout": [
+          "voltage",
+          "current"
+        ]
+      }
+    },
+    {
+      "name": "keithley24xx_bg",
+      "driver": "keithley24xx",
+      "address": "",
+      "scan_ranges": {
+        "direct_source_voltage": [
+          -0.1,
+          0.1
+        ],
+        "ramp_source_voltage": [
+          -0.1,
+          0.1
+        ]
+      },
+      "scan_channels": {
+        "control": [
+          "direct_source_voltage",
+          "ramp_source_voltage"
+        ],
+        "readout": [
+          "voltage",
+          "current"
+        ]
+      }
+    },
+    {
+      "name": "sr860_0",
+      "driver": "sr860",
+      "address": "",
+      "scan_channels": {
+        "control": [],
+        "readout": [
+          "X",
+          "Y",
+          "R",
+          "Theta"
+        ]
+      }
+    },
+    {
+      "name": "sr830_1",
+      "driver": "sr830",
+      "address": "",
+      "scan_channels": {
+        "control": [],
+        "readout": [
+          "X",
+          "Y",
+          "R",
+          "Theta"
+        ]
+      }
+    },
+    {
+      "name": "k10cr1_0",
+      "driver": "k10cr1",
+      "address": "",
+      "scan_ranges": {
+        "angle": [
+          0.0,
+          2.0
+        ]
+      },
+      "scan_channels": {
+        "control": [
+          "angle"
+        ],
+        "readout": [
+          "angle"
+        ]
+      }
+    },
+    {
+      "name": "nidaq_0",
+      "driver": "nidaq",
+      "address": "",
+      "scan_ranges": {
+        "AO0": [
+          -1.0,
+          1.0
+        ],
+        "AO1": [
+          -1.0,
+          1.0
+        ]
+      },
+      "scan_channels": {
+        "control": [
+          "AO0",
+          "AO1"
+        ],
+        "readout": [
+          "sample_count",
+          "AI0",
+          "AO0",
+          "AO1"
+        ]
+      }
+    }
+  ]
+}
