@@ -262,6 +262,16 @@ python -B -m unittest -v tests.test_watchdog
 - Proves: a window thread without a heartbeat is reported with the call stack of every thread (window thread first, threads at the same place once), a snapshot is one line at the same place and a full report after a move, and the release is recorded; nothing is reported while the heartbeat runs, before the window is attached, or for a normal shutdown, and a slow shutdown is reported as such; a scan without progress is reported once with its name and state and gets its "progresses again" or "ended" line; `Scan._set_scan_state`, every finished point and the pause wait report progress under the same key; an unhandled error in a thread, in a slot and one that ends `start_zmeter.run()` is in the log, and the console output and PyQt6's ending of the program on a slot error are unchanged; a crash and a held interpreter leave the stacks in the log; stopping puts `faulthandler` and `threading.excepthook` back; a log that cannot be opened does not stop the start; the thresholds are 5 s, 10 s and 30 minutes.
 - Does not prove: the entries on Windows with real devices (the first lab runs show which slow steps on the window thread are logged), or the Windows-specific crash output.
 
+### Lab PC scan test files
+
+```powershell
+python -B -m unittest -v tests.test_lab_test_files
+```
+
+- Hardware: none. The files in `lab_test/` are loaded with ZMeter's own readers; channel names are checked against driver source text, the artificial preset is loaded through the real Artificial Channel 2D window offscreen, and every scan and both queues are run by the scan engine on a simulated bench (a dictionary of values behind the real artificial channel and Shift Compensation logic, with the waits removed).
+- Proves: `lab_test/` is exactly what `lab_test/make_files.py` writes; the device list loads without a bad entry and is saved unchanged; every ticked channel exists on its driver and every control has a scan range; every channel a scan or manual set names is offered by the test devices and presets; every written value is inside its range; a scan window loads each file with its plots; on the simulated bench each scan gives the data that `lab_test/README.md` tells the operator to expect (gate gradients, `A+B,C` order, n and E on the gates, the 13 point diamond of the corner map, the 0.1 V shift of the compensated map), nothing is written past a scan range, and every output ends at 0.
+- Does not prove: anything about the real instruments, timing, or the lab PC. That is what the lab PC scan test itself is for (below).
+
 ### Mock-device tests
 
 ```powershell
@@ -393,6 +403,10 @@ When hardware evidence is required, provide:
 6. output/logs the user should return for review.
 
 Label it **User-executed hardware test**. The agent must not run it, even after a general request to test or verify.
+
+### Lab PC scan test
+
+`lab_test/README.md` is the standing user-executed hardware test for a new version: about 10 minutes on the lab PC with the sample disconnected, two Keithley 24xx, one SR860, two SR830, one K10CR1 and one NI DAQ. The operator loads the test device list, the artificial channel preset, two scans and one queue from `lab_test/`; it passes when everything finishes without an error, the plots look as its table says and the watchdog log is clean. The gates stay within 0.1 V, the DAQ outputs within 1 V and the waveplate within 2 degrees, enforced as scan ranges of the test device list. An agent never runs it.
 
 ## Reporting
 

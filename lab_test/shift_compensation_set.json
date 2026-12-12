@@ -1,0 +1,107 @@
+{
+  "format": "zmeter.shift_compensation_set",
+  "version": 1,
+  "saved_at": "2026-12-12T00:00:00",
+  "mappings": [
+    {
+      "id": "labtest1",
+      "name": "lab test: k10cr1_0_angle to nidaq_0_AO0",
+      "csv_name": "",
+      "points": {
+        "source": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0
+        ],
+        "shift": [
+          0.0,
+          0.05,
+          0.1,
+          0.15000000000000002,
+          0.2
+        ]
+      },
+      "channels": {
+        "source_set": "k10cr1_0_angle",
+        "source_read": "k10cr1_0_angle",
+        "target_set": "nidaq_0_AO0",
+        "target_read": "nidaq_0_AO0"
+      },
+      "model": "polynomial",
+      "options": {
+        "period": 360.0,
+        "free_period": false,
+        "order": 1
+      },
+      "fit": {
+        "model": "polynomial",
+        "options": {
+          "order": 1
+        },
+        "params": {
+          "coefficients": [
+            0.0,
+            0.05
+          ]
+        },
+        "rms": 0.0,
+        "r2": 1.0,
+        "n_points": 5
+      },
+      "x_ref": 0.0,
+      "active": true
+    },
+    {
+      "id": "labtest2",
+      "name": "lab test: k10cr1_0_angle to nidaq_0_AO1",
+      "csv_name": "",
+      "points": {
+        "source": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0
+        ],
+        "shift": [
+          -0.0,
+          -0.05,
+          -0.1,
+          -0.15000000000000002,
+          -0.2
+        ]
+      },
+      "channels": {
+        "source_set": "k10cr1_0_angle",
+        "source_read": "k10cr1_0_angle",
+        "target_set": "nidaq_0_AO1",
+        "target_read": "nidaq_0_AO1"
+      },
+      "model": "polynomial",
+      "options": {
+        "period": 360.0,
+        "free_period": false,
+        "order": 1
+      },
+      "fit": {
+        "model": "polynomial",
+        "options": {
+          "order": 1
+        },
+        "params": {
+          "coefficients": [
+            0.0,
+            -0.05
+          ]
+        },
+        "rms": 0.0,
+        "r2": 1.0,
+        "n_points": 5
+      },
+      "x_ref": 0.0,
+      "active": true
+    }
+  ]
+}
