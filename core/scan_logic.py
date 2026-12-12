@@ -26,6 +26,7 @@ import re
 from .shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP
 from .array_getters import validate_array
 from .array_levels import FIXED_AXIS_KEY
+from zcore import watchdog
 
 # Write phases after the plain writes of one scan point (see multi_thread_write).
 COMPENSATED_WRITE_ORDER = (SOURCE_GROUP, TARGET_GROUP)
@@ -392,6 +393,8 @@ class ScanLogic(QtCore.QThread):
         self._pause_mutex.lock()
         try:
             while self.received_pause and not self.received_stop:
+                # A paused scan is waiting on purpose, not stalled.
+                watchdog.scan_progress(id(self))
                 # Wait with a timeout so the thread can still react quickly
                 # even if a wake is missed (rare but safe).
                 self._pause_cond.wait(self._pause_mutex, 200)  # ms
@@ -622,6 +625,9 @@ class ScanLogic(QtCore.QThread):
             point_end_time = time.time()
             self.elapsed_time = point_end_time - self.scan_start_time
             self.completed_points += 1
+            # One finished point: the watchdog logs a scan that reports none
+            # for 30 minutes (zcore/watchdog.py). It only writes its log.
+            watchdog.scan_progress(id(self))
             self.update_remaining_time_estimate()
             self.check_auto_backup_trigger()
 

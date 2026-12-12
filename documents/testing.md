@@ -193,6 +193,16 @@ python -B -m unittest -v tests.test_zcore_session tests.test_session_host
 - Proves (phase 2 PR 5, ADR 005 decisions 7 and 8): loading builds every valid entry and lists a bad entry or a failed build as "build failed" without stopping the others; nothing connects by itself; each connect reports connecting, then connected (with the identity), connected (not verified), failed or wrong instrument, in that order even when the host reports at once; Connect all starts the disconnected and failed devices in list order and one failure does not stop the rest, while a wrong instrument waits for an address change or Connect anyway (logged); a report from an earlier connect or a removed device is ignored; rename and set address are refused while connected and rebuild the device; after freeze the list is fixed but connect and disconnect work; save writes every entry (bad ones too). With the manager: a declarative device's Runner is named after the device and uses the Session's bus; an old-style device is polled until connected or its connect timeout, gets a fresh instance before every connect after the first, and is not rebuilt after freeze; a failing factory of every registered driver leaves a "build failed" row and no manager record; the per-device manager calls are refused after a profile load, and build and terminate after freeze.
 - Does not prove: the Device Manager window or the main window built from the Session (phase 2 call 2).
 
+### Watchdog
+
+```powershell
+python -B -m unittest -v tests.test_watchdog
+```
+
+- Hardware: none. `zcore/watchdog.py` is tested without Qt and with thresholds of a fraction of a second; four scenarios run in a subprocess (`tests/watchdog_scenario.py`): a slot that blocks the window thread of a real offscreen `QApplication`, a slot that raises, a deliberate segmentation fault, and a call that holds the Python interpreter. The log goes to a temporary folder, never to `data/`.
+- Proves: a window thread without a heartbeat is reported with the call stack of every thread (window thread first, threads at the same place once), a snapshot is one line at the same place and a full report after a move, and the release is recorded; nothing is reported while the heartbeat runs, before the window is attached, or for a normal shutdown, and a slow shutdown is reported as such; a scan without progress is reported once with its name and state and gets its "progresses again" or "ended" line; `Scan._set_scan_state`, every finished point and the pause wait report progress under the same key; an unhandled error in a thread, in a slot and one that ends `start_zmeter.run()` is in the log, and the console output and PyQt6's ending of the program on a slot error are unchanged; a crash and a held interpreter leave the stacks in the log; stopping puts `faulthandler` and `threading.excepthook` back; a log that cannot be opened does not stop the start; the thresholds are 5 s, 10 s and 30 minutes.
+- Does not prove: the entries on Windows with real devices (the first lab runs show which slow steps on the window thread are logged), or the Windows-specific crash output.
+
 ### Queue model and manual-item tests
 
 ```powershell

@@ -22,6 +22,7 @@ from .scan_file_info import scan_format_version, stamp_scan_payload
 import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
+from zcore import watchdog
 from .scan_hooks import ScanFinished
 from .slack_notify.capture import plots_png
 from .setup_capture import questionnaire as setup_questionnaire
@@ -572,6 +573,15 @@ class Scan(QtWidgets.QWidget):
         if state not in {"idle", "preparing", "running", "finalizing"}:
             raise ValueError(f"unknown scan state: {state}")
         self._scan_state = state
+        # The watchdog follows a scan from "preparing" until it is idle again
+        # and logs it when nothing moves for 30 minutes (zcore/watchdog.py).
+        key = id(getattr(self, "logic", self))
+        if state == "idle":
+            watchdog.scan_ended(key)
+        else:
+            info = getattr(self, "info", None)
+            label = info.get("name") if isinstance(info, dict) else None
+            watchdog.scan_progress(key, label=label or "scan", state=state)
 
     def _start_boundary_job(self, operation, completion):
         active = self._boundary_thread
