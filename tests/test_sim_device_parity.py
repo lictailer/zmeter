@@ -47,6 +47,8 @@ from core.scan_logic import ScanLogic
 from core.setup_capture.runtime import SKIP_NO_GETTERS, SnapshotRun
 from core.shared_runtime import RuntimeServices
 from devices.sim_device.driver import ROOM_TEMPERATURE_K
+from zcore.channels import WriteSource
+from zcore.results import DeviceOperationError
 
 SEED = 12345
 MOCK = "mock_device_0"
@@ -144,7 +146,7 @@ class TwoDeviceWindowCase(unittest.TestCase):
             f"{label}_channel_A", values, [f"{label}_{name}" for name in getters]
         )
         levels = sync_fixed_levels(levels, self.window.array_catalog).levels
-        logic = ScanLogic(main_window=self.window)
+        logic = ScanLogic(channels=self.window.channel_service)
         errors = []
         logic.sig_scan_error.connect(errors.append)
         logic.initialize_scan_data({"levels": levels})
@@ -253,6 +255,54 @@ class SetupCaptureTests(TwoDeviceWindowCase):
         fields = snapshot["devices"][SIM]["fields"]
         self.assertEqual(fields["gain"], 1)
         self.assertAlmostEqual(fields["temperature"], ROOM_TEMPERATURE_K, delta=0.01)
+
+
+class DeviceLimitTests(TwoDeviceWindowCase):
+    """Phase 2 PR 13: sim_device's channels go through its Runner in the
+    channel service (``RunnerProvider``). A sweep point outside the device
+    limit is a refused write: that point's readouts are NaN and the scan goes
+    on. Other writes outside the limit still raise, as through the facade."""
+
+    def test_sweep_point_outside_the_device_limit_is_nan(self):
+        logic = self.run_scan(SIM, ["channel_B"], (0.5, 20.0, 1.0))
+        data = logic.level_data_arrays[0][0]
+        self.assertTrue(np.isnan(data[1]))
+        self.assertFalse(np.isnan(data[[0, 2]]).any())
+        self.assertAlmostEqual(self.logic(SIM).get_channel_A(), 1.0, delta=0.01)
+
+    def test_write_info_outside_the_device_limit_still_raises(self):
+        with self.assertRaisesRegex(DeviceOperationError, "outside device limit"):
+            self.window.write_info(20.0, f"{SIM}_channel_A", source=WriteSource.QUEUE)
+
+
+class RunnerProviderGuardTests(TwoDeviceWindowCase):
+    """The channel service's Runner calls go through the device manager's
+    call guard, as the manager-bound facade callables did (Fable review of
+    phase 2 PR 13)."""
+
+    def test_runner_calls_are_counted_in_flight(self):
+        manager = self.window.device_manager
+        runner = self.window.equips[SIM].runner
+        seen = []
+        submit = runner.submit
+
+        def spy(operation, priority=None):
+            seen.append(manager._records[SIM].in_flight)
+            return submit(operation, priority)
+
+        runner.submit = spy
+        self.addCleanup(setattr, runner, "submit", submit)
+        self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.QUEUE)
+        self.window.read_info(f"{SIM}_channel_A")
+        self.assertEqual(seen, [1, 1])
+
+    def test_closed_admission_refuses_runner_calls(self):
+        reservation = self.window.device_manager.begin_shutdown()
+        self.addCleanup(reservation.release)
+        with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
+            self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.ROUTER)
+        with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
+            self.window.read_info(f"{SIM}_channel_A")
 
 
 @unittest.skipUnless(

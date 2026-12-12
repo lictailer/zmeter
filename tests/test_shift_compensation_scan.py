@@ -34,7 +34,7 @@ def level(setters, values, getters):
 
 
 def run(lab, levels):
-    logic = ScanLogic(main_window=lab)
+    logic = ScanLogic(channels=lab.channel_service)
     logic.initialize_scan_data({"levels": {f"level{i}": lv for i, lv in enumerate(levels)}})
     with redirect_stdout(io.StringIO()):
         logic.looping(logic.max_level)
@@ -152,7 +152,7 @@ class SchemeTwoTests(unittest.TestCase):
         )
 
     def test_extract_device_from_channel_knows_the_groups(self):
-        logic = ScanLogic(main_window=FakeLab())
+        logic = ScanLogic(channels=FakeLab().channel_service)
         self.assertEqual(
             logic.extract_device_from_channel("compensated_target_daq_AO0"),
             ("compensated_target", "daq_AO0"),
@@ -164,7 +164,7 @@ class SchemeTwoTests(unittest.TestCase):
 
     def test_setup_snapshot_feeds_the_record(self):
         lab = FakeLab()
-        logic = ScanLogic(main_window=lab)
+        logic = ScanLogic(channels=lab.channel_service)
 
         class Run:
             def take(self):

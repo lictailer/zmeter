@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6 import QtCore, QtWidgets
 
 from core.queue_model import LiveQueueModel, QueueItemState
+from zcore.channels import WriteSource
 from core.scanlist import (
     ManualSetItem,
     ScanItem,
@@ -134,6 +135,7 @@ class _BlockingMainWindow:
         self.write_release = threading.Event()
         self.write_thread_ids = []
         self.write_calls = []
+        self.write_sources = []
         self.reserve_calls = []
         self.reservation = _ActivityReservation()
 
@@ -141,8 +143,9 @@ class _BlockingMainWindow:
         self.reserve_calls.append((kind, description))
         return self.reservation
 
-    def write_info(self, value, channel_name):
+    def write_info(self, value, channel_name, source=None):
         self.write_calls.append((value, channel_name))
+        self.write_sources.append(source)
         self.write_thread_ids.append(threading.get_ident())
         self.write_started.set()
         if not self.write_release.wait(timeout=3.0):
@@ -634,6 +637,7 @@ class ScanListLiveQueueIntegrationTests(unittest.TestCase):
         self._wait_for_queue_completion()
 
         self.assertEqual(main_window.write_calls, [(1.25, "default_wait")])
+        self.assertEqual(main_window.write_sources, [WriteSource.QUEUE])
         self.assertEqual(self.run_order, [])
         self.assertEqual(self._pending_names(), ["pending"])
         self.assertEqual(self._past_names(), ["default_wait"])

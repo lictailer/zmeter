@@ -258,6 +258,7 @@ class PositionWorkflowTests(unittest.TestCase):
 
     def test_scan_continues_after_fallback_and_stops_on_device_error(self):
         from core.scan_logic import ScanLogic
+        from tests.fake_channel_service import FakeChannelService
         with tempfile.TemporaryDirectory() as directory:
             position, router = self.make_logic(directory)
             position.acquire_reference()
@@ -265,9 +266,6 @@ class PositionWorkflowTests(unittest.TestCase):
             events = []
             class Window:
                 equips = {key: object() for key in ("auto_position", "measurement")}
-                artificial_channel_logic = SimpleNamespace(
-                    artificial_channels=(), has_artificial_channel=lambda channel: False,
-                    consume_skip_read_for_scan=lambda: False)
                 def write_info(self, value, channel):
                     if channel == "auto_position_position":
                         position.set_position(value)
@@ -280,7 +278,8 @@ class PositionWorkflowTests(unittest.TestCase):
                 return {"setters": {"setter0": {"channel": channel}}, "getters": list(getters),
                         "setting_array": np.array([values]), "settle_time": 0, "start_wait_time": 0,
                         "manual_set_before": [], "manual_set_after": []}
-            scan = ScanLogic(main_window=Window())
+            window = Window()
+            scan = ScanLogic(channels=FakeChannelService(window.equips, window.write_info, window.read_info))
             scan.initialize_scan_data({"levels": {
                 "level1": level("auto_position_position", [1, 1]),
                 "level0": level("measurement_bias", [1, 2], ["auto_position_status", "auto_position_x"])}})
@@ -509,6 +508,7 @@ class PositionWorkflowTests(unittest.TestCase):
 
     def test_focus_then_position_blocks_before_inner_measurements(self):
         from core.scan_logic import ScanLogic
+        from tests.fake_channel_service import FakeChannelService
         from devices.auto_focus.autofocus_logic import AutofocusLogic
         from devices.auto_focus.tests.test_autofocus import FakeAxis, FakeSource, quick_settings
         with tempfile.TemporaryDirectory() as directory:
@@ -525,9 +525,6 @@ class PositionWorkflowTests(unittest.TestCase):
             owner = self
             class Window:
                 equips = {key: object() for key in ("temperature", "auto_focus", "auto_position", "measurement")}
-                artificial_channel_logic = SimpleNamespace(
-                    artificial_channels=(), has_artificial_channel=lambda channel: False,
-                    consume_skip_read_for_scan=lambda: False)
                 def write_info(self, value, channel):
                     if channel == "temperature_stable": events.append("temperature")
                     elif channel == "auto_focus_focus":
@@ -548,7 +545,8 @@ class PositionWorkflowTests(unittest.TestCase):
                 return {"setters": {"setter0": {"channel": channel}}, "getters": list(getters),
                         "setting_array": np.array([values]), "settle_time": 0, "start_wait_time": 0,
                         "manual_set_before": [], "manual_set_after": []}
-            scan = ScanLogic(main_window=Window())
+            window = Window()
+            scan = ScanLogic(channels=FakeChannelService(window.equips, window.write_info, window.read_info))
             scan.initialize_scan_data({"levels": {
                 "level3": level("temperature_stable", [100, 110]),
                 "level2": level("auto_focus_focus", [1]),

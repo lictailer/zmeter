@@ -7,6 +7,8 @@ import uuid
 
 from PyQt6 import QtCore
 
+from zcore.channels import WriteSource
+
 
 class DeviceCommandRouter(QtCore.QObject):
     sig_command_requested = QtCore.pyqtSignal(object)
@@ -243,7 +245,9 @@ class DeviceCommandRouter(QtCore.QObject):
                 if action == "read":
                     result_value = self.main_window.read_info(full_channel_name)
                 else:
-                    self.main_window.write_info(value, full_channel_name)
+                    self.main_window.write_info(
+                        value, full_channel_name, source=WriteSource.ROUTER
+                    )
                     result_value = value
         except Exception as exc:
             return self._make_error_response(

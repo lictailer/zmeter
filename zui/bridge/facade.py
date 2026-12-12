@@ -34,22 +34,14 @@ import numpy as np
 
 from core.array_getters import ArrayGetter
 from zcore.devices import Device
-from zcore.results import Status
+from zcore.results import DeviceOperationError, Status
 from zcore.runner import Operation, Priority, Source
 
 SHAPE_PREFIX = "array_shape_"
 AXIS_VALUES_PREFIX = "array_axis_values_"
 
 
-class DeviceOperationError(RuntimeError):
-    """A device call through the bridge did not succeed. ``status`` is the
-    ``zcore.results.Status`` and ``result`` the whole ``Result``."""
-
-    def __init__(self, device: str, description: str, result):
-        self.status = result.status
-        self.result = result
-        detail = f": {result.reason}" if result.reason else ""
-        super().__init__(f"{device}: {description} {result.status.value}{detail}")
+__all__ = ["DeviceOperationError", "LogicFacade", "facade_class", "make_logic_facade"]
 
 
 class LogicFacade:
