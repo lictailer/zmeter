@@ -1,5 +1,5 @@
 {
-  "about": "Lab PC scan test preset: tg = n + E, bg = n - E (lab_test/README.md).",
+  "about": "Lab PC scan test preset: tg = n + E, bg = n - E (tests/lab_test/README.md).",
   "original_channels": {
     "x": "keithley24xx_tg_direct_source_voltage",
     "y": "keithley24xx_bg_direct_source_voltage"

@@ -1,8 +1,8 @@
-"""The lab PC scan test files (``lab_test/``) against ZMeter's own code.
+"""The lab PC scan test files (``tests/lab_test/``) against ZMeter's own code.
 
 The folder holds what the operator loads on the lab PC: a device list, an
 artificial channel preset, two scans, a queue and an optional Shift
-Compensation set with its queue (``lab_test/README.md``). These tests keep
+Compensation set with its queue (``tests/lab_test/README.md``). These tests keep
 the files loadable and inside their ranges, and run every scan against a
 simulated bench, so that a code change that breaks the lab test is caught
 before the lab.
@@ -45,7 +45,7 @@ from tests.test_scan_persistence import _PersistenceMainWindow
 from zcore.device_config import dumps_device_config, load_device_config
 
 REPO = Path(__file__).resolve().parents[1]
-LAB_TEST = REPO / "lab_test"
+LAB_TEST = REPO / "tests" / "lab_test"
 
 _spec = importlib.util.spec_from_file_location("lab_test_make_files", LAB_TEST / "make_files.py")
 make_files = importlib.util.module_from_spec(_spec)
@@ -115,7 +115,7 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(
             make_files.differences(),
             [],
-            "lab_test differs from lab_test/make_files.py; run it and commit the result",
+            "tests/lab_test differs from tests/lab_test/make_files.py; run it and commit the result",
         )
 
     def test_make_files_writes_the_same_folder_again_and_removes_left_over_files(self):
@@ -321,7 +321,7 @@ class ScanFileTests(unittest.TestCase):
                     manual = item["manual_set"]
                     self._check_write(manual["channel"], manual["value"], folder)
 
-    def test_a_scan_window_loads_every_file_with_its_plots(self):
+    def test_a_scan_window_loads_every_file_with_its_plots_on_one_page(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="zmeter_lab_test_")))
         expected_plots = {
             "labtest_transport_dual_gate_map": (1, 4),
@@ -346,13 +346,21 @@ class ScanFileTests(unittest.TestCase):
                 getter_equipment_info=getters,
                 main_window=main_window,
             )
+            # The smallest layout: a file whose layout was not applied would
+            # spread its plots over several pages.
+            scan.PlotsPerPage.setCurrentIndex(scan.PlotsPerPage.findText("2x1"))
             try:
                 with self.subTest(label):
                     scan.load_info(copy.deepcopy(info), str(path))
                     self.assertEqual(scan.lineEdit.text(), info["name"])
+                    self.assertEqual(scan.PlotsPerPage.currentText(), info["plots_per_page"])
+                    pages = [page.plots_layout.count() for page in scan.graphing_plots]
+                    plot_count = len(info["plots"]["line_plots"]) + len(info["plots"]["image_plots"])
+                    self.assertEqual(pages, [plot_count, 0, 0])
                     self.assertIn("Lab PC scan test", scan.comments_textEdit.toPlainText())
                     saved = scan.setting_payload()
                     self.assertEqual(saved["plots"], info["plots"])
+                    self.assertEqual(saved["plots_per_page"], info["plots_per_page"])
                     plots = (len(saved["plots"]["line_plots"]), len(saved["plots"]["image_plots"]))
                     self.assertEqual(plots, expected_plots.get(info["name"], (1, 0)))
                     for key, level in info["levels"].items():
@@ -536,7 +544,7 @@ def targets(info, level, setter=0):
 
 
 class SimulatedRunTests(unittest.TestCase):
-    """The whole lab test in the order of ``lab_test/README.md``, on the
+    """The whole lab test in the order of ``tests/lab_test/README.md``, on the
     simulated bench: what each scan should show on the real instruments."""
 
     @classmethod

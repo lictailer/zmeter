@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Device list of the lab PC scan test (lab_test/README.md). The addresses are empty: pick them in the Device Manager and use Save as to keep your own copy.",
+  "about": "Device list of the lab PC scan test (tests/lab_test/README.md). The addresses are empty: pick them in the Device Manager and use Save as to keep your own copy.",
   "devices": [
     {
       "name": "keithley24xx_tg",

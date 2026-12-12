@@ -76,7 +76,9 @@ class IndividualLevel(QtWidgets.QWidget):
         self.manual_set_clear_all_pb.clicked.connect(self.when_clear_all_manual_set_clicked)
         self.settle_time_spinbox.valueChanged.connect(self.when_settle_time_changed)
         self.startWaitTime_spinbox.valueChanged.connect(self.when_start_wait_time_changed)
-        
+        self.setting_method_le.textChanged.connect(self.store_setting_method)
+        self.enable_setting_method_checkBox.toggled.connect(self.store_setting_method)
+
     # Controls that stay usable on a fixed (array axis) level: the getter
     # menu (to remove an array getter) and the clean button.
     _FIXED_LOCKED_WIDGETS = (
@@ -287,6 +289,19 @@ class IndividualLevel(QtWidgets.QWidget):
                 destinations[f'{letters[i]}'] = s['linear_setting']['destinations']
 
         return Brakets(cmd, destinations, personalized_input=personalized_method).output
+
+    def store_setting_method(self, *_):
+        """Keep the typed setting method in the level info.
+
+        The setting array is only rebuilt by update_setting_array (scan start
+        and save).  Without this, a scan copied to another list before that
+        (Availables to Queue, Past to Queue) lost the typed method and went
+        back to the one it was created or loaded with.
+        """
+        if self.enable_setting_method_checkBox.isChecked():
+            self.individual_level_info['setting_method'] = self.setting_method_le.text()
+        else:
+            self.individual_level_info['setting_method'] = ''
 
     def update_setting_array(self):
         if self.enable_setting_method_checkBox.isChecked():

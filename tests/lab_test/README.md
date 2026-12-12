@@ -37,7 +37,7 @@ take a while if it starts far away.
 Copy the test device list into the `config` folder, which Git does not track:
 
 ```
-copy lab_test\device_config.json config\lab_test.json
+copy tests\lab_test\device_config.json config\lab_test.json
 ```
 
 The copy keeps your addresses. Your normal device list is not touched.
@@ -47,10 +47,10 @@ The copy keeps your addresses. Your normal device list is not touched.
 | Step | What to do | Time |
 | --- | --- | --- |
 | 1 | Start with `python start_zmeter.py --profile config\lab_test.json`. The first time, choose each address in the Device Manager (Search helps). Connect all, check that all seven devices are connected, Enter ZMeter. | 2 min |
-| 2 | Open **Artificial Channel 2D**, press **Load** and choose `lab_test\artificial_nE.json`. The window then shows n and E on the two Keithleys. | 30 s |
-| 3 | In the **Scan list**, make a scan with **+**, open it, **Load** `lab_test\scans\1_transport_dual_gate_map.json`, press **Scan**. Press **Pause** once while it runs, then **Resume**. | 1 min |
-| 4 | Make a second scan, **Load** `lab_test\scans\2_shg_polar_parallel_series.json`, press **Scan**. Press **Stop** halfway, then **Scan** again and let it finish. | 1 min |
-| 5 | In the Scan list press **load queue**, choose the folder `lab_test\queue`, press **start**. Watch the plots. | 4 min |
+| 2 | Open **Artificial Channel 2D**, press **Load** and choose `tests\lab_test\artificial_nE.json`. The window then shows n and E on the two Keithleys. | 30 s |
+| 3 | In the **Scan list**, make a scan with **+**, open it, **Load** `tests\lab_test\scans\1_transport_dual_gate_map.json`, press **Scan**. Press **Pause** once while it runs, then **Resume**. | 1 min |
+| 4 | Make a second scan, **Load** `tests\lab_test\scans\2_shg_polar_parallel_series.json`, press **Scan**. Press **Stop** halfway, then **Scan** again and let it finish. | 1 min |
+| 5 | In the Scan list press **load queue**, choose the folder `tests\lab_test\queue`, press **start**. Watch the plots. | 4 min |
 | 6 | When the queue has stopped, read the Scan list log, look at the plots, close ZMeter and open `data\watchdog\zmeter_watchdog.log`. | 1 min |
 
 If a window asks to replace missing channels when a file is loaded, a device
@@ -82,7 +82,8 @@ that stopped; together they show where it stopped.
 
 The Keithley voltages, the AO readbacks and the angle are the values that
 prove a write arrived, because they do not depend on a sample. The lock-ins,
-AI0 and the counter show noise.
+AI0 and the counter show noise. Every scan file sets its plots per page so
+that all its plots are on the first plot page.
 
 | Scan | What it tests | What you should see |
 | --- | --- | --- |
@@ -101,15 +102,15 @@ scan also sets what it moved back to 0 when it ends.
 
 | Check | How |
 | --- | --- |
-| Shift Compensation | Open **Shift compensation**, **Load set…** `lab_test\shift_compensation_set.json`, then **load queue** `lab_test\queue_shift_compensation` and **start**. In the map at 2 deg the AO0 readback is 0.1 V higher and the AO1 readback 0.1 V lower than at 0 deg. |
+| Shift Compensation | Open **Shift compensation**, **Load set…** `tests\lab_test\shift_compensation_set.json`, then **load queue** `tests\lab_test\queue_shift_compensation` and **start**. In the map at 2 deg the AO0 readback is 0.1 V higher and the AO1 readback 0.1 V lower than at 0 deg. |
 | Save plots | Press **Save plots** once after single scan 1 and open the PowerPoint log. |
 | Data files | The data folder holds one JSON file per scan that ran; the test scans all start with `labtest_`. |
 
 ## Changing the test
 
-The files are written by `lab_test\make_files.py`: device names, ranges and
+The files are written by `tests\lab_test\make_files.py`: device names, ranges and
 point counts are at the top of that file. Change them there, run
-`python lab_test\make_files.py` and commit the result. Do not edit the JSON
+`python tests\lab_test\make_files.py` and commit the result. Do not edit the JSON
 files by hand; `tests\test_lab_test_files.py` compares them with the script,
 loads every file with ZMeter's own code and runs every scan on a simulated
 bench.

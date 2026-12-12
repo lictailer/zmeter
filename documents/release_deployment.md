@@ -52,8 +52,10 @@ The release never contains `config/device_config.json` (gitignored): each
 installed folder starts without it, and the Device Manager's first start offers
 "Load from a previous ZMeter folder" next to the workbook import ([ADR
 005](decisions/005-device-setup-and-json-config.md), decision 3).
-Folders marked `export-ignore` in `.gitattributes` (root `archive/` and `tests/`) are
-developer-only and are left out of the release ZIP by `git archive`.
+Folders marked `export-ignore` in `.gitattributes` (root `archive/` and the content of
+`tests/`) are developer-only and are left out of the release ZIP by `git archive`.
+The one exception is `tests/lab_test/`, the lab PC scan test: the operator runs it
+from the installed copy, so it stays in the ZIP.
 Stable promotion remains separate from beta integration and requires the
 maintained release validation process.
 

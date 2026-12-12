@@ -1,7 +1,7 @@
 """Write the files of the lab PC scan test (for maintainers).
 
-    python lab_test/make_files.py            rewrite the files in lab_test/
-    python lab_test/make_files.py --check    report differences, write nothing
+    python tests/lab_test/make_files.py            rewrite the files in tests/lab_test/
+    python tests/lab_test/make_files.py --check    report differences, write nothing
 
 Every file that ZMeter loads during the lab test is written from the
 definitions in this module, so the device names, ranges and point counts are
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 LAB_TEST = Path(__file__).resolve().parent
-REPOSITORY_ROOT = LAB_TEST.parent
+REPOSITORY_ROOT = LAB_TEST.parent.parent
 PLANNER = REPOSITORY_ROOT / "skills" / "zmeter-scan-planner" / "scripts" / "build_plan.py"
 
 # Folders this script owns: a file in them that it did not write is removed.
@@ -76,7 +76,7 @@ def device_config():
     return {
         "schema_version": 1,
         "about": (
-            "Device list of the lab PC scan test (lab_test/README.md). The addresses are "
+            "Device list of the lab PC scan test (tests/lab_test/README.md). The addresses are "
             "empty: pick them in the Device Manager and use Save as to keep your own copy."
         ),
         "devices": [
@@ -141,7 +141,7 @@ def artificial_preset():
     second ramp inside every step would only add time.
     """
     return {
-        "about": "Lab PC scan test preset: tg = n + E, bg = n - E (lab_test/README.md).",
+        "about": "Lab PC scan test preset: tg = n + E, bg = n - E (tests/lab_test/README.md).",
         "original_channels": {"x": TG_DIRECT, "y": BG_DIRECT},
         "artificial_channels": {"x": "n", "y": "E"},
         # [[tg, bg], [n, E]]
@@ -620,7 +620,7 @@ def main(argv=None):
         changed = differences()
         for relative in changed:
             print(f"differs: {relative}")
-        print("lab_test is up to date." if not changed else f"{len(changed)} file(s) differ.")
+        print("tests/lab_test is up to date." if not changed else f"{len(changed)} file(s) differ.")
         return 1 if changed else 0
     written = write_files()
     print(f"Wrote {len(written)} files to {LAB_TEST}")
