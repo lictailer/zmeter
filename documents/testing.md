@@ -252,6 +252,16 @@ python -B -m unittest -v tests.test_scan_hooks tests.test_scan_boundaries tests.
 - Hardware: none; offscreen Qt, a fake main window and a fake or inactive Slack notifier (no network).
 - Proves: hooks run in order and a failing hook is a warning while later hooks, device restore and the queue are unaffected; the plot screenshot is captured only when a hook wants it; nothing is emitted for a scan stopped for restart; the hooks run before the scan is marked finalized; the Slack hook reports status, points, queue run and screenshot as before and skips the notifier while Slack is off.
 
+### Watchdog
+
+```powershell
+python -B -m unittest -v tests.test_watchdog
+```
+
+- Hardware: none. `zcore/watchdog.py` is tested without Qt and with thresholds of a fraction of a second; four scenarios run in a subprocess (`tests/watchdog_scenario.py`): a slot that blocks the window thread of a real offscreen `QApplication`, a slot that raises, a deliberate segmentation fault, and a call that holds the Python interpreter. The log goes to a temporary folder, never to `data/`.
+- Proves: a window thread without a heartbeat is reported with the call stack of every thread (window thread first, threads at the same place once), a snapshot is one line at the same place and a full report after a move, and the release is recorded; nothing is reported while the heartbeat runs, before the window is attached, or for a normal shutdown, and a slow shutdown is reported as such; a scan without progress is reported once with its name and state and gets its "progresses again" or "ended" line; `Scan._set_scan_state`, every finished point and the pause wait report progress under the same key; an unhandled error in a thread, in a slot and one that ends `start_zmeter.run()` is in the log, and the console output and PyQt6's ending of the program on a slot error are unchanged; a crash and a held interpreter leave the stacks in the log; stopping puts `faulthandler` and `threading.excepthook` back; a log that cannot be opened does not stop the start; the thresholds are 5 s, 10 s and 30 minutes.
+- Does not prove: the entries on Windows with real devices (the first lab runs show which slow steps on the window thread are logged), or the Windows-specific crash output.
+
 ### Mock-device tests
 
 ```powershell
