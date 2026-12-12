@@ -30,6 +30,11 @@ disconnect made in a device's own panel. Declarative devices report through
 their Runner's ``StateChanged`` events on the shared bus; old-style devices
 are probed with ``is_connected`` every ``WATCH_INTERVAL_MS``. The observer
 (``Session.observe``) is always called on the GUI thread.
+
+The probe runs on the GUI thread once a second for the whole run, also while
+a scan starts or ends on a worker thread. So it does not use the manager: it
+calls the probe it took from the manager when the device was built, and goes
+to the manager only when the flag has changed.
 """
 
 from __future__ import annotations
@@ -119,6 +124,9 @@ class ManagerSessionHost(QtCore.QObject):
         self._build_counter = 0
         self._runner_seen: dict[str, tuple[int, bool]] = {}
         self._probed: dict[str, bool] = {}
+        # The ``is_connected`` probe of each built old-style device that has
+        # one (``DeviceManager.connection_probe``), for ``probe_old_style``.
+        self._probes: dict[str, object] = {}
         self._sig_observed.connect(self._deliver_observed, QtCore.Qt.ConnectionType.QueuedConnection)
 
     # --- SessionHost --------------------------------------------------------
@@ -246,14 +254,13 @@ class ManagerSessionHost(QtCore.QObject):
         for name in list(self._entries):
             if name in self._polls:
                 continue
+            probe = self._probes.get(name)
+            if probe is None:
+                continue  # declarative, or nothing to follow: the status stands
             try:
-                if runner_of(self.manager.device_instance(name)) is not None:
-                    continue
-                if not self._has_probe(name):
-                    continue  # nothing to follow; the Session's status stands
-                connected = bool(self.manager.device_connected(name))
+                connected = bool(probe())
             except Exception:
-                continue  # torn down, or a probe that failed: keep the status
+                continue  # a probe that failed: keep the status
             # Only a change of the flag counts, so a driver whose flag lags
             # behind a Session connect is not shown as disconnected.
             last = self._probed.get(name)
@@ -263,6 +270,12 @@ class ManagerSessionHost(QtCore.QObject):
             if connected:
                 # A panel connect used the instance's one startup attempt.
                 self._attempted.add(name)
+                try:
+                    # The manager records the connection (a device it still
+                    # holds as connecting becomes connected).
+                    self.manager.device_connected(name)
+                except Exception:
+                    pass  # torn down meanwhile; the observer ignores it too
             observer(name, connected, "")
 
     # --- declarative devices ------------------------------------------------
@@ -327,13 +340,6 @@ class ManagerSessionHost(QtCore.QObject):
             poll.timer.stop()
             poll.timer.deleteLater()
 
-    def _has_probe(self, name: str) -> bool:
-        entry = self._entries.get(name)
-        registry = getattr(self.manager, "_registry", None)
-        if entry is None or registry is None:
-            return False
-        return registry.registration(entry.driver).is_connected is not None
-
     def _connect_timeout_s(self, name: str) -> float:
         entry = self._entries.get(name)
         timeout_ms = 10_000
@@ -352,6 +358,7 @@ class ManagerSessionHost(QtCore.QObject):
         self._builds.pop(name, None)
         self._runner_seen.pop(name, None)
         self._probed.pop(name, None)
+        self._probes.pop(name, None)
 
     def _build(self, entry: DeviceEntry) -> None:
         self._forget_instance(entry.name)
@@ -360,6 +367,10 @@ class ManagerSessionHost(QtCore.QObject):
         context: Mapping[str, object] = {"device_name": entry.name, "event_bus": self.bus}
         self.manager.build_device(device_config_for(entry), context=context)
         self._entries[entry.name] = entry
+        if runner_of(self.manager.device_instance(entry.name)) is None:
+            probe = self.manager.connection_probe(entry.name)
+            if probe is not None:
+                self._probes[entry.name] = probe
 
     def _rebuild(self, entry: DeviceEntry) -> None:
         report = self.manager.terminate_device(entry.name)
