@@ -41,6 +41,14 @@ def checkpoint(stop):
         raise PositionStopped("Auto-position stopped; outputs remain at their last completed commands")
 
 
+# Every map row runs from the first to the last X point (like a normal scan),
+# so a lagging input (for example a lock-in time constant) shifts all rows the
+# same way. References saved before this change used alternating directions.
+ROW_ORDER_ONE_DIRECTION = "one_direction"
+ROW_ORDER_SERPENTINE = "serpentine"
+ROW_ORDERS = (ROW_ORDER_ONE_DIRECTION, ROW_ORDER_SERPENTINE)
+
+
 @dataclass(frozen=True)
 class MapSettings:
     x: Channel = field(default_factory=lambda: Channel("nidaq", "AO0"))
@@ -54,6 +62,9 @@ class MapSettings:
     y_max: float = 0.05
     x_points: int = 51
     y_points: int = 51
+    # Extra wait after the first move of each row (X jumps back to the row
+    # start and Y steps), like a scan level's start wait. Added to settle_s.
+    row_start_wait_s: float = 0.0
     settle_s: float = 0.01
     samples: int = 1
     sample_interval_s: float = 0.01
@@ -78,7 +89,7 @@ class MapSettings:
                 raise ValueError("Specify X and Y native units")
             count(getattr(self, name + "_points"), name + " pixels", 7, 512)
         count(self.samples, "Input readings per pixel", 1, 1000)
-        for name in ("settle_s", "sample_interval_s"):
+        for name in ("row_start_wait_s", "settle_s", "sample_interval_s"):
             if finite(getattr(self, name), name) < 0:
                 raise ValueError("Wait times must be nonnegative")
 
@@ -177,6 +188,9 @@ class ReferenceMap:
     point: tuple[float, float]
     image: np.ndarray
     reference_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # How the map rows were scanned. Files without the key were acquired with
+    # alternating row directions (before every row ran first to last point).
+    row_order: str = ROW_ORDER_ONE_DIRECTION
 
     def validate(self):
         self.geometry.validate()
@@ -187,14 +201,20 @@ class ReferenceMap:
 
     def to_dict(self):
         return {"schema_version": 1, "reference_id": self.reference_id,
-                "map": asdict(self.geometry), "point": list(self.point), "image": self.image.tolist()}
+                "map": asdict(self.geometry), "point": list(self.point), "image": self.image.tolist(),
+                "row_order": self.row_order}
 
     @classmethod
     def from_dict(cls, data):
-        if data.get("schema_version") != 1 or set(data) != {"schema_version", "reference_id", "map", "point", "image"}:
+        keys = {"schema_version", "reference_id", "map", "point", "image"}
+        if data.get("schema_version") != 1 or not keys <= set(data) <= keys | {"row_order"}:
             raise ValueError("Reference map schema 1 is required; old MAT prototype files are not imported")
+        row_order = data.get("row_order", ROW_ORDER_SERPENTINE)
+        if row_order not in ROW_ORDERS:
+            raise ValueError(f"Unknown reference row order: {row_order!r}")
         image = np.asarray(data["image"], dtype=float)
-        result = cls(MapSettings.from_dict(data["map"]), tuple(data["point"]), image, str(data["reference_id"]))
+        result = cls(MapSettings.from_dict(data["map"]), tuple(data["point"]), image, str(data["reference_id"]),
+                     row_order)
         result.validate()
         image.setflags(write=False)
         return result

@@ -1,4 +1,4 @@
-"""Routed serpentine maps; no transport creation, discovery or device imports."""
+"""Routed one-direction maps; no transport creation, discovery or device imports."""
 import numpy as np
 from core.measurement_io import RouterIO
 from .position_engine import checkpoint
@@ -40,9 +40,11 @@ class MapReader:
         self.image = np.full((g.y_points, g.x_points), np.nan)
         xs, ys = g.xs, g.ys
         for row, y in enumerate(ys):
-            indices = range(g.x_points) if row % 2 == 0 else reversed(range(g.x_points))
-            for col in indices:
+            # Every row runs first to last X point, like a normal scan.
+            for col in range(g.x_points):
                 self.move((float(xs[col]), float(y)), stop)
+                if col == 0 and g.row_start_wait_s > 0 and stop.wait(g.row_start_wait_s):
+                    checkpoint(stop)
                 values = []
                 for index in range(g.samples):
                     checkpoint(stop)
