@@ -560,8 +560,9 @@ class QueueQuestionnaireDialog(QtWidgets.QDialog):
 
 
 class SetupCaptureDialog(QtWidgets.QDialog):
-    """Per-PC settings: AI provider, API key, model, experiment description,
-    lab folder.  Each provider keeps its own key and model."""
+    """Settings of this ZMeter folder: AI provider, model, experiment
+    description, lab folder; plus the per-PC API key.  Each provider keeps its
+    own key and model."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -672,12 +673,21 @@ class SetupCaptureDialog(QtWidgets.QDialog):
         )
         self.forget_button = QtWidgets.QPushButton("Forget remembered answers")
         self.forget_button.setToolTip(
-            "Clear the answers kept on this PC for prefilling. Answers saved in scan "
-            "files are not touched."
+            "Clear the answers kept in this ZMeter folder for prefilling. Answers "
+            "saved in scan files are not touched."
         )
         answers_row.addWidget(self.answers_label, 1)
         answers_row.addWidget(self.forget_button)
         layout.addLayout(answers_row)
+        self.settings_path_label = QtWidgets.QLabel(
+            f"Description, answers and model are saved in {controller.settings.path} "
+            "(this ZMeter folder only)."
+        )
+        self.settings_path_label.setWordWrap(True)
+        self.settings_path_label.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.settings_path_label)
         self.forget_button.clicked.connect(self._forget_answers)
 
         buttons = QtWidgets.QDialogButtonBox(

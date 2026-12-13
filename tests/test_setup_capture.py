@@ -385,19 +385,41 @@ class ProviderTests(unittest.TestCase):
 
     def test_old_settings_migrate_and_each_provider_keeps_its_model(self):
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "settings.json").write_text(
+            Path(folder, "setup_capture.json").write_text(
                 json.dumps({"description": {}, "model": "claude-sonnet-5-5"}), encoding="utf-8"
             )
-            settings = profile.SetupCaptureSettings(Path(folder))
+            settings = profile.SetupCaptureSettings(Path(folder) / "setup_capture.json")
             self.assertEqual(settings.provider, profile.PROVIDER_ANTHROPIC)
             self.assertEqual(settings.model, "claude-sonnet-5-5")
             self.assertEqual(settings.model_for(profile.PROVIDER_DEEPSEEK), "deepseek-v4-pro")
             self.assertEqual(settings.effort, "low")
             settings.set_provider_model(profile.PROVIDER_DEEPSEEK, "deepseek-reasoner")
-            again = profile.SetupCaptureSettings(Path(folder))
+            again = profile.SetupCaptureSettings(Path(folder) / "setup_capture.json")
             self.assertEqual(again.provider, profile.PROVIDER_DEEPSEEK)
             self.assertEqual(again.model, "deepseek-reasoner")
             self.assertEqual(again.model_for(profile.PROVIDER_ANTHROPIC), "claude-sonnet-5-5")
+
+    def test_settings_live_in_this_zmeter_folders_config(self):
+        repository = Path(profile.__file__).resolve().parents[2]
+        self.assertEqual(profile.settings_path(), repository / "config" / "setup_capture.json")
+        ignored = (repository / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("/config/*", ignored)
+        self.assertNotIn("!/config/setup_capture.json", ignored)
+        with mock.patch.object(profile, "repository_root", return_value=Path("copy")):
+            self.assertEqual(profile.settings_path(), Path("copy") / "config" / "setup_capture.json")
+
+    def test_missing_settings_file_starts_empty_and_save_creates_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config" / "setup_capture.json"
+            settings = profile.SetupCaptureSettings(path)
+            self.assertEqual(settings.description["device"], "")
+            self.assertEqual(settings.data.get("last_answers", []), [])
+            self.assertEqual(settings.provider, profile.DEFAULT_PROVIDER)
+            settings.set_description({"device": "TXT12"})
+            self.assertTrue(path.is_file())
+            self.assertEqual(
+                profile.SetupCaptureSettings(path).description["device"], "TXT12"
+            )
 
     def test_keys_are_separate_per_provider(self):
         keys = profile.ApiKeyStore()
@@ -480,7 +502,7 @@ class ProviderTests(unittest.TestCase):
             keys = profile.ApiKeyStore()
             keys.keyring_available = False
             controller = SetupCaptureController(
-                settings=profile.SetupCaptureSettings(Path(folder)), keys=keys,
+                settings=profile.SetupCaptureSettings(Path(folder) / "setup_capture.json"), keys=keys,
                 lab_folder=REPO / "lab_context",
             )
             dialog = SetupCaptureDialog(controller)
@@ -511,7 +533,7 @@ class _MainWindow(QtWidgets.QWidget):
         self.setup_capture = SetupCaptureController(
             main_window=self,
             parent=self,
-            settings=profile.SetupCaptureSettings(controller_folder),
+            settings=profile.SetupCaptureSettings(controller_folder / "setup_capture.json"),
             keys=keys,
             lab_folder=REPO / "lab_context",
         )
