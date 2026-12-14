@@ -240,6 +240,7 @@ class AutofocusMain(QtWidgets.QWidget):
             ("x_span", "Raster X span", 0.1), ("y_span", "Raster Y span", 0.1),
             ("xy_minimum", "Minimum XY output (native units)", -1),
             ("xy_maximum", "Maximum XY output (native units)", 1),
+            ("row_start_wait_s", "Raster start wait at each row (s)", 0),
             ("xy_settle_s", "XY settling time (s)", 0.01),
             ("sample_interval_s", "Between input readings (s)", 0.01),
         ):
@@ -446,6 +447,7 @@ class AutofocusMain(QtWidgets.QWidget):
             "source.x_span": raster, "source.y_span": raster,
             "source.x_points": raster, "source.y_points": raster,
             "source.xy_minimum": xy, "source.xy_maximum": xy,
+            "source.row_start_wait_s": raster,
             "source.xy_settle_s": xy, "source.samples": not camera,
             "source.sample_interval_s": not camera, "source.camera_index": camera,
             "source.discard_frames": camera, "source.roi": camera,
