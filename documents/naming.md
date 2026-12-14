@@ -26,6 +26,12 @@ Code and tests remain authoritative for what the current application does.
 | device id (workbook `id` column) | device name | The name of one device in the device config, the prefix of its channel ids |
 | device limit | maximum range (operator's word) | What the instrument or sample can ever accept; declared in the device code, read-only in the UI |
 | scan limit, `scan_range_limits.json` entry | scan range (operator's word) | The range allowed for this setup, inside the maximum range; `scan_ranges` in the device config |
+| channel name string, `"<label>_<channel>"` | channel id, `ChannelId(device, name)` | One channel of one device; `.full` is the old string. Parsed against the device list, longest device name first ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)) |
+| (new term) | channel spec, `ChannelSpec` | What a channel is: scalar or array, readable or writable, unit, device limit, origin |
+| `write_info` return value, skip flags | write result, `WriteResult` | Outcome of one write: written, skipped (NaN), refused (with a reason), incomplete or aborted |
+| (new term) | provider | What the channel service reaches a device's channels through: legacy (reflected callables), Runner (declarative devices) or virtual |
+| `default_*` channels | system device | The built-in device `default` with `wait`, `count` and `slack_notification` |
+| (new term) | write source | Who asked for a write: `scan`, `queue`, `router`, `panel` or `bench` |
 | (new term) | identity | The short text a device's `identify()` returns at connect, for example the `*IDN?` answer |
 
 ## General rules
