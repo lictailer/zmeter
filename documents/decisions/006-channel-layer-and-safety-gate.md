@@ -1,0 +1,292 @@
+# 006: Channel layer and safety gate
+
+- Status: Accepted
+- Date: 2026-12-11
+- Owners: ZMeter maintainers
+- Supersedes: none (amends ADR 003's transition interfaces, see "Relation to earlier ADRs")
+
+## Context
+
+Every channel read and write of a scan, of a queue manual set and of the device
+command router goes through two `MainWindow` methods, `write_info` and
+`read_info`. They resolve a channel name such as `nidaq_0_AO0` to a reflected
+`set_`/`get_` callable, check the scan range, remember the last value, and set
+a global "skip the readouts of this point" flag when a scan range refuses a
+write. The artificial channel keeps a second skip flag of its own.
+`core/scan_logic.py` reaches all of this through the main window: `write_info`,
+`read_info`, the artificial channel logic, the two skip flags, `equips` and the
+value record (21 lines). The scan engine therefore cannot run without a
+`MainWindow`, and a refused write is easy to miss:
+
+- `write_info` returns `False` and logs only in the Scan Range window.
+- A queue manual set ignores that result and reports success.
+- The command router answers "ok" for a refused write.
+
+Limits live in three places: scan ranges in `write_info`, hard-coded limits of
+the two original channels inside the artificial channel, and device limits in
+the Runner of declarative devices. Panels of old-style devices call their logic
+directly and pass no check at all.
+
+The long-term upgrade plan (phase 2, items 2.1 to 2.5) moves reads and writes
+into a Qt-free channel service with virtual channels and one safety gate. The
+phase 2 detailed plan splits that into call 3 (PRs 9 to 13, no behavior
+change) and call 4 (PRs 14 to 18, where PR 16 is the one deliberate behavior
+change). This ADR records the design of both calls before any code.
+
+## Decision
+
+### 1. Channel ids
+
+- `ChannelId(device, name)` is a frozen dataclass in `zcore/channels/ids.py`.
+  `.full` gives the compatible `"<device>_<name>"` string, so saved scans,
+  queue files and analysis scripts keep their channel names.
+- A full name is parsed only against the list of known device names, never by
+  splitting on underscores. The **longest** device name that the full name
+  starts with (followed by `_`) wins. Today the first match in catalog order
+  wins; the two rules differ only when one device name is the start of
+  another (`lockin` and `lockin_0`), which today either raises an error or
+  depends on the order of the device list.
+- During the transition the string entry points (`MainWindow.write_info` and
+  `read_info`, used by the queue, the router and the virtual channels) keep the
+  first-match rule until PR 17 removes them; the scan engine uses `ChannelId`
+  from PR 12.
+
+### 2. Channel spec
+
+`ChannelSpec(id, kind, access, unit, limits, shape, origin)` in
+`zcore/channels/specs.py`:
+
+- `kind`: `scalar` or `array`; `shape` is set for arrays when it is known.
+- `access`: `r`, `w` or `rw`.
+- `unit`: the declared unit, or `None` when unknown (old-style devices).
+- `limits`: the device limit (maximum range) as `(low, high)`, either side
+  `None` for "no bound", or `None` when not declared.
+- `origin`: `physical` (declarative device through its Runner), `virtual`
+  (artificial channel, Shift Compensation, the system device) or `legacy`
+  (old-style device through its reflected callables).
+- From PR 16 two optional fields reserve a step-size cap and a rate cap
+  (decision 10 of the phase 2 plan). No device sets them in phase 2.
+
+### 3. Write result
+
+Every write returns a `WriteResult(channel, value, status, reason, source)`
+(`zcore/channels/results.py`). The status is one of:
+
+| Status | Meaning | Effect in a scan |
+| --- | --- | --- |
+| `written` | The provider ran the write | none |
+| `skipped` | The value is NaN; nothing was written | none (a NaN sweep value means "leave this channel") |
+| `refused` | A limit or a virtual channel refused the value; nothing was written | the readouts of this point are recorded as NaN |
+| `incomplete` | A compound write ran only partly (a compensated write whose correction failed) | none, as today |
+| `aborted` | A force stop interrupted the write (an artificial ramp) | the scan stops, as today |
+
+`reason` is a short text that starts with a fixed phrase for each refusal:
+`outside scan limit`, `outside device limit`, `non-finite value`, or
+`refused by <virtual channel>`. `written` is true only for `written`; only
+`refused` makes the scan record NaN. A NaN skip is therefore never mistaken
+for a refusal.
+
+### 4. Write sources
+
+Every write names its source: `scan` (sweep points and writes before or after a
+level), `queue` (queue manual set), `router` (device command router, used by
+coordinators such as autofocus), `panel` (a device panel) and `bench` (an agent
+bench session, reserved; see `documents/hardware_safety.md`). Call 3 records
+the source on every write and in the `WriteResult`; nothing depends on it until
+the safety gate (PR 16). Declarative devices receive the source in their Runner
+events.
+
+### 5. Channel service
+
+`ChannelService` (`zcore/channels/service.py`) is Qt-free and has four calls:
+
+- `read(channel)` and `write(channel, value, source)` for one channel;
+- `read_many(channels)` and `write_many(values, source)` for one scan point.
+
+`channel` is a `ChannelId`, or a full name that the service parses. The
+`*_many` calls reproduce today's scan grouping exactly: devices run in
+parallel, the channels of one device run in order, and later phases run after
+the plain devices (today the compensated source group and then the compensated
+target group for writes, and both compensated groups for reads). One thread
+pool per session replaces a new pool per scan point (PR 13). A failure is
+reported for the first failing device in submission order, after every other
+device of that phase has finished, as today.
+
+Scan point writes carry `scan_point=True`. A virtual channel may treat a sweep
+point differently from a one-off write: the artificial channel remembers the
+pending target of a pair that is split over two levels only for sweep points.
+
+The service owns the record of the last value read or written per channel
+(today's `ChannelValueRecord`, moved to `zcore/channels/value_record.py`). It
+records exactly what `write_info` and `read_info` record today.
+
+### 6. Providers
+
+The service reaches channels through providers, selected by device name:
+
+- `LegacyProvider` wraps today's reflected setter and getter callables of
+  old-style devices (and, until call 4, the artificial channel and Shift
+  Compensation callables of the catalog). Its channels have origin `legacy`
+  and no unit.
+- `RunnerProvider` (PR 13) submits reads and writes of declarative devices to
+  their Runner with the real source. Its specs come from the declaration (unit,
+  limits, access, scalar or array). A Runner timeout or failure is an error, as
+  today; a device-limit rejection is a `refused` `WriteResult`, so in a scan
+  that point is NaN, as for a scan-range refusal. The facade's `get_` and
+  `set_` methods stay for the old catalog until the end of phase 5.
+- The **system device** (PR 13, `zcore/channels/system.py`) holds `wait`,
+  `count` and `slack_notification`. Its device name stays `default`, so
+  `default_wait` in saved scans and queue files keeps working. The Slack sender
+  is injected.
+- `VirtualProvider` (PR 14) holds virtual channels.
+
+### 7. Virtual channels
+
+A virtual channel has a `spec`, `depends_on: tuple[ChannelId, ...]`,
+`read(ctx)` and `write(value, ctx) -> WriteResult`. `ctx` reads and writes only
+the declared dependencies, and only through the service, so those writes pass
+the same checks as any other write. A refusal of a dependency write is the
+refusal of the virtual write.
+
+- The artificial channel is wrapped, not rewritten (PR 14): the coordinate
+  transform and the ramp stay line for line, the three Qt signals become
+  EventBus events, and `core/artificial_channel_logic.py` shrinks to a Qt
+  adapter for the 2D window. The limits of the two original channels stay as
+  the virtual channel's own limit.
+- Shift Compensation (PR 15): each `compensated_target_*` channel names its
+  source in `depends_on`; the service derives the write order from the
+  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted.
+- Averaged readouts are not virtual channels; they stay in the scan engine.
+
+### 8. When a scan skips the readouts of a point (call 3)
+
+Call 3 keeps today's skip rules exactly. They move out of the main window into
+the service and its providers; the scan engine reads them there:
+
+- **Scan-range refusals.** Any write refused by a scan range, from any source,
+  sets one flag. The scan engine consumes it after the writes of each point;
+  when it was set, the readouts of that point are NaN. The flag is reset at
+  scan start and end.
+- **Artificial channel refusals.** A sweep-point write that the artificial
+  channel refuses sets its own flag. The flag is not consumed: it stays set
+  until the next artificial write that succeeds, and it is reset at scan start
+  and end. When it is set, the readouts of the point are NaN and the lower
+  levels are skipped, unless the lower level completes a pair that is split
+  over two levels.
+
+Two consequences of these rules are visible in recorded cases (PR 10) and are
+kept unchanged in call 3:
+
+1. A refused write before a level (`manual_set_before`) makes the first point
+   of that level NaN, although that point's own writes passed.
+2. When the last point of an inner artificial sweep is refused, the artificial
+   flag stays set, and every following point of the outer levels is skipped
+   with its whole inner sweep, until the scan ends.
+
+Call 4 replaces both flags with per-point `WriteResult`s (PR 14 for the
+artificial channel, PR 16 for limits): the readouts of a point are NaN exactly
+when a write of that point, or a dependency write of it, was refused. That
+ends the two consequences above. It is a behavior change and is listed for the
+bench check after call 4.
+
+### 9. Safety gate (call 4, PR 16)
+
+`SafetyGate.check(spec, value, source)` in `zcore/safety.py` is the single
+check before every provider write. The order of checks:
+
+1. A non-finite value is refused (`non-finite value`). A NaN sweep value is
+   still a skip, not a refusal: the service handles NaN before the gate.
+2. The device limit applies to every source (`outside device limit`).
+3. The scan limit applies to `scan`, `queue` and `router` writes
+   (`outside scan limit`).
+4. A missing device limit or scan limit is a warning, not a refusal, until
+   every device is migrated (end of phase 5); then a device without device
+   limits refuses to connect and a scan that writes a channel without a scan
+   limit refuses to start (ADR 003 decision 4).
+
+The gate may refuse more than today's checks, never less. The Runner keeps its
+own device-limit check behind the gate as a second line; both read the same
+declaration.
+
+What a refused write does:
+
+| Source | Effect |
+| --- | --- |
+| scan | The readouts of that point are NaN (as today), and the refusal is written to the audit log |
+| queue | A warning line in the queue log with channel, value and reason; the queue continues (phase 2 decision 8; today the refusal is silent) |
+| router | An error response with the reason (phase 2 decision 9; today the answer is "ok"), so a coordinator such as autofocus stops as for any failed write |
+| panel | The panel shows the reason; declarative devices only until their migration |
+
+An audit log in the log folder records every refused write and every write
+whose source is not `scan`, with time, source, channel, value and reason. Scan
+writes are not logged point by point.
+
+### 10. Session catalog (call 4, PR 17)
+
+The Session holds the `ChannelService`, the `SafetyGate` and the channel
+catalog built from the providers' specs. A change of the artificial channel
+names or of a Shift Compensation mapping replaces the catalog inside the
+Session and publishes a catalog event; the main window subscribes to it to
+build its buttons and menus. The output path, the serial number and the device
+steps around a scan stay in `scan.py` until the phase 3 scan executor.
+
+### 11. Reserved interfaces (phase 2 decision 10)
+
+Phase 2 adds only the optional step-size and rate caps in `ChannelSpec`.
+Interlocks, calibration channels, readout health checks, a display-off button
+and a dark theme wait for their first device. The gate and the virtual channel
+protocol are where they attach, so the core does not change later.
+
+### 12. Layering
+
+`zcore/channels/` imports no Qt, `core`, `devices` or `zui`
+(`tests/test_layering.py`). From PR 12, `core/scan_logic.py` contains no
+`main_window`, which the layering test checks.
+
+## Relation to earlier ADRs
+
+- ADR 003 decision 4 (two-tier limits) is implemented by the gate of PR 16.
+  This ADR adds the transition interfaces of the channel layer to ADR 003's
+  table.
+- ADR 004's Runner sources gain `queue` and `router` (PR 13), so a Runner
+  event names who wrote.
+- ADR 005 is unchanged: scan ranges stay in `config/device_config.json` and
+  are what the scan limit check reads.
+
+## Consequences
+
+- The scan engine runs against a `ChannelService` and can be tested without a
+  `MainWindow`; tests use a fake service instead of fake main windows.
+- A refused write becomes visible everywhere in call 4, which the lab notices
+  in the queue log and as router errors.
+- During call 3 both the old string entry points (`write_info`, `read_info`)
+  and the new service exist; the string entry points only forward.
+- The value record gains no new entries and loses none in call 3.
+
+## Alternatives considered
+
+- **Replace the skip flags with per-point `WriteResult`s already in call 3
+  (PR 12).** Rejected for call 3: it fixes the two consequences listed in
+  section 8, which changes what a scan records, and call 3 is reserved for
+  changes that leave every recorded scan identical. Call 4 makes the change
+  with its bench check.
+- **Keep the first-match rule for channel names.** Rejected: it depends on the
+  order of the device list.
+- **A gate inside each provider.** Rejected: the rules would be repeated, and a
+  virtual channel's dependency writes could bypass them.
+- **A new thread pool per point (today).** Kept only until PR 13: one pool per
+  session avoids creating threads at every point, and the PR measures the time
+  per point before and after.
+
+## Validation implications
+
+- Recorded write-order cases (`tests/test_scan_write_order.py`, PR 10) run a
+  real `MainWindow` with simulated `mock_device` instruments and record each
+  instrument's ordered commands and the scan data. They are made on today's
+  code and must stay identical through PRs 11 to 17.
+- Qt-free unit tests for the types, the service, the providers, the virtual
+  channels and the gate.
+- Threaded tests of the service run 50 times in a loop before their PR is
+  opened.
+- User-executed checks: mock scans on Windows after call 3; the bench check of
+  limit rejections and artificial scans after call 4 (phase 2 plan).
