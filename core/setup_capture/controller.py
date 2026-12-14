@@ -1,7 +1,7 @@
 """Application-wide setup-capture state owned by the main window.
 
-One controller exists per ZMeter window.  It holds the per-PC settings and
-the API key, runs model calls on worker threads, and remembers the last
+One controller exists per ZMeter window.  It holds the settings of this ZMeter
+folder (``config/setup_capture.json``) and the per-PC API key, runs model calls on worker threads, and remembers the last
 answers so the next questionnaire can be prefilled.  It also tracks an
 active queue questionnaire so scans in that queue skip their own model call.
 """
