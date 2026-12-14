@@ -183,7 +183,7 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(reference_file.read_bytes(), raw_reference)
             self.assertTrue(logic.terminate_dev())
 
-    def test_map_reader_serpentine_orientation_and_non_daq_input(self):
+    def test_map_reader_orientation_and_non_daq_input(self):
         g = replace(MapSettings(), x_points=9, y_points=7, signal=Channel("keithley24xx", "current"), settle_s=0)
         router, stop = FakeRouter(g), threading.Event()
         reader = MapReader(g, RouterIO(router, "auto_position"))
@@ -192,6 +192,66 @@ class PositionWorkflowTests(unittest.TestCase):
         np.testing.assert_allclose(image, router.template, atol=1e-14)
         self.assertEqual(reader.completed_points, 63)
         self.assertTrue(any(r["target_device"] == "keithley24xx" for r in router.requests))
+
+    def test_every_row_runs_first_to_last_point(self):
+        g = replace(MapSettings(), x_points=9, y_points=7, settle_s=0)
+        router, stop = FakeRouter(g), threading.Event()
+        reader = MapReader(g, RouterIO(router, "auto_position"))
+        reader.prepare(stop)
+        visited = []
+        router.on_read = lambda: visited.append((router.values[g.x], router.values[g.y]))
+        reader.acquire(stop)
+        expected = [(float(x), float(y)) for y in g.ys for x in g.xs]
+        self.assertEqual(len(visited), len(expected))
+        np.testing.assert_allclose(visited, expected)
+        # Y is written once per row (only when it changes); X jumps back to the start each row.
+        y_writes = [value for ref, value in router.writes if ref == g.y]
+        np.testing.assert_allclose(y_writes, g.ys)
+        x_writes = [value for ref, value in router.writes if ref == g.x]
+        np.testing.assert_allclose(x_writes, np.tile(g.xs, g.y_points))
+
+    def test_row_start_wait_is_waited_once_per_row_after_settle(self):
+        g = replace(MapSettings(), x_points=7, y_points=7, row_start_wait_s=0.5, settle_s=0.01,
+                    samples=3, sample_interval_s=0.02)
+        router = FakeRouter(g)
+
+        class RecordingStop(threading.Event):
+            def __init__(self):
+                super().__init__()
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                return False
+
+        stop = RecordingStop()
+        reader = MapReader(g, RouterIO(router, "auto_position"))
+        reader.prepare(stop)
+        reader.acquire(stop)
+        pixel = [0.01, 0.02, 0.02]
+        row = [0.01, 0.5, 0.02, 0.02] + pixel * (g.x_points - 1)
+        self.assertEqual(stop.waits, row * g.y_points)
+
+    def test_row_start_wait_must_not_be_negative(self):
+        with self.assertRaisesRegex(ValueError, "Wait times"):
+            replace(MapSettings(), row_start_wait_s=-1).validate()
+
+    def test_reference_records_row_order_and_old_files_are_serpentine(self):
+        g = replace(MapSettings(), x_points=9, y_points=7)
+        reference = ReferenceMap(g, (0.0, 0.0), template((7, 9)))
+        data = reference.to_dict()
+        self.assertEqual(data["row_order"], "one_direction")
+        self.assertEqual(ReferenceMap.from_dict(json.loads(json.dumps(data))).row_order, "one_direction")
+        old = dict(data)
+        del old["row_order"]
+        del old["map"]["row_start_wait_s"]
+        loaded = ReferenceMap.from_dict(json.loads(json.dumps(old)))
+        self.assertEqual(loaded.row_order, "serpentine")
+        self.assertEqual(loaded.geometry.row_start_wait_s, 0.0)
+        with self.assertRaisesRegex(ValueError, "row order"):
+            ReferenceMap.from_dict(dict(data, row_order="sideways"))
+        with self.assertRaisesRegex(ValueError, "schema 1"):
+            ReferenceMap.from_dict(dict(data, extra=1))
 
     def test_global_bounds_and_invalid_directory_prevent_output_writes(self):
         with tempfile.TemporaryDirectory() as directory:
