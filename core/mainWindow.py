@@ -1841,6 +1841,36 @@ class MainWindow(QtWidgets.QWidget):
             )
 
     @staticmethod
+    def _device_records_match(first_records, second_records):
+        """True when both record lists describe the same devices.
+
+        A device's connection state and last error are left out: they change
+        whenever a device connects or disconnects (also a connection that
+        was still in progress at Enter ZMeter and finished later), and the
+        channel catalog does not depend on them.
+        """
+
+        def catalog_fields(record):
+            return (
+                str(record.device_id),
+                str(record.driver_id),
+                int(getattr(record, "generation", 0)),
+                bool(record.connect_on_start),
+                record.setter_filter,
+                record.getter_filter,
+            )
+
+        first_records = tuple(first_records)
+        second_records = tuple(second_records)
+        if len(first_records) != len(second_records):
+            return False
+        return all(
+            catalog_fields(first) == catalog_fields(second)
+            and first.instance is second.instance
+            for first, second in zip(first_records, second_records)
+        )
+
+    @staticmethod
     def _device_snapshot_catalog_matches(first, second):
         if tuple(first.equipment) != tuple(second.equipment):
             return False
@@ -1956,8 +1986,10 @@ class MainWindow(QtWidgets.QWidget):
                 int(getattr(device_snapshot, "generation", 0))
                 != int(getattr(authoritative, "generation", 0))
                 or record_labels != tuple(device_snapshot.equipment)
-                or tuple(getattr(device_snapshot, "records", ()))
-                != tuple(getattr(authoritative, "records", ()))
+                or not self._device_records_match(
+                    getattr(device_snapshot, "records", ()),
+                    getattr(authoritative, "records", ()),
+                )
                 or not self._device_snapshot_catalog_matches(
                     device_snapshot,
                     authoritative,

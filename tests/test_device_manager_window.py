@@ -625,6 +625,83 @@ class EnterTests(WindowTestCase):
         self.wait_status("sim", DeviceStatus.CONNECTED)
 
 
+class CatalogAfterEnterTests(WindowTestCase):
+    """A connection that changes after Enter ZMeter does not lock the
+    catalog: the artificial channel's Set config still works."""
+
+    def main_window(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        main = MainWindow(info=ScanInfo, save_path=data.name, device_manager=self.start.manager,
+                          device_session=self.session, device_channels=self.start.channel_info,
+                          device_config_path=self.working)
+
+        def close():
+            main.shutdown_session()
+            main.scanlist.hide()
+            main.hide()
+            main.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(close)
+        return main
+
+    def set_artificial_config(self, main, x, y):
+        window = main.artificial_channel_2d
+        window.ocx_nested_menu.set_chosen_one(x)
+        window.ocy_nested_menu.set_chosen_one(y)
+        shown = []
+        with mock.patch.object(QtWidgets.QMessageBox, "warning", lambda *args: shown.append(args[1:])):
+            applied = window._on_set_config_clicked()
+        self.assertEqual(shown, [])
+        self.assertTrue(applied)
+        self.assertEqual(main.artificial_channel_logic.original_channels, (x, y))
+
+    def states(self):
+        return {record.device_id: record.state.value for record in self.start.manager.snapshot().records}
+
+    def test_connect_that_finishes_after_enter(self):
+        registry = build_default_registry()
+        # Like keithley24xx: the connect call returns at once and the
+        # connection is confirmed later by the is_connected probe.
+        registry.register(DriverRegistration(
+            config_spec=DriverConfigSpec(
+                driver_id="slow_old", connection_fields={}, address_kind="vendor", address_hint="any text"
+            ),
+            factory=OldStylePanel,
+            terminate=lambda panel: None,
+            startup_connect=lambda panel, _connection, _timeout: None,
+            disconnect=lambda panel: setattr(panel, "connected", False),
+            is_connected=lambda panel: panel.connected,
+        ))
+        self.make([
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+            DeviceEntry(name="slow", driver="slow_old"),
+        ], registry=registry)
+        self.window.toggle_connection("slow")
+        self.assertTrue(self.window.enter())
+        main = self.main_window()
+        self.assertEqual(self.states()["slow"], "connecting")
+        self.start.manager.device_instance("slow").connected = True
+        self.wait_status("slow", DeviceStatus.CONNECTED_NOT_VERIFIED)
+        self.assertEqual(self.states()["slow"], "connected")
+        self.set_artificial_config(main, "mock_device_0_channel_A", "mock_device_0_channel_B")
+        main.refresh_device_catalog()  # Shift Compensation changes use the same path
+
+    def test_session_connect_after_enter(self):
+        self.make([
+            DeviceEntry(name="sim", driver="sim_device", address="SIM::A"),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ])
+        self.assertTrue(self.window.enter())
+        main = self.main_window()
+        self.set_artificial_config(main, "sim_channel_A", "sim_channel_B")
+        self.session.connect("mock_device_0")
+        self.app.processEvents()
+        self.assertEqual(self.states()["mock_device_0"], "connected")
+        self.set_artificial_config(main, "mock_device_0_channel_A", "mock_device_0_channel_B")
+
+
 class StartTests(unittest.TestCase):
     """run_device_manager_start end to end, with the event loop."""
 
