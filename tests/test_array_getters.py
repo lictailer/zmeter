@@ -30,7 +30,7 @@ from core.array_getters import (
     validate_array,
 )
 from core.channel_check import level_problems
-from core.channel_value_record import ChannelValueRecord
+from zcore.channels.value_record import ChannelValueRecord
 from core.scan_logic import ScanLogic
 from devices.mockDevice.mock_device_logic import MockDeviceLogic
 from tests.simulated_devices import connected_logic

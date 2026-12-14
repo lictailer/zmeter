@@ -139,6 +139,17 @@ python -B -m unittest -v tests.test_sim_device_parity tests.test_example_declara
 - Not compared: command logs, because Runner ramps issue a different number of simulator commands than the simulator's own ramp. The Runner reads every parameter on connect, so the tests reseed both simulators before comparing.
 - Overhead report (not a test of timing): `ZMETER_MEASURE_OVERHEAD=1 python -B -m unittest -v tests.test_sim_device_parity.ScanOverheadMeasurement` prints the per-point time of a 100-point 1D scan on both devices.
 
+### Channel layer and recorded write order
+
+```powershell
+python -B -m unittest -v tests.test_zcore_channels tests.test_zcore_channel_service tests.test_scan_write_order
+```
+
+- Hardware: none. `tests/test_zcore_channels.py` is Qt-free. `tests/test_scan_write_order.py` runs offscreen Qt with a real `MainWindow` (Device Manager start) over three simulated `mock_device` instruments; files go to temporary folders.
+- Proves ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)): channel ids parse against the device list with the longest device name first; specs and write results check their values; a NaN skip is not a refusal. The channel service (fake callables, Qt-free) skips NaN, refuses a value outside a scan range with its reason and log line and sets the refusal flag once, keeps the old error texts for an unknown channel or variable, reports a partial compensated write as incomplete, records only successful writes and reads, follows replaced catalog maps, and carries the write source. The recorded cases (`tests/fixtures/write_order/`, made on the code before phase 2 PR 11) give each instrument's ordered commands and the scan data for a 1D and a 2D scan, writes before and after a level, NaN sweep values, a scan-range refusal, a refused write before a level, the artificial pair in one level and split over two levels, a refused outer artificial target completed at the lower level, a refused last artificial point (the flag that stays set), Shift Compensation source and target in one level and in two, a channel used in two levels, an averaged readout, an array readout block, and an instrument error in a parallel write and in a parallel read. Each case must stay identical while the write path moves (phase 2 PRs 11 to 17).
+- Re-record only on purpose, when a PR changes scan behavior deliberately: `ZMETER_RECORD_WRITE_ORDER=1 python -B -m unittest tests.test_scan_write_order`, and say in the PR which cases changed and why.
+- Does not prove: timing, or anything on real instruments.
+
 ### Registry and workbook expectations
 
 ```powershell
