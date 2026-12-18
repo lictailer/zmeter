@@ -891,3 +891,22 @@ def sim_device_registration() -> DriverRegistration:
         address_kind="none",
         address_hint="Any non-empty text, for example SIM::INSTR",
     )
+
+
+def keithley2450_registration() -> DriverRegistration:
+    """Keithley 2450 SourceMeter, declarative (source V read I, or source I
+    read V; ramped sources). The old ``keithley24xx`` driver stays for the
+    2400."""
+    from zui.bridge.registration import declarative_registration
+
+    return declarative_registration(
+        "keithley2450",
+        "devices.keithley2450.keithley2450",
+        "Keithley2450",
+        address_type=str,
+        connect_timeout_ms=10_000,
+        address_kind="visa",
+        address_hint="VISA address, for example GPIB0::18::INSTR",
+        identity_contains="2450",
+        runtime_services=("visa",),
+    )

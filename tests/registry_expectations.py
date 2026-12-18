@@ -46,7 +46,7 @@ LATE_DRIVER_IDS = ("mfli",)
 
 # Declarative devices (ADR 004), registered last through
 # ``zui.bridge.registration.declarative_registration``.
-DECLARATIVE_DRIVER_IDS = ("sim_device",)
+DECLARATIVE_DRIVER_IDS = ("sim_device", "keithley2450")
 
 DRIVER_IDS = PHASE1_DRIVER_IDS + PHASE2_DRIVER_IDS + LATE_DRIVER_IDS + DECLARATIVE_DRIVER_IDS
 

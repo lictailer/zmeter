@@ -468,6 +468,7 @@ def build_default_registry() -> DriverRegistry:
 
     from .registrations import (
         mfli_registration,
+        keithley2450_registration,
         mock_device_registration,
         phase1_device_registrations,
         phase2_device_registrations,
@@ -481,5 +482,6 @@ def build_default_registry() -> DriverRegistry:
             *phase2_device_registrations(),
             mfli_registration(),
             sim_device_registration(),
+            keithley2450_registration(),
         )
     )
