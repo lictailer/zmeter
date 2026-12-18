@@ -349,6 +349,14 @@ class ValueTypeRuleTests(ErrorAssertions):
         with self.assertDeclarationError("unknown components"):
             MultiParameter(("X", "Y"), get="read_pair", unit={"R": "V"})
 
+    def test_multi_parameter_panel_group_and_order(self):
+        multi = MultiParameter(("X", "Y"), get="read_pair", group="Measurement", order=3)
+        self.assertEqual((multi.group, multi.order), ("Measurement", 3))
+        with self.assertDeclarationError("group must be a string"):
+            MultiParameter(("X", "Y"), get="read_pair", group=1)
+        with self.assertDeclarationError("order must be an int"):
+            MultiParameter(("X", "Y"), get="read_pair", order=True)
+
     def test_connection_fields(self):
         self.assertEqual(Connection(), Connection(str, 10.0))
         Connection(address=int, timeout_s=3)

@@ -81,8 +81,9 @@ class Keithley2450PanelTests(unittest.TestCase):
 
     def test_panel_and_scan_channels(self):
         self.assertIsInstance(self.widget, BridgeWidget)
-        titles = {box.title() for box in self.widget.findChildren(QtWidgets.QGroupBox)}
-        self.assertLessEqual({"Source", "Measurement", "Ramp"}, titles)
+        boxes = [b for b in self.widget.findChildren(QtWidgets.QGroupBox) if b.title() != "Device log"]
+        boxes.sort(key=lambda box: box.mapTo(self.widget, box.rect().topLeft()).y())
+        self.assertEqual([b.title() for b in boxes], ["Connection", "Source", "Measurement", "Settings"])
         self.assertEqual(
             set(self.window.setter_equipment_info["keithley2450_tg"]),
             {"source_voltage", "source_current"},

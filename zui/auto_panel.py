@@ -249,7 +249,8 @@ class AutoPanel(QtWidgets.QWidget):
             key = (0, parameter.order, index) if parameter.order is not None else (1, 0, index)
             entries.append((key, parameter.group or DEFAULT_GROUP, name, self._parameter_row, parameter))
         for index, (name, multi) in enumerate(spec.multis.items(), start=len(spec.parameters)):
-            entries.append(((1, 0, index), DEFAULT_GROUP, name, self._multi_row, multi))
+            key = (0, multi.order, index) if multi.order is not None else (1, 0, index)
+            entries.append((key, multi.group or DEFAULT_GROUP, name, self._multi_row, multi))
         entries.sort(key=lambda entry: entry[0])
         for _key, group, name, make_row, declaration in entries:
             self._place(make_row(name, group, declaration), getattr(declaration, "doc", ""))

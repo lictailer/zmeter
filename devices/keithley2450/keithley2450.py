@@ -9,15 +9,20 @@ Two modes, chosen on the panel (``source_mode``):
   channel; the same ``voltage`` and ``current`` readouts.
 
 A scan write to the source of the other mode is refused with an error. Both
-sources always ramp (10 steps per second). A ramp first reads the programmed
+sources always ramp (2 steps per second). A ramp first reads the programmed
 level and the source function from the instrument, so a change made on the
 front panel is the start point. A move within the ramp threshold of that
 start is one write. Ramp rates and thresholds are panel settings, kept per
 VISA address in ``config/keithley2450.json``.
 
-The device never changes a range or a source limit, never resets the
-instrument, and leaves the output and its level unchanged on disconnect and
-shutdown (there is no safe value). The output is switched only by the panel.
+Connect initializes the instrument when it differs (current limit 100 nA,
+voltage limit 21 V, source delay auto, readback on, backlight on, output on;
+see ``Keithley2450Driver.initialize``). The device never changes a range and
+never resets the instrument; disconnect and shutdown leave the output and its
+level unchanged (there is no safe value).
+
+Panel: Connection, Source, Measurement (the voltage and current readings),
+Settings (NPLC and the ramp settings).
 """
 
 from __future__ import annotations
@@ -36,12 +41,12 @@ from .driver import Keithley2450Driver
 # on the front panel; these only refuse values the instrument cannot source.
 VOLTAGE_LIMITS = (-210.0, 210.0)
 CURRENT_LIMITS = (-1.05, 1.05)
-RAMP_INTERVAL_S = 0.1  # 10 steps per second
+RAMP_INTERVAL_S = 0.5  # 2 steps per second (a level change can take 0.4 s)
 
 SETTINGS_PATH = Path("config") / "keithley2450.json"
 DEFAULT_SETTINGS = {
     "voltage_ramp_rate": 1.0,  # V/s
-    "voltage_ramp_threshold": 0.25,  # V
+    "voltage_ramp_threshold": 0.5,  # V
     "current_ramp_rate": 1e-6,  # A/s
     "current_ramp_threshold": 0.25e-6,  # A
 }
@@ -136,7 +141,7 @@ class Keithley2450(Device):
     )
     output = Parameter(
         bool, get="get_output", set="set_output", group="Source", order=1,
-        doc="Output on/off. Never changed on connect, disconnect or shutdown.",
+        doc="Output on/off. Connect turns it on if it is off; disconnect and shutdown leave it.",
     )
     source_voltage = Parameter(
         float, unit="V", limits=VOLTAGE_LIMITS, get="get_source_voltage",
@@ -156,49 +161,33 @@ class Keithley2450(Device):
     # Measurement ---------------------------------------------------------
     measurement = MultiParameter(
         ("voltage", "current"), get="read_voltage_current", unit={"voltage": "V", "current": "A"},
+        group="Measurement", order=10,
     )
+
+    # Settings (ramp settings saved in config/keithley2450.json) -----------
     nplc = Parameter(
         float, limits=(0.01, 10.0), get="get_nplc", set="set_nplc", snapshot=True,
-        group="Measurement", order=0,
+        group="Settings", order=20,
         doc="Integration time in power line cycles (both measure functions).",
     )
 
-    # Ramp settings (saved in config/keithley2450.json) ----------------------
     voltage_ramp_rate = Parameter(
         float, unit="V/s", limits=SETTING_LIMITS["voltage_ramp_rate"], get=_vrate_get,
-        set=_vrate_set, snapshot=True, group="Ramp", order=0,
+        set=_vrate_set, snapshot=True, group="Settings", order=21,
     )
     voltage_ramp_threshold = Parameter(
         float, unit="V", limits=SETTING_LIMITS["voltage_ramp_threshold"], get=_vthr_get,
-        set=_vthr_set, snapshot=True, group="Ramp", order=1,
+        set=_vthr_set, snapshot=True, group="Settings", order=22,
         doc="A move up to this size is one write. 0 always ramps.",
     )
     current_ramp_rate = Parameter(
         float, unit="A/s", limits=SETTING_LIMITS["current_ramp_rate"], get=_irate_get,
-        set=_irate_set, snapshot=True, group="Ramp", order=2,
+        set=_irate_set, snapshot=True, group="Settings", order=23,
     )
     current_ramp_threshold = Parameter(
         float, unit="A", limits=SETTING_LIMITS["current_ramp_threshold"], get=_ithr_get,
-        set=_ithr_set, snapshot=True, group="Ramp", order=3,
+        set=_ithr_set, snapshot=True, group="Settings", order=24,
         doc="A move up to this size is one write. 0 always ramps.",
-    )
-
-    # Front panel settings, read only ---------------------------------------
-    current_limit = Parameter(
-        float, unit="A", get="get_current_limit", snapshot=True, group="Limits (front panel)",
-        order=0, doc="Current limit while sourcing voltage.",
-    )
-    voltage_limit = Parameter(
-        float, unit="V", get="get_voltage_limit", snapshot=True, group="Limits (front panel)",
-        order=1, doc="Voltage limit while sourcing current.",
-    )
-    limit_tripped = Parameter(
-        bool, get="get_limit_tripped", group="Limits (front panel)", order=2,
-        doc="True while the active limit is reached.",
-    )
-    error_count = Parameter(
-        int, get="get_error_count", group="Limits (front panel)", order=3,
-        doc="Entries in the instrument's error queue (see the front panel).",
     )
 
     settings_path = SETTINGS_PATH

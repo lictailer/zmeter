@@ -477,16 +477,23 @@ class MultiParameter:
     scan readout named after the component itself, so component names share
     the device's name space. ``unit`` is one unit for all components or a
     mapping ``{component: unit}``; it is stored as ``(component, unit)``
-    pairs when given as a mapping.
+    pairs when given as a mapping. ``group`` and ``order`` place its row in
+    the panel, like a ``Parameter``'s.
     """
 
     components: Any
     _: KW_ONLY
     get: Ref
     unit: Any = None
+    group: str | None = None
+    order: int | None = None
 
     def __post_init__(self):
         owner = "MultiParameter"
+        if self.group is not None and not isinstance(self.group, str):
+            raise DeclarationError(f"{owner}: group must be a string or None, got {self.group!r}")
+        if self.order is not None and not (isinstance(self.order, int) and not isinstance(self.order, bool)):
+            raise DeclarationError(f"{owner}: order must be an int or None, got {self.order!r}")
         components = _names(owner, "components", self.components)
         if not components:
             raise DeclarationError(f"{owner}: components must not be empty")

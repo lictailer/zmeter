@@ -21,8 +21,12 @@ class Fake2450:
         self.levels = {"VOLT": 0.0, "CURR": 0.0}
         self.output = False
         self.nplc = {"CURR": 1.0, "VOLT": 1.0}
-        self.ilim = 1e-5
+        # Already set up as ZMeter's connect wants it, except the output.
+        self.ilim = 1e-7
         self.vlim = 21.0
+        self.delay_auto = {"VOLT": True, "CURR": True}
+        self.readback = {"VOLT": True, "CURR": True}
+        self.backlight = "ON50"
         self.tripped = False
         self.resistance = 1e6  # ohm, for the simulated measurement
         self.errors = []
@@ -76,6 +80,16 @@ class Fake2450:
             self.output = argument.strip().upper() in ("ON", "1")
         elif head in (":SENS:CURR:NPLC", ":SENS:VOLT:NPLC"):
             self.nplc[head.split(":")[2]] = float(argument)
+        elif head == ":SOUR:VOLT:ILIM":
+            self.ilim = float(argument)
+        elif head == ":SOUR:CURR:VLIM":
+            self.vlim = float(argument)
+        elif head in (":SOUR:VOLT:DEL:AUTO", ":SOUR:CURR:DEL:AUTO"):
+            self.delay_auto[head.split(":")[2]] = argument.strip().upper() in ("ON", "1")
+        elif head in (":SOUR:VOLT:READ:BACK", ":SOUR:CURR:READ:BACK"):
+            self.readback[head.split(":")[2]] = argument.strip().upper() in ("ON", "1")
+        elif head == ":DISP:LIGH:STAT":
+            self.backlight = argument.strip().upper()
         else:
             self.errors.append(f"-113,Undefined header;{command}")
 
@@ -105,6 +119,12 @@ class Fake2450:
             return f"{self.vlim:.6E}"
         if upper in (":SOUR:VOLT:ILIM:TRIP?", ":SOUR:CURR:VLIM:TRIP?"):
             return "1" if self.tripped else "0"
+        if upper in (":SOUR:VOLT:DEL:AUTO?", ":SOUR:CURR:DEL:AUTO?"):
+            return "1" if self.delay_auto[upper.split(":")[2]] else "0"
+        if upper in (":SOUR:VOLT:READ:BACK?", ":SOUR:CURR:READ:BACK?"):
+            return "1" if self.readback[upper.split(":")[2]] else "0"
+        if upper == ":DISP:LIGH:STAT?":
+            return self.backlight
         if upper == ":SYST:ERR:COUN?":
             return str(len(self.errors))
         if upper == ':READ? "DEFBUFFER1", SOUR, READ':

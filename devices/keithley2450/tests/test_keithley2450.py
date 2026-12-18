@@ -66,15 +66,15 @@ class DeclarationTests(unittest.TestCase):
         self.assertEqual(spec.runtime_services, ("visa",))
         self.assertTrue(spec.has_stop_hardware)
 
-    def test_sources_ramp_at_10_hz_with_named_rate_and_threshold(self):
+    def test_sources_ramp_at_2_hz_with_named_rate_and_threshold(self):
         parameters = Keithley2450.spec().parameters
         for name, prefix in (("source_voltage", "voltage"), ("source_current", "current")):
             ramp = parameters[name].ramp
-            self.assertEqual(ramp.interval, 0.1)
+            self.assertEqual(ramp.interval, 0.5)
             self.assertEqual(ramp.rate, f"{prefix}_ramp_rate")
             self.assertEqual(ramp.threshold, f"{prefix}_ramp_threshold")
         self.assertEqual(DEFAULT_SETTINGS["voltage_ramp_rate"], 1.0)
-        self.assertEqual(DEFAULT_SETTINGS["voltage_ramp_threshold"], 0.25)
+        self.assertEqual(DEFAULT_SETTINGS["voltage_ramp_threshold"], 0.5)
 
     def test_no_safe_values(self):
         for name, parameter in Keithley2450.spec().parameters.items():
@@ -82,7 +82,7 @@ class DeclarationTests(unittest.TestCase):
 
 
 class ConnectTests(DeviceCase):
-    def test_connect_only_reads_and_leaves_the_output_alone(self):
+    def test_a_set_up_instrument_with_the_output_on_gets_no_write(self):
         self.instrument.output = True
         self.instrument.levels["VOLT"] = 1.5
         result = self.runner.connect(ADDRESS, source="test")
@@ -95,7 +95,35 @@ class ConnectTests(DeviceCase):
         self.assertEqual(self.runner.get("source_voltage", source="panel").value, 1.5)
         self.assertEqual(self.runner.get("source_mode", source="panel").value, "VOLT")
 
-    def test_connect_matches_the_measure_function_only(self):
+    def test_connect_initializes_what_differs_and_turns_the_output_on_last(self):
+        fake = self.instrument
+        fake.output = False
+        fake.levels["VOLT"] = 0.3
+        fake.ilim, fake.vlim = 1e-5, 200.0
+        fake.delay_auto["VOLT"] = False
+        fake.readback["CURR"] = False
+        fake.backlight = "OFF"
+        result = self.runner.connect(ADDRESS, source="test")
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(
+            writes(fake.commands()),
+            [":SOUR:VOLT:ILIM 1e-07", ":SOUR:CURR:VLIM 21", ":SOUR:VOLT:DEL:AUTO ON",
+             ":SOUR:CURR:READ:BACK ON", ":DISP:LIGH:STAT ON50", ":OUTP ON"],
+        )
+        self.assertTrue(fake.output)
+        self.assertEqual((fake.ilim, fake.vlim), (1e-7, 21.0))
+        self.assertEqual(fake.levels["VOLT"], 0.3)  # the level is not changed
+
+    def test_connect_never_writes_a_range_or_reset(self):
+        self.instrument.output = False
+        self.instrument.ilim = 1e-3
+        self.assertTrue(self.runner.connect(ADDRESS, source="test").ok)
+        for command in writes(self.instrument.commands()):
+            self.assertNotIn("RANG", command)
+            self.assertFalse(command.startswith(("*RST", ":SYST:PRES", "*RCL")), command)
+
+    def test_connect_matches_the_measure_function(self):
+        self.instrument.output = True
         self.instrument.sense_function = "VOLT"
         self.assertTrue(self.runner.connect(ADDRESS, source="test").ok)
         self.assertEqual(writes(self.instrument.commands()), [':SENS:FUNC "CURR"'])
@@ -190,16 +218,18 @@ class RampTests(DeviceCase):
         self.assertEqual(self.level_writes(), [":SOUR:VOLT 0.02"])
         self.assertNotIn(READ_COMMAND, sent)
 
-    def test_large_move_ramps_at_the_rate_in_tenth_second_steps(self):
+    def test_large_move_ramps_at_the_rate_in_half_second_steps(self):
         start = time.monotonic()
-        result = self.runner.set("source_voltage", 0.5, source="panel")
+        result = self.runner.set("source_voltage", 2.0, source="panel")
         elapsed = time.monotonic() - start
         self.assertTrue(result.ok, result.reason)
         values = [float(c.split()[1]) for c in self.level_writes()]
-        self.assertEqual(len(values), 5)
-        self.assertAlmostEqual(values[0], 0.1)
-        self.assertAlmostEqual(values[-1], 0.5)
-        self.assertGreater(elapsed, 0.35)
+        self.assertEqual(values, [0.5, 1.0, 1.5, 2.0])
+        self.assertGreater(elapsed, 1.4)
+
+    def test_half_volt_move_is_one_write(self):
+        self.assertTrue(self.runner.set("source_voltage", 0.5, source="scan").ok)
+        self.assertEqual(self.level_writes(), [":SOUR:VOLT 0.5"])
 
     def test_ramp_starts_from_the_front_panel_value(self):
         self.instrument.front_panel(voltage=2.0)
@@ -208,13 +238,13 @@ class RampTests(DeviceCase):
 
     def test_threshold_and_rate_are_panel_settings_saved_per_address(self):
         self.assertTrue(self.runner.set("voltage_ramp_threshold", 0.0, source="panel").ok)
-        self.assertTrue(self.runner.set("voltage_ramp_rate", 5.0, source="panel").ok)
+        self.assertTrue(self.runner.set("voltage_ramp_rate", 0.5, source="panel").ok)
         saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
         self.assertEqual(saved[ADDRESS]["voltage_ramp_threshold"], 0.0)
-        self.assertEqual(saved[ADDRESS]["voltage_ramp_rate"], 5.0)
+        self.assertEqual(saved[ADDRESS]["voltage_ramp_rate"], 0.5)
         self.instrument.clear_log()
         self.assertTrue(self.runner.set("source_voltage", 1.0, source="panel").ok)
-        self.assertEqual(len(self.level_writes()), 2)  # 0.5 V per step at 5 V/s
+        self.assertEqual(len(self.level_writes()), 4)  # 0.25 V per step at 0.5 V/s
 
     def test_saved_settings_are_loaded_at_connect(self):
         self.assertTrue(self.runner.set("voltage_ramp_rate", 2.5, source="panel").ok)
@@ -280,11 +310,16 @@ class ModeAndReadTests(DeviceCase):
         self.assertEqual(self.instrument.nplc, {"CURR": 0.1, "VOLT": 0.1})
         self.assertEqual(self.runner.get("nplc", source="panel").value, 0.1)
 
-    def test_limits_are_read_only(self):
-        spec = Keithley2450.spec().parameters
-        for name in ("current_limit", "voltage_limit", "limit_tripped", "error_count"):
-            self.assertFalse(spec[name].is_settable, name)
-        self.assertEqual(self.runner.get("current_limit", source="panel").value, 1e-5)
+    def test_panel_rows_are_source_measurement_settings(self):
+        spec = Keithley2450.spec()
+        self.assertEqual(spec.multis["measurement"].group, "Measurement")
+        groups = {name: p.group for name, p in spec.parameters.items()}
+        self.assertEqual(set(groups.values()), {"Source", "Settings"})
+        self.assertEqual(
+            [n for n, g in groups.items() if g == "Settings"],
+            ["nplc", "voltage_ramp_rate", "voltage_ramp_threshold", "current_ramp_rate",
+             "current_ramp_threshold"],
+        )
 
     def test_no_range_limit_or_output_write_in_a_scan(self):
         self.instrument.output = True

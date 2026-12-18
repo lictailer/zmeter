@@ -1,12 +1,13 @@
 """Hardware layer of ``keithley2450``: plain SCPI calls, no threads, no Qt.
 
 The driver speaks the 2450's own SCPI command set (not the 2400 emulation).
-It never sends ``*RST``, never changes a range, a source limit or the output
-on its own, and sends nothing that changes the output on disconnect. The only
-configuration it may write without being asked is the measure function, when
-it does not match the source function (source voltage measures current and
-source current measures voltage); ranges are kept per function by the
-instrument, so this does not change them.
+At connect it initializes the instrument (``initialize``): current limit
+100 nA, voltage limit 21 V, source delay auto, source readback on, display
+backlight on, then the output on. Each setting is read first and written only
+when it differs, so a 2450 that is already set up gets no write. It also
+matches the measure function to the source function (source voltage measures
+current, source current measures voltage). It never sends ``*RST`` and never
+changes a range; disconnect sends nothing, so the output stays as it is.
 
 The VISA session comes from the shared ``VisaRuntime`` (``visa``), so the
 application keeps one ``ResourceManager``.
@@ -23,6 +24,11 @@ SOURCE_FUNCTIONS = tuple(MEASURE_OF_SOURCE)
 
 # One trigger, source value (read back) and measurement in one answer.
 READ_COMMAND = ':READ? "defbuffer1", SOUR, READ'
+
+# Written at connect when the instrument differs (like sm's K2450 setup).
+CURRENT_LIMIT_A = 100e-9  # while sourcing voltage
+VOLTAGE_LIMIT_V = 21.0  # while sourcing current
+BACKLIGHT_ON = "ON50"  # used only when the backlight is off
 
 # VISA timeout of one query. Shorter than the connect budget, so a query
 # without an answer fails inside the connect instead of after it.
@@ -48,6 +54,17 @@ def _number(text: str, what: str) -> float:
     return value
 
 
+def _is_on(text: str) -> bool:
+    return str(text).strip().upper() in ("1", "ON")
+
+
+def _close(text: str, value: float) -> bool:
+    try:
+        return math.isclose(float(str(text).strip()), value, rel_tol=1e-6)
+    except ValueError:
+        return False
+
+
 def _value_text(value: float) -> str:
     return f"{float(value):.10g}"
 
@@ -66,8 +83,8 @@ class Keithley2450Driver:
     # Lifecycle -----------------------------------------------------------
 
     def connect(self, address: str, timeout_s: float) -> None:
-        """Open the session and check the command set. Reads only, except the
-        measure function when it does not match the source function."""
+        """Open the session, check the command set and initialize the
+        instrument (``initialize``)."""
         if self.visa is None:
             raise Keithley2450Error("no shared VISA runtime was given to the driver")
         lease = self.visa.open_resource(f"keithley2450:{id(self):x}", address)
@@ -82,6 +99,7 @@ class Keithley2450Driver:
             self._check_command_set()
             self.read_source_function()
             self._match_measure_function()
+            self.initialize()
         except BaseException:
             self.disconnect()
             raise
@@ -106,6 +124,32 @@ class Keithley2450Driver:
             clear()
         except Exception:
             pass
+
+    def initialize(self) -> list[str]:
+        """Limits, source delay, readback and backlight as ZMeter expects
+        them, then the output on. Reads each first and writes only what
+        differs; the limits are set before the output turns on. The output
+        turns on at the programmed level, which is not changed. Returns the
+        commands written."""
+        written = []
+
+        def ensure(query, wanted, command):
+            if not wanted(self.query(query)):
+                self.write(command)
+                written.append(command)
+
+        def close_to(value):
+            return lambda text: _close(text, value)
+
+        ensure(":SOUR:VOLT:ILIM?", close_to(CURRENT_LIMIT_A), f":SOUR:VOLT:ILIM {CURRENT_LIMIT_A:g}")
+        ensure(":SOUR:CURR:VLIM?", close_to(VOLTAGE_LIMIT_V), f":SOUR:CURR:VLIM {VOLTAGE_LIMIT_V:g}")
+        for function in SOURCE_FUNCTIONS:
+            ensure(f":SOUR:{function}:DEL:AUTO?", _is_on, f":SOUR:{function}:DEL:AUTO ON")
+            ensure(f":SOUR:{function}:READ:BACK?", _is_on, f":SOUR:{function}:READ:BACK ON")
+        ensure(":DISP:LIGH:STAT?", lambda text: text.strip().upper().startswith("ON"),
+               f":DISP:LIGH:STAT {BACKLIGHT_ON}")
+        ensure(":OUTP?", _is_on, ":OUTP ON")
+        return written
 
     def _check_command_set(self) -> None:
         """``*IDN?`` first (every command set answers it), then ``*LANG?``."""
@@ -232,21 +276,3 @@ class Keithley2450Driver:
         text = _value_text(value)
         self.write(f":SENS:CURR:NPLC {text}")
         self.write(f":SENS:VOLT:NPLC {text}")
-
-    # Limits (read only: set them on the front panel) -------------------------
-
-    def get_current_limit(self) -> float:
-        return _number(self.query(":SOUR:VOLT:ILIM?"), "current limit")
-
-    def get_voltage_limit(self) -> float:
-        return _number(self.query(":SOUR:CURR:VLIM?"), "voltage limit")
-
-    def get_limit_tripped(self) -> bool:
-        if self.source_function == "CURR":
-            answer = self.query(":SOUR:CURR:VLIM:TRIP?")
-        else:
-            answer = self.query(":SOUR:VOLT:ILIM:TRIP?")
-        return answer.strip() in ("1", "ON")
-
-    def get_error_count(self) -> int:
-        return int(_number(self.query(":SYST:ERR:COUN?"), "error count"))

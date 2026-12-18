@@ -14,31 +14,31 @@ The instrument must use its own SCPI command set: front panel MENU > System > Se
 | `keithley2450.py` | `Keithley2450`: the declaration, and the saved ramp settings. |
 | `tests/` | A fake 2450 (`fake_2450.py`), Runner tests and an offscreen panel test. |
 
-## What it never does
+## Connect, disconnect
 
-- Never sends `*RST`, never changes a range, a source limit (current limit, voltage limit) or the output on its own. Set ranges and limits on the front panel.
-- Connect starts with a device clear (GPIB SDC: drops a reply left by an interrupted session, changes no setting), then only reads (`*IDN?`, `*LANG?`, `:SOUR:FUNC?`, every panel value). The one exception: if the measure function does not match the source function, it writes `:SENS:FUNC` (source voltage measures current, source current measures voltage). Ranges are kept per function by the instrument.
+- Connect starts with a device clear (GPIB SDC: drops a reply left by an interrupted session, changes no setting), checks `*IDN?` and `*LANG?`, and matches the measure function to the source function (source voltage measures current, source current measures voltage).
+- Then it initializes the instrument, like sm's K2450 setup. Each setting is read first and written only when it differs, so a 2450 that is already set up with the output on gets no write: current limit 100 nA (`:SOUR:VOLT:ILIM`), voltage limit 21 V (`:SOUR:CURR:VLIM`), source delay auto and source readback on (both functions), display backlight on (`ON50` if it was off), and last the output on. The output turns on at the programmed level, which connect does not change.
+- Never sends `*RST` and never changes a range: set ranges on the front panel. The fixed 100 nA current range makes each level change take about 0.4 s (lab test 2026-12-18; 18 ms on the 1 uA range).
 - Disconnect and shutdown send nothing: the output stays on or off, at its level. There is no safe value.
 
 ## Declarations
 
+Panel groups, top to bottom: Connection, Source, Measurement, Settings.
+
 | Name | Kind | Behavior |
 | --- | --- | --- |
 | `source_mode` | panel, `voltage` / `current` | `:SOUR:FUNC` and the matching `:SENS:FUNC`. Allowed with the output on; the output is not touched. Not a scan channel |
-| `output` | panel, bool | `:OUTP ON/OFF`. Not a scan channel |
+| `output` | panel, bool | `:OUTP ON/OFF`. Turned on at connect if off. Not a scan channel |
 | `source_voltage` | scan control and readout, V, -210 to 210 | Ramped. Reads `:SOUR:FUNC?` and `:SOUR:VOLT?` (the programmed level) before the first step, so a front panel change is the start. Refused with an error while sourcing current |
 | `source_current` | scan control and readout, A, -1.05 to 1.05 | Same for current. Refused while sourcing voltage |
 | `voltage`, `current` | scan readouts (`MultiParameter`) | One `:READ? "defbuffer1", SOUR, READ`: the source value (source readback) and the measurement. One read serves both channels at a scan point |
 | `nplc` | panel, 0.01 to 10, snapshot | Written to both measure functions, so a mode change keeps it |
-| `voltage_ramp_rate`, `voltage_ramp_threshold` | panel, V/s and V, snapshot | Default 1 V/s and 0.25 V |
+| `voltage_ramp_rate`, `voltage_ramp_threshold` | panel, V/s and V, snapshot | Default 1 V/s and 0.5 V |
 | `current_ramp_rate`, `current_ramp_threshold` | panel, A/s and A, snapshot | Default 1 uA/s and 0.25 uA |
-| `current_limit`, `voltage_limit` | read only, snapshot | `:SOUR:VOLT:ILIM?`, `:SOUR:CURR:VLIM?` |
-| `limit_tripped` | read only | Whether the active limit is reached |
-| `error_count` | read only | Entries in the error queue (read them on the front panel) |
 
 ## Ramps
 
-The Runner ramps both sources: 10 steps per second, each step at most `rate x 0.1 s`. Before the first step it reads the source function and the programmed level from the instrument. When the target is within the ramp threshold of that level, it is one write and no wait. With the defaults (1 V/s, 0.25 V) a scan step of 0.02 V costs `:SOUR:FUNC?`, `:SOUR:VOLT?` and one `:SOUR:VOLT` write; a 1 V move takes 1 s in 0.1 V steps. A threshold of 0 always ramps. A ramp is stopped by the panel's Stop or a scan Stop; nothing is sent then, so the output stays at the last step.
+The Runner ramps both sources: 2 steps per second, each step at most `rate x 0.5 s` (a level change can take 0.4 s inside the 2450, so faster steps would queue up). Before the first step it reads the source function and the programmed level from the instrument. When the target is within the ramp threshold of that level, it is one write and no wait. With the defaults (1 V/s, 0.5 V) a scan step of 0.02 V costs `:SOUR:FUNC?`, `:SOUR:VOLT?` and one `:SOUR:VOLT` write; a 2 V move takes 2 s in 0.5 V steps. A threshold of 0 always ramps. A ramp is stopped by the panel's Stop or a scan Stop; nothing is sent then, so the output stays at the last step.
 
 ## Saved settings
 
