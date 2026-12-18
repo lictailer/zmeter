@@ -397,7 +397,8 @@ class ClassValidationTests(ErrorAssertions):
     def test_reserved_and_private_names(self):
         for name in ("connect", "disconnect", "driver", "spec", "stop_hardware",
                      "write_many", "reset", "self_test", "set_display", "_value",
-                     "identify", "identity_contains", "read_identity"):
+                     "identify", "identity_contains", "read_identity", "runtime",
+                     "runtime_services"):
             with self.subTest(name=name), self.assertDeclarationError("reserved"):
                 type("Example", (Device,), {"driver_class": FakeDriver, "identify": fake_identify,
                                             name: read_write()})

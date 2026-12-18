@@ -170,7 +170,7 @@ class Device:
 # instance attributes it sets, and the optional hooks.
 RESERVED_NAMES = frozenset(
     {name for name in vars(Device) if not name.startswith("__")}
-    | {"driver", "_driver_injected", "_device_spec", "write_many"}
+    | {"driver", "_driver_injected", "runtime", "_device_spec", "write_many"}
     | set(STANDARD_ACTIONS)
 )
 
