@@ -398,6 +398,46 @@ class RegistrationTests(QtCase):
         self.assertIn("declares int", str(caught.exception))
 
 
+class RuntimeServiceTests(QtCase):
+    """A declarative device that needs a shared runtime service gets it."""
+
+    def _config(self, driver):
+        return DeviceConfig(
+            id="visa_0",
+            driver=driver,
+            enabled=True,
+            connect_on_start=False,
+            connection={"address": "SIM::1"},
+            scan_channels=ChannelFilters(setters=None, getters=None),
+        )
+
+    def test_the_driver_is_built_with_the_shared_runtime(self):
+        reg = declarative_registration(
+            "bridge_visa", FIXTURE_MODULE, "VisaBridgeTestDevice", runtime_services=("visa",)
+        )
+        self.assertEqual(reg.runtime_services, ("visa",))
+        services = RuntimeServices()
+        self.addCleanup(services.shutdown)
+        adapter = DriverRegistry((reg,)).create(self._config("bridge_visa"), services)
+        widget = adapter.instance
+        self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
+        self.assertEqual(widget.runner.device.runtime, {"visa": services.visa})
+        self.assertIs(adapter.connect(), True)
+        self.assertIs(widget.runner.device.driver.visa, services.visa)
+
+    def test_runtime_services_must_match_the_device(self):
+        for device, listed in (("VisaBridgeTestDevice", ()), ("BridgeTestDevice", ("visa",))):
+            with self.subTest(device=device):
+                reg = declarative_registration(
+                    "bridge_visa", FIXTURE_MODULE, device, runtime_services=listed
+                )
+                services = RuntimeServices()
+                self.addCleanup(services.shutdown)
+                with self.assertRaises(DriverConstructionError) as caught:
+                    DriverRegistry((reg,)).create(self._config("bridge_visa"), services)
+                self.assertIn("runtime services", str(caught.exception))
+
+
 class DeviceManagerTests(QtCase):
     """The bridge behind the real DeviceManager and MainWindow."""
 
