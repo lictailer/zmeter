@@ -55,6 +55,7 @@ def declarative_registration(
     address_kind: str = "",
     address_hint: str = "",
     identity_contains: str = "",
+    runtime_services: tuple[str, ...] = (),
 ) -> DriverRegistration:
     """Registration of the declarative device ``module.class_name``.
 
@@ -64,12 +65,17 @@ def declarative_registration(
     must not import the device to build its configuration contract, and the
     factory checks that both agree. ``address_kind``, ``address_hint`` and
     ``identity_contains`` describe the address for the Device Manager
-    (ADR 005); see ``DriverConfigSpec``.
+    (ADR 005); see ``DriverConfigSpec``. ``runtime_services`` (such as
+    ``("visa",)``) repeats the device's ``runtime_services`` for the same
+    reason; the factory hands those shared services to the device and checks
+    that both agree.
     """
     if address_type not in (str, int):
         raise ValueError(f"address_type must be str or int, got {address_type!r}")
 
-    def create(device_name=None, event_bus=None, **_runtime_services):
+    runtime_services = tuple(runtime_services)
+
+    def create(device_name=None, event_bus=None, **services):
         """Build the device. ``device_name`` (the configured name, such as
         ``sim_device_0``) labels the Runner's events; ``event_bus`` is the
         Session's bus, shared by every device (ADR 005, decision 8). Without
@@ -85,10 +91,16 @@ def declarative_registration(
                 f"{driver_id}: the registration says the address is {address_type.__name__}, "
                 f"but {class_name} declares {declared.__name__}"
             )
+        if tuple(device_cls.runtime_services) != runtime_services:
+            raise TypeError(
+                f"{driver_id}: the registration lists runtime services {runtime_services!r}, "
+                f"but {class_name} declares {tuple(device_cls.runtime_services)!r}"
+            )
+        runtime = {name: services[name] for name in runtime_services}
         panel_cls = BridgeWidget if panel is None else _import(panel)
         if not (isinstance(panel_cls, type) and issubclass(panel_cls, BridgeWidget)):
             raise TypeError(f"{panel!r} is not a BridgeWidget subclass")
-        runner = Runner(device_cls(), name=device_name or driver_id, bus=event_bus)
+        runner = Runner(device_cls(runtime=runtime), name=device_name or driver_id, bus=event_bus)
         try:
             return panel_cls(runner)
         except BaseException:
@@ -125,5 +137,6 @@ def declarative_registration(
         terminate=lambda instance: instance.terminate_dev(),
         is_busy=lambda instance: instance.is_busy(),
         is_connected=lambda instance: instance.is_connected(),
+        runtime_services=runtime_services,
         accepts_context=True,
     )

@@ -11,6 +11,7 @@ module only describes the device.
 """
 
 import inspect
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import FunctionType, MappingProxyType
 from typing import Any, ClassVar
@@ -60,6 +61,7 @@ class DeviceSpec:
     snapshot: tuple[str, ...]
     identify: str | None = None
     identity_contains: str = ""
+    runtime_services: tuple[str, ...] = ()
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -99,6 +101,13 @@ class Device:
     * the optional standard actions ``reset()``, ``self_test()`` and
       ``set_display(on)``.
 
+    ``runtime_services`` names the shared runtime services the driver needs,
+    such as ``("visa",)`` for the application's shared VISA runtime. The
+    registration hands them to the device as ``runtime`` (a ``{name:
+    service}`` mapping), and the default ``connect`` passes them to
+    ``driver_class`` as keyword arguments. ``driver_class`` must still build
+    without them, for tests.
+
     A driver instance can be injected for tests: ``MyDevice(driver=fake)``.
     """
 
@@ -106,10 +115,12 @@ class Device:
     connection: ClassVar[Connection] = Connection()
     identify: ClassVar[Any] = None
     identity_contains: ClassVar[str] = ""
+    runtime_services: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self, driver: Any = None):
+    def __init__(self, driver: Any = None, *, runtime: Mapping[str, Any] | None = None):
         self.driver = driver
         self._driver_injected = driver is not None
+        self.runtime = dict(runtime or {})
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -126,7 +137,7 @@ class Device:
 
     def connect(self, address, timeout_s: float) -> None:
         if self.driver is None:
-            self.driver = self.driver_class()
+            self.driver = self.driver_class(**self.runtime)
         self.driver.connect(address, timeout_s)
 
     def disconnect(self) -> None:
@@ -303,24 +314,25 @@ def _build_spec(cls) -> DeviceSpec:
         elif isinstance(declaration, MultiParameter):
             _check_ref(where, "get", declaration.get, driver_class, 0)
 
-    # Ramp rates that name another parameter.
+    # Ramp rates and thresholds that name another parameter.
     for name, declaration in declarations.items():
         if not (isinstance(declaration, Parameter) and declaration.ramp is not None):
             continue
-        rate = declaration.ramp.rate
-        if not isinstance(rate, str):
-            continue
-        source = declarations.get(rate)
-        if (
-            rate == name
-            or not isinstance(source, Parameter)
-            or source.dtype not in NUMERIC_TYPES
-            or not source.is_readable
-        ):
-            raise DeclarationError(
-                f"{owner}.{name}: ramp rate {rate!r} must name another readable "
-                f"float or int parameter of this device"
-            )
+        for field in ("rate", "threshold"):
+            reference = getattr(declaration.ramp, field)
+            if not isinstance(reference, str):
+                continue
+            source = declarations.get(reference)
+            if (
+                reference == name
+                or not isinstance(source, Parameter)
+                or source.dtype not in NUMERIC_TYPES
+                or not source.is_readable
+            ):
+                raise DeclarationError(
+                    f"{owner}.{name}: ramp {field} {reference!r} must name another readable "
+                    f"float or int parameter of this device"
+                )
 
     # Actions take no arguments in phase 1; standard actions keep their signatures.
     for name, (func, _marker) in actions.items():
@@ -386,6 +398,15 @@ def _build_spec(cls) -> DeviceSpec:
         )
     if not isinstance(cls.identity_contains, str):
         raise DeclarationError(f"{owner}: identity_contains must be text")
+    services = cls.runtime_services
+    if not (
+        isinstance(services, tuple)
+        and all(isinstance(item, str) and item.isidentifier() for item in services)
+        and len(set(services)) == len(services)
+    ):
+        raise DeclarationError(
+            f"{owner}: runtime_services must be a tuple of distinct names, got {services!r}"
+        )
     has_stop_hardware = cls.stop_hardware is not Device.stop_hardware
     needs_stop = [
         name
@@ -435,4 +456,5 @@ def _build_spec(cls) -> DeviceSpec:
         snapshot=tuple(snapshot),
         identify=ident if isinstance(ident, str) else None,
         identity_contains=cls.identity_contains,
+        runtime_services=services,
     )

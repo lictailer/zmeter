@@ -287,6 +287,15 @@ class ValueTypeRuleTests(ErrorAssertions):
         with self.assertDeclarationError("interval"):
             Ramp(0.5, interval=0)
 
+    def test_ramp_threshold(self):
+        self.assertIsNone(Ramp(0.5).threshold)
+        self.assertEqual(Ramp(0.5, threshold=0).threshold, 0)
+        self.assertEqual(Ramp(0.5, threshold=0.25).threshold, 0.25)
+        Ramp(0.5, threshold="voltage_ramp_threshold")
+        for threshold in (-0.1, math.inf, math.nan, "not a name", True):
+            with self.subTest(threshold=threshold), self.assertDeclarationError("threshold"):
+                Ramp(0.5, threshold=threshold)
+
     def test_stable_fields(self):
         Stable(0.01, 0, 10)
         with self.assertDeclarationError("tolerance"):
@@ -463,6 +472,30 @@ class ClassValidationTests(ErrorAssertions):
         ]
         for attributes in cases:
             with self.subTest(attributes=sorted(attributes)), self.assertDeclarationError("ramp rate"):
+                declare(**attributes, **stop)
+
+    def test_runtime_services_are_a_tuple_of_names(self):
+        self.assertEqual(declare().spec().runtime_services, ())
+        self.assertEqual(declare(runtime_services=("visa",)).spec().runtime_services, ("visa",))
+        for services in (["visa"], ("visa", "visa"), ("not a name",), (1,)):
+            with self.subTest(services=services), self.assertDeclarationError("runtime_services"):
+                declare(runtime_services=services)
+
+    def test_ramp_threshold_can_name_another_readable_numeric_parameter(self):
+        stop = {"stop_hardware": lambda self: None}
+        declare(
+            rate=Parameter(float, get="get_rate"),
+            value=read_write(ramp=Ramp(1.0, threshold="rate")),
+            **stop,
+        )
+        cases = [
+            dict(value=read_write(ramp=Ramp(1.0, threshold="missing"))),
+            dict(value=read_write(ramp=Ramp(1.0, threshold="value"))),
+            dict(rate=read_write(get=None), value=read_write(ramp=Ramp(1.0, threshold="rate"))),
+            dict(rate=Parameter(bool, get="get_rate"), value=read_write(ramp=Ramp(1.0, threshold="rate"))),
+        ]
+        for attributes in cases:
+            with self.subTest(attributes=sorted(attributes)), self.assertDeclarationError("ramp threshold"):
                 declare(**attributes, **stop)
 
     def test_ramps_and_long_operations_need_stop_hardware(self):
