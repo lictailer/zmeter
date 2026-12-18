@@ -24,6 +24,10 @@ SOURCE_FUNCTIONS = tuple(MEASURE_OF_SOURCE)
 # One trigger, source value (read back) and measurement in one answer.
 READ_COMMAND = ':READ? "defbuffer1", SOUR, READ'
 
+# VISA timeout of one query. Shorter than the connect budget, so a query
+# without an answer fails inside the connect instead of after it.
+QUERY_TIMEOUT_S = 2.0
+
 COMMAND_SET_HELP = (
     "set the 2450's command set to SCPI on the front panel "
     "(MENU > System > Settings > Command Set > SCPI) and restart it"
@@ -69,7 +73,8 @@ class Keithley2450Driver:
         lease = self.visa.open_resource(f"keithley2450:{id(self):x}", address)
         try:
             instrument = lease.resource
-            instrument.timeout = max(1, int(round(float(timeout_s) * 1000)))
+            query_s = min(QUERY_TIMEOUT_S, max(0.1, float(timeout_s) / 2))
+            instrument.timeout = int(round(query_s * 1000))
             instrument.read_termination = "\n"
             instrument.write_termination = "\n"
             self._lease, self.instrument, self.address = lease, instrument, str(address)
@@ -89,12 +94,25 @@ class Keithley2450Driver:
             lease.close()
 
     def _check_command_set(self) -> None:
+        """``*IDN?`` first (every command set answers it), then ``*LANG?``."""
+        try:
+            identity = self.query("*IDN?")
+        except Exception as exc:
+            raise Keithley2450Error(
+                f"*IDN? got no answer ({type(exc).__name__}: {exc}); check the address, "
+                "the cable, and that no other program holds this instrument"
+            ) from exc
+        if "2450" not in identity:
+            hint = ""
+            if "2400" in identity:
+                hint = f"; if this is a 2450 in 2400 emulation, {COMMAND_SET_HELP}"
+            raise Keithley2450Error(f"*IDN? answered {identity!r}, not a 2450{hint}")
         try:
             language = self.query("*LANG?").strip().strip('"').upper()
         except Exception as exc:
             raise Keithley2450Error(
-                f"*LANG? got no usable answer ({type(exc).__name__}: {exc}); "
-                f"is this a 2450? If so, {COMMAND_SET_HELP}"
+                f"{identity} gave no usable answer to *LANG? ({type(exc).__name__}: {exc}); "
+                f"{COMMAND_SET_HELP}"
             ) from exc
         if language != "SCPI":
             raise Keithley2450Error(f"the command set is {language!r}; {COMMAND_SET_HELP}")

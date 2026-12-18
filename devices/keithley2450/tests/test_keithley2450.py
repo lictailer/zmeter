@@ -138,7 +138,24 @@ class WrongInstrumentTests(DeviceCase):
     def test_refused(self):
         result = self.runner.connect(ADDRESS, source="test")
         self.assertEqual(result.status, Status.FAILED)
-        self.assertIn("2450", result.reason)
+        self.assertIn("not a 2450", result.reason)
+        self.assertNotIn("*LANG?", self.instrument.commands())
+
+
+class EmulatingA2400Tests(DeviceCase):
+    """A 2450 in 2400 emulation answers *IDN? like a 2400."""
+
+    instrument_kwargs = {"idn": "KEITHLEY INSTRUMENTS INC.,MODEL 2400,1,1", "language": None}
+
+    def test_refused_with_the_front_panel_hint(self):
+        result = self.runner.connect(ADDRESS, source="test")
+        self.assertEqual(result.status, Status.FAILED)
+        self.assertIn("Command Set", result.reason)
+        self.assertEqual(writes(self.instrument.commands()), [])
+
+    def test_query_timeout_is_shorter_than_the_connect(self):
+        self.runner.connect(ADDRESS, source="test")
+        self.assertLessEqual(self.instrument.timeout, 2000)
 
 
 class RampTests(DeviceCase):
