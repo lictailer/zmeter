@@ -78,6 +78,7 @@ class Keithley2450Driver:
             instrument.read_termination = "\n"
             instrument.write_termination = "\n"
             self._lease, self.instrument, self.address = lease, instrument, str(address)
+            self._device_clear()
             self._check_command_set()
             self.read_source_function()
             self._match_measure_function()
@@ -92,6 +93,19 @@ class Keithley2450Driver:
         self.source_function = ""
         if lease is not None:
             lease.close()
+
+    def _device_clear(self) -> None:
+        """Device clear (GPIB SDC): drops a reply or a command left half done
+        by an earlier session, for example a query cut off by a disconnect.
+        It changes no setting and not the output. Interfaces without it are
+        skipped."""
+        clear = getattr(self.instrument, "clear", None)
+        if clear is None:
+            return
+        try:
+            clear()
+        except Exception:
+            pass
 
     def _check_command_set(self) -> None:
         """``*IDN?`` first (every command set answers it), then ``*LANG?``."""

@@ -17,7 +17,7 @@ The instrument must use its own SCPI command set: front panel MENU > System > Se
 ## What it never does
 
 - Never sends `*RST`, never changes a range, a source limit (current limit, voltage limit) or the output on its own. Set ranges and limits on the front panel.
-- Connect only reads (`*LANG?`, `*IDN?`, `:SOUR:FUNC?`, every panel value). The one exception: if the measure function does not match the source function, it writes `:SENS:FUNC` (source voltage measures current, source current measures voltage). Ranges are kept per function by the instrument.
+- Connect starts with a device clear (GPIB SDC: drops a reply left by an interrupted session, changes no setting), then only reads (`*IDN?`, `*LANG?`, `:SOUR:FUNC?`, every panel value). The one exception: if the measure function does not match the source function, it writes `:SENS:FUNC` (source voltage measures current, source current measures voltage). Ranges are kept per function by the instrument.
 - Disconnect and shutdown send nothing: the output stays on or off, at its level. There is no safe value.
 
 ## Declarations

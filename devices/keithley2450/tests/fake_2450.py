@@ -28,6 +28,9 @@ class Fake2450:
         self.errors = []
         self.log = []
         self.closed = False
+        # A reply left unread by an interrupted session: the next query
+        # fails until a device clear.
+        self.stale_reply = None
         self.timeout = None
         self.read_termination = None
         self.write_termination = None
@@ -43,10 +46,18 @@ class Fake2450:
     def query(self, command):
         with self._lock:
             self.log.append(command)
+            if self.stale_reply is not None:
+                raise OSError("VI_ERROR_IO: Could not perform operation because of I/O error.")
             return self._query(command.strip()) + "\n"
 
     def close(self):
         self.closed = True
+
+    def clear(self):
+        """Device clear: drops a pending reply; settings and output stay."""
+        with self._lock:
+            self.log.append("<device clear>")
+            self.stale_reply = None
 
     # Behaviour -------------------------------------------------------------
 

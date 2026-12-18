@@ -28,7 +28,11 @@ RANGE_OR_LIMIT_WRITES = ("RANG", "ILIM ", "VLIM ", ":PROT")
 
 
 def writes(commands):
-    return [c for c in commands if not c.rstrip().endswith("?") and "?" not in c.split(" ")[0]]
+    """Commands that can change a setting (not queries, not device clear)."""
+    return [
+        c for c in commands
+        if c != "<device clear>" and not c.rstrip().endswith("?") and "?" not in c.split(" ")[0]
+    ]
 
 
 class DeviceCase(unittest.TestCase):
@@ -109,6 +113,18 @@ class ConnectTests(DeviceCase):
         self.connect()
         self.assertTrue(self.runner.shutdown(WAIT_S))
         self.assertEqual(writes(self.instrument.commands()), [])
+        self.assertTrue(self.instrument.output)
+
+
+class InterruptedSessionTests(DeviceCase):
+    """A query cut off by a disconnect left a reply in the instrument."""
+
+    def test_connect_clears_the_device_first(self):
+        self.instrument.output = True
+        self.instrument.stale_reply = "1.0E+00,2.0E-09"
+        result = self.runner.connect(ADDRESS, source="test")
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(self.instrument.commands()[0], "<device clear>")
         self.assertTrue(self.instrument.output)
 
 
