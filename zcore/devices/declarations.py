@@ -180,10 +180,16 @@ class Choice:
 class Ramp:
     """Stepped write. ``rate`` is in parameter units per second, either a
     number or the name of another (readable, numeric) parameter of the same
-    device; ``interval`` is the time between steps in seconds."""
+    device; ``interval`` is the time between steps in seconds.
+
+    ``threshold`` (optional) is a distance in parameter units, a number or the
+    name of another readable numeric parameter, like ``rate``. A write whose
+    distance from the read start value is at most the threshold is one write,
+    without steps. ``None`` (the default) and ``0`` always step."""
 
     rate: float | str
     interval: float = 0.05
+    threshold: float | str | None = None
 
     def __post_init__(self):
         owner = "Ramp"
@@ -192,6 +198,10 @@ class Ramp:
         else:
             _check_positive(owner, "rate", self.rate)
         _check_positive(owner, "interval", self.interval)
+        if isinstance(self.threshold, str):
+            _check_name(owner, "threshold", self.threshold)
+        else:
+            _check_positive(owner, "threshold", self.threshold, allow_none=True, allow_zero=True)
 
 
 @dataclass(frozen=True)
@@ -467,16 +477,23 @@ class MultiParameter:
     scan readout named after the component itself, so component names share
     the device's name space. ``unit`` is one unit for all components or a
     mapping ``{component: unit}``; it is stored as ``(component, unit)``
-    pairs when given as a mapping.
+    pairs when given as a mapping. ``group`` and ``order`` place its row in
+    the panel, like a ``Parameter``'s.
     """
 
     components: Any
     _: KW_ONLY
     get: Ref
     unit: Any = None
+    group: str | None = None
+    order: int | None = None
 
     def __post_init__(self):
         owner = "MultiParameter"
+        if self.group is not None and not isinstance(self.group, str):
+            raise DeclarationError(f"{owner}: group must be a string or None, got {self.group!r}")
+        if self.order is not None and not (isinstance(self.order, int) and not isinstance(self.order, bool)):
+            raise DeclarationError(f"{owner}: order must be an int or None, got {self.order!r}")
         components = _names(owner, "components", self.components)
         if not components:
             raise DeclarationError(f"{owner}: components must not be empty")
