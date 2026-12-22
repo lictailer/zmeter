@@ -9,17 +9,17 @@ Two modes, chosen on the panel (``source_mode``):
   channel; the same ``voltage`` and ``current`` readouts.
 
 A scan write to the source of the other mode is refused with an error. Both
-sources always ramp (2 steps per second). A ramp first reads the programmed
+sources always ramp (20 steps per second). A ramp first reads the programmed
 level and the source function from the instrument, so a change made on the
 front panel is the start point. A move within the ramp threshold of that
 start is one write. Ramp rates and thresholds are panel settings, kept per
 VISA address in ``config/keithley2450.json``.
 
 Connect initializes the instrument when it differs (current limit 100 nA,
-voltage limit 21 V, source delay auto, readback on, backlight on, output on;
-see ``Keithley2450Driver.initialize``). The device never changes a range and
-never resets the instrument; disconnect and shutdown leave the output and its
-level unchanged (there is no safe value).
+voltage limit 21 V, source delay auto, readback on, backlight on, fixed 1 uA
+current range, output on; see ``Keithley2450Driver.initialize``). The device
+changes no other range and never resets the instrument; disconnect and shutdown
+leave the output and its level unchanged (there is no safe value).
 
 Panel: Connection, Source, Measurement (the voltage and current readings),
 Settings (NPLC and the ramp settings).
@@ -41,7 +41,7 @@ from .driver import Keithley2450Driver
 # on the front panel; these only refuse values the instrument cannot source.
 VOLTAGE_LIMITS = (-210.0, 210.0)
 CURRENT_LIMITS = (-1.05, 1.05)
-RAMP_INTERVAL_S = 0.5  # 2 steps per second (a level change can take 0.4 s)
+RAMP_INTERVAL_S = 0.05  # 20 steps per second (a level change takes 18 ms on the 1 uA range)
 
 SETTINGS_PATH = Path("config") / "keithley2450.json"
 DEFAULT_SETTINGS = {

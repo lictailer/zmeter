@@ -3,11 +3,12 @@
 The driver speaks the 2450's own SCPI command set (not the 2400 emulation).
 At connect it initializes the instrument (``initialize``): current limit
 100 nA, voltage limit 21 V, source delay auto, source readback on, display
-backlight on, then the output on. Each setting is read first and written only
-when it differs, so a 2450 that is already set up gets no write. It also
-matches the measure function to the source function (source voltage measures
-current, source current measures voltage). It never sends ``*RST`` and never
-changes a range; disconnect sends nothing, so the output stays as it is.
+backlight on, fixed 1 uA current measure range, then the output on. Each
+setting is read first and written only when it differs, so a 2450 that is
+already set up gets no write. It also matches the measure function to the
+source function (source voltage measures current, source current measures
+voltage). It never sends ``*RST`` and changes no other range; disconnect sends
+nothing, so the output stays as it is.
 
 The VISA session comes from the shared ``VisaRuntime`` (``visa``), so the
 application keeps one ``ResourceManager``.
@@ -27,6 +28,7 @@ READ_COMMAND = ':READ? "defbuffer1", SOUR, READ'
 
 # Written at connect when the instrument differs (like sm's K2450 setup).
 CURRENT_LIMIT_A = 100e-9  # while sourcing voltage
+CURRENT_RANGE_A = 1e-6  # fixed measure range: 18 ms per level change (100 nA: 0.4 s)
 VOLTAGE_LIMIT_V = 21.0  # while sourcing current
 BACKLIGHT_ON = "ON50"  # used only when the backlight is off
 
@@ -126,11 +128,11 @@ class Keithley2450Driver:
             pass
 
     def initialize(self) -> list[str]:
-        """Limits, source delay, readback and backlight as ZMeter expects
-        them, then the output on. Reads each first and writes only what
-        differs; the limits are set before the output turns on. The output
-        turns on at the programmed level, which is not changed. Returns the
-        commands written."""
+        """Limits, source delay, readback, backlight and current range as
+        ZMeter expects them, then the output on. Reads each first and writes
+        only what differs; the limits are set before the output turns on. The
+        output turns on at the programmed level, which is not changed. Returns
+        the commands written."""
         written = []
 
         def ensure(query, wanted, command):
@@ -148,6 +150,8 @@ class Keithley2450Driver:
             ensure(f":SOUR:{function}:READ:BACK?", _is_on, f":SOUR:{function}:READ:BACK ON")
         ensure(":DISP:LIGH:STAT?", lambda text: text.strip().upper().startswith("ON"),
                f":DISP:LIGH:STAT {BACKLIGHT_ON}")
+        ensure(":SENS:CURR:RANG:AUTO?", lambda text: not _is_on(text), ":SENS:CURR:RANG:AUTO OFF")
+        ensure(":SENS:CURR:RANG?", close_to(CURRENT_RANGE_A), f":SENS:CURR:RANG {CURRENT_RANGE_A:g}")
         ensure(":OUTP?", _is_on, ":OUTP ON")
         return written
 

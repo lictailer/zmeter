@@ -17,8 +17,9 @@ The instrument must use its own SCPI command set: front panel MENU > System > Se
 ## Connect, disconnect
 
 - Connect starts with a device clear (GPIB SDC: drops a reply left by an interrupted session, changes no setting), checks `*IDN?` and `*LANG?`, and matches the measure function to the source function (source voltage measures current, source current measures voltage).
-- Then it initializes the instrument, like sm's K2450 setup. Each setting is read first and written only when it differs, so a 2450 that is already set up with the output on gets no write: current limit 100 nA (`:SOUR:VOLT:ILIM`), voltage limit 21 V (`:SOUR:CURR:VLIM`), source delay auto and source readback on (both functions), display backlight on (`ON50` if it was off), and last the output on. The output turns on at the programmed level, which connect does not change.
-- Never sends `*RST` and never changes a range: set ranges on the front panel. The fixed 100 nA current range makes each level change take about 0.4 s (lab test 2026-12-18; 18 ms on the 1 uA range).
+- Then it initializes the instrument, like sm's K2450 setup. Each setting is read first and written only when it differs, so a 2450 that is already set up with the output on gets no write: current limit 100 nA (`:SOUR:VOLT:ILIM`), voltage limit 21 V (`:SOUR:CURR:VLIM`), source delay auto and source readback on (both functions), display backlight on (`ON50` if it was off), current measure range fixed at 1 uA (`:SENS:CURR:RANG:AUTO OFF`, `:SENS:CURR:RANG`), and last the output on. The output turns on at the programmed level, which connect does not change.
+- The 1 uA range is there for speed: a level change takes 18 ms on it and about 0.4 s on the fixed 100 nA range (lab test 2026-12-18), at the cost of a coarser current reading. A range set on the front panel after connect stays until the next connect; on the 100 nA range the 2450 falls behind the 20 Hz ramp steps and finishes a ramp after ZMeter reports it done.
+- Never sends `*RST` and changes no other range.
 - Disconnect and shutdown send nothing: the output stays on or off, at its level. There is no safe value.
 
 ## Declarations
@@ -38,7 +39,7 @@ Panel groups, top to bottom: Connection, Source, Measurement, Settings.
 
 ## Ramps
 
-The Runner ramps both sources: 2 steps per second, each step at most `rate x 0.5 s` (a level change can take 0.4 s inside the 2450, so faster steps would queue up). Before the first step it reads the source function and the programmed level from the instrument. When the target is within the ramp threshold of that level, it is one write and no wait. With the defaults (1 V/s, 0.5 V) a scan step of 0.02 V costs `:SOUR:FUNC?`, `:SOUR:VOLT?` and one `:SOUR:VOLT` write; a 2 V move takes 2 s in 0.5 V steps. A threshold of 0 always ramps. A ramp is stopped by the panel's Stop or a scan Stop; nothing is sent then, so the output stays at the last step.
+The Runner ramps both sources: 20 steps per second, each step at most `rate x 0.05 s` (a level change takes 18 ms inside the 2450 on the 1 uA range). Before the first step it reads the source function and the programmed level from the instrument. When the target is within the ramp threshold of that level, it is one write and no wait. With the defaults (1 V/s, 0.5 V) a scan step of 0.02 V costs `:SOUR:FUNC?`, `:SOUR:VOLT?` and one `:SOUR:VOLT` write; a 2 V move takes 2 s in 0.05 V steps. A threshold of 0 always ramps. A ramp is stopped by the panel's Stop or a scan Stop; nothing is sent then, so the output stays at the last step.
 
 ## Saved settings
 

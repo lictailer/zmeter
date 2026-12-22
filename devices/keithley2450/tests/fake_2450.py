@@ -27,6 +27,8 @@ class Fake2450:
         self.delay_auto = {"VOLT": True, "CURR": True}
         self.readback = {"VOLT": True, "CURR": True}
         self.backlight = "ON50"
+        self.current_range = 1e-6
+        self.current_range_auto = False
         self.tripped = False
         self.resistance = 1e6  # ohm, for the simulated measurement
         self.errors = []
@@ -88,6 +90,11 @@ class Fake2450:
             self.delay_auto[head.split(":")[2]] = argument.strip().upper() in ("ON", "1")
         elif head in (":SOUR:VOLT:READ:BACK", ":SOUR:CURR:READ:BACK"):
             self.readback[head.split(":")[2]] = argument.strip().upper() in ("ON", "1")
+        elif head == ":SENS:CURR:RANG":
+            self.current_range = float(argument)
+            self.current_range_auto = False
+        elif head == ":SENS:CURR:RANG:AUTO":
+            self.current_range_auto = argument.strip().upper() in ("ON", "1")
         elif head == ":DISP:LIGH:STAT":
             self.backlight = argument.strip().upper()
         else:
@@ -123,6 +130,10 @@ class Fake2450:
             return "1" if self.delay_auto[upper.split(":")[2]] else "0"
         if upper in (":SOUR:VOLT:READ:BACK?", ":SOUR:CURR:READ:BACK?"):
             return "1" if self.readback[upper.split(":")[2]] else "0"
+        if upper == ":SENS:CURR:RANG?":
+            return f"{self.current_range:.6E}"
+        if upper == ":SENS:CURR:RANG:AUTO?":
+            return "1" if self.current_range_auto else "0"
         if upper == ":DISP:LIGH:STAT?":
             return self.backlight
         if upper == ":SYST:ERR:COUN?":
