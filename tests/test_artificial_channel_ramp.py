@@ -20,6 +20,7 @@ from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
 from core.mainWindow import MainWindow
 from core.scan_logic import ScanLogic
+from tests.fake_channel_service import FakeChannelService
 
 
 IDENTITY_COORDINATES = (
@@ -429,9 +430,7 @@ class ScanAbortTests(unittest.TestCase):
         calls = []
 
         class ArtificialChannel:
-            @staticmethod
-            def has_artificial_channel(_channel):
-                return True
+            artificial_channels = ()
 
             @staticmethod
             def set_channel_value(channel, _value, is_scan_write=False):
@@ -439,8 +438,9 @@ class ScanAbortTests(unittest.TestCase):
                 return {"aborted": True}
 
         scan_logic = SimpleNamespace(
-            main_window=SimpleNamespace(artificial_channel_logic=ArtificialChannel()),
+            channels=FakeChannelService((), artificial=ArtificialChannel()),
             received_stop=False,
+            _point_channel=ScanLogic._point_channel,
         )
 
         ScanLogic.write_single_device_all_channels(

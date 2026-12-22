@@ -18,6 +18,9 @@ Rules:
    imports nothing from ``core``, ``zui``, ``PyQt6`` or another device package.
    Its ``tests/`` directory is exempt, because tests may use Qt and the
    bridge.
+6. ``core/scan_logic.py`` reaches devices only through the channel service
+   (ADR 006, phase 2 PR 12): it names no ``main_window`` or ``equips`` and
+   does not import ``core.mainWindow``.
 """
 
 import ast
@@ -242,6 +245,33 @@ def check_registry_source(source, rel_path=REGISTRY_PATH):
     return problems
 
 
+SCAN_LOGIC_PATH = Path("core/scan_logic.py")
+SCAN_LOGIC_FORBIDDEN_NAMES = ("main_window", "equips")
+SCAN_LOGIC_FORBIDDEN_IMPORTS = ("core.mainWindow",)
+
+
+def check_scan_logic_source(source, rel_path=SCAN_LOGIC_PATH):
+    """Rule 6: the scan engine does not reach the main window."""
+    tree = _parse(source)
+    problems = []
+    for node in ast.walk(tree):
+        name = None
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.Attribute):
+            name = node.attr
+        elif isinstance(node, ast.arg):
+            name = node.arg
+        elif isinstance(node, ast.keyword):
+            name = node.arg
+        if name in SCAN_LOGIC_FORBIDDEN_NAMES:
+            problems.append(f"{rel_path}:{node.lineno}: names {name!r}")
+    for lineno, level, module, _names in _iter_imports(tree, top_level_only=False):
+        if level == 0 and module and _matches(module, SCAN_LOGIC_FORBIDDEN_IMPORTS):
+            problems.append(f"{rel_path}:{lineno}: imports {module}")
+    return problems
+
+
 def _python_files(subdir):
     root = REPO_ROOT / subdir
     if not root.is_dir():
@@ -298,6 +328,10 @@ class LayeringRulesOnRepository(unittest.TestCase):
         path = REPO_ROOT / REGISTRY_PATH
         self.assertEqual(check_registry_source(path.read_text(encoding="utf-8")), [])
 
+    def test_scan_logic_reaches_devices_only_through_the_channel_service(self):
+        path = REPO_ROOT / SCAN_LOGIC_PATH
+        self.assertEqual(check_scan_logic_source(path.read_text(encoding="utf-8")), [])
+
     def test_new_packages_exist(self):
         for name in ("zcore/__init__.py", "zcore/data/__init__.py", "zui/__init__.py"):
             self.assertTrue((REPO_ROOT / name).is_file(), name)
@@ -311,6 +345,17 @@ class LayeringRulesDetectViolations(unittest.TestCase):
 
     def vendor(self, source, path="core/mod.py"):
         return check_top_level_vendor_source(source, path)
+
+    def test_scan_logic_forbidden_names_and_imports(self):
+        check = check_scan_logic_source
+        self.assertEqual(len(check("x = self.main_window.write_info(1, 'a')\n")), 1)
+        self.assertEqual(len(check("def f(main_window=None):\n    pass\n")), 1)
+        self.assertEqual(len(check("ScanLogic(main_window=w)\n")), 1)
+        self.assertEqual(len(check("for e in equips: pass\n")), 1)
+        self.assertEqual(len(check("from core.mainWindow import MainWindow\n")), 1)
+        self.assertEqual(len(check("def f():\n    import core.mainWindow\n")), 1)
+        self.assertEqual(check("self.channels.write(c, 1.0)\n"), [])
+        self.assertEqual(check("text = 'main_window'\n"), [])
 
     def test_zcore_forbidden_absolute_imports(self):
         for line in (

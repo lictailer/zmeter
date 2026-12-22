@@ -62,6 +62,8 @@ For each invocation of a level:
 11. Update indices, progress, remaining-time estimate, and hourly autosave trigger.
 12. After all points, execute `manual_set_after` in list order and reset the level index.
 
+`ScanLogic` makes every write and read of steps 1 to 12 through the channel service it is given (`ScanLogic(channels=...)`, phase 2 PR 12, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)); it holds no main window. A grouped point channel is named by `ChannelId` (the device list's longest matching name), and a point is sent to the artificial channel logic when its device is `artificial_channel`. Before PR 12 the bare channel name decided, so a physical channel named like an artificial channel (for example `lockin_E` while `E` is artificial) was sent to the artificial channel logic; that is fixed. Manual before/after writes keep the full-name label rule of `write_info()`. The two skip flags of step 4 live behind the service (`virtual_refusal_pending()`, `consume_scan_limit_refusal()`, `reset_scan_refusals()`) until phase 2 PRs 14 and 16 replace them with per-point write results.
+
 Any write, read, or manual-action exception becomes a runtime error containing operation, level, indices, channel, optional value, and original cause. The scan stops through the worker's `finally` cleanup and reports the error to the UI.
 
 ## Getter forms

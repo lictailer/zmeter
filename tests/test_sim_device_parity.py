@@ -144,7 +144,7 @@ class TwoDeviceWindowCase(unittest.TestCase):
             f"{label}_channel_A", values, [f"{label}_{name}" for name in getters]
         )
         levels = sync_fixed_levels(levels, self.window.array_catalog).levels
-        logic = ScanLogic(main_window=self.window)
+        logic = ScanLogic(channels=self.window.channel_service)
         errors = []
         logic.sig_scan_error.connect(errors.append)
         logic.initialize_scan_data({"levels": levels})

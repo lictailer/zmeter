@@ -33,6 +33,7 @@ from core.channel_check import level_problems
 from zcore.channels.value_record import ChannelValueRecord
 from core.scan_logic import ScanLogic
 from devices.mockDevice.mock_device_logic import MockDeviceLogic
+from tests.fake_channel_service import FakeChannelService
 from tests.simulated_devices import connected_logic
 
 
@@ -254,10 +255,6 @@ class _NoArtificial:
         return skip
 
     @staticmethod
-    def has_artificial_channel(_channel):
-        return False
-
-    @staticmethod
     def reset_skip_next_scan_read():
         return None
 
@@ -271,6 +268,12 @@ class DeviceArrayMainWindow:
         self.artificial_channel_logic = _NoArtificial(skip_values)
         self.reads = []
         self.on_read = None
+
+    @property
+    def channel_service(self):
+        return FakeChannelService(
+            self.equips, self.write_info, self.read_info, artificial=self.artificial_channel_logic
+        )
 
     def write_info(self, value, channel):
         if value in self.artificial_channel_logic.skip_values:
@@ -310,7 +313,7 @@ class ArrayEngineTests(unittest.TestCase):
         return DeviceArrayMainWindow(logic, skip_values)
 
     def run_scan(self, main_window, config):
-        logic = ScanLogic(main_window=main_window)
+        logic = ScanLogic(channels=main_window.channel_service)
         emitted = []
         logic.sig_new_data.connect(lambda payload: emitted.append(copy.deepcopy(payload[2])))
         errors = []
@@ -368,7 +371,7 @@ class ArrayEngineTests(unittest.TestCase):
     def test_stop_during_a_block_stores_nothing(self):
         window = self.make_window()
         config = engine_config(window, ["dev_spectrum"])
-        logic = ScanLogic(main_window=window)
+        logic = ScanLogic(channels=window.channel_service)
         logic.initialize_scan_data(config)
 
         def stop_on_second(channel):

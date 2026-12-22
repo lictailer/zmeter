@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from tests.fake_channel_service import COMPENSATED_GROUPS, FakeChannelService
 from zcore.channels.value_record import ChannelValueRecord
 from core.shift_compensation.logic import (
     SOURCE_GROUP,
@@ -29,19 +30,6 @@ def g_y(angle):
     return -0.015 * np.cos(2 * np.pi * np.asarray(angle, dtype=float) / 180.0 - 1.1)
 
 
-class FakeArtificialChannelLogic:
-    artificial_channels = ()
-
-    def has_artificial_channel(self, _channel):
-        return False
-
-    def consume_skip_read_for_scan(self):
-        return False
-
-    def reset_skip_next_scan_read(self):
-        return None
-
-
 class FakeLab:
     SETTERS = ("rot_angle", "daq_AO0", "daq_AO1")
     GETTERS = ("rot_angle", "daq_AI0", "daq_AI1", "spot_x", "spot_y")
@@ -54,8 +42,15 @@ class FakeLab:
         self.reads: list[str] = []
         self.denied: dict[str, tuple[float, float]] = {}
         self.equips = {"rot": object(), "daq": object(), "spot": object()}
-        self.artificial_channel_logic = FakeArtificialChannelLogic()
         self.channel_value_record = ChannelValueRecord()
+        # Like MainWindow: write_info / read_info go through the channel
+        # service, which skips NaN and keeps the value record.
+        self.channel_service = FakeChannelService(
+            tuple(self.equips) + COMPENSATED_GROUPS,
+            self._device_write,
+            self._device_read,
+            record=self.channel_value_record,
+        )
         self.shift_compensation_logic = ShiftCompensationLogic(
             write_channel=self.write_info,
             read_channel=self.read_info,
@@ -69,9 +64,14 @@ class FakeLab:
 
     # MainWindow.write_info / read_info stand-ins -----------------------
     def write_info(self, value, channel):
+        return self.channel_service.write(channel, value).written
+
+    def read_info(self, channel):
+        return self.channel_service.read(channel)
+
+    # the devices behind the service -------------------------------------
+    def _device_write(self, value, channel):
         value = float(value)
-        if math.isnan(value):
-            return False
         if channel.startswith(f"{SOURCE_GROUP}_"):
             ok = self.logic.write_source(channel[len(SOURCE_GROUP) + 1:], value)
         elif channel.startswith(f"{TARGET_GROUP}_"):
@@ -85,11 +85,9 @@ class FakeLab:
             self.values[channel] = value
             self.writes.append((channel, value))
             ok = True
-        if ok:
-            self.channel_value_record.record_write(channel, value)
         return ok
 
-    def read_info(self, channel):
+    def _device_read(self, channel):
         if channel.startswith(f"{SOURCE_GROUP}_"):
             value = self.logic.read_source(channel[len(SOURCE_GROUP) + 1:])
         elif channel.startswith(f"{TARGET_GROUP}_"):
@@ -97,7 +95,6 @@ class FakeLab:
         else:
             self.reads.append(channel)
             value = self._physical_read(channel)
-        self.channel_value_record.record_read(channel, value)
         return value
 
     def _noise(self):

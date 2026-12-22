@@ -1,11 +1,16 @@
 """Channel service (ADR 006, section 5).
 
-The one place where channels are read and written. Phase 2 PR 11 moves the
+The one place where channels are read and written. Phase 2 PR 11 moved the
 body of ``MainWindow.write_info`` and ``read_info`` here unchanged: the NaN
 skip, the device lookup by the first-match rule, the scan-range check, the
-scan-range refusal flag (consumed by the scan engine after the writes of each
-point; ADR 006 section 8) and the value record. The main window's methods of
+scan-range refusal flag and the value record. The main window's methods of
 the same names forward to it.
+
+Since phase 2 PR 12 the scan engine reads and writes only through this
+service. Its sweep-point writes and reads carry ``scan_point=True``: those of
+the artificial channel go to the artificial channel provider. The scan engine
+reads both skip flags of ADR 006 section 8 here: the scan-range refusal flag
+(consumed after the writes of each point) and the artificial channel's flag.
 
 Qt-free; callbacks are plain callables.
 """
@@ -17,7 +22,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 
 from .ids import ChannelId
-from .providers import LegacyProvider
+from .providers import ArtificialScanProvider, LegacyProvider
 from .results import OUTSIDE_SCAN_LIMIT, WriteResult, WriteSource
 from .value_record import ChannelValueRecord
 
@@ -56,16 +61,44 @@ class ChannelService:
         self._on_scan_limit_refusal = on_scan_limit_refusal
         self._lock = threading.Lock()
         self._scan_limit_refused = False
+        self._artificial: ArtificialScanProvider | None = None
+
+    def set_artificial_provider(self, provider: ArtificialScanProvider | None) -> None:
+        """Route sweep-point writes and reads of the artificial channel to
+        ``provider`` (phase 2 PR 12; replaced by the virtual channel of PR 14)."""
+        self._artificial = provider
+
+    def _point_provider(self, channel, scan_point):
+        provider = self._artificial
+        if (
+            scan_point
+            and provider is not None
+            and isinstance(channel, ChannelId)
+            and channel.device == provider.device
+        ):
+            return provider
+        return None
 
     # --- single channel ------------------------------------------------
 
-    def write(self, channel: ChannelId | str, value, source: WriteSource = WriteSource.SCAN) -> WriteResult:
+    def write(
+        self,
+        channel: ChannelId | str,
+        value,
+        source: WriteSource = WriteSource.SCAN,
+        *,
+        scan_point: bool = False,
+    ) -> WriteResult:
         """Write ``value``. Returns the ``WriteResult``; raises ``KeyError``
-        for an unknown channel and whatever the device raises."""
+        for an unknown channel and whatever the device raises.
+        ``scan_point`` marks a write of a sweep point of a scan."""
         source = WriteSource(source)
         full = _full(channel)
         if is_nan(value):
             return WriteResult.skipped(full, value, source)
+        point_provider = self._point_provider(channel, scan_point)
+        if point_provider is not None:
+            return point_provider.write_point(channel.name, value, source)
         if isinstance(channel, ChannelId):
             device, name = channel.device, channel.name
         else:
@@ -90,11 +123,15 @@ class ChannelService:
         self.record.record_write(full, value)
         return WriteResult.ok(full, value, source)
 
-    def read(self, channel: ChannelId | str):
-        """Read one channel. The name ``none`` reads NaN (an empty readout)."""
+    def read(self, channel: ChannelId | str, *, scan_point: bool = False):
+        """Read one channel. The name ``none`` reads NaN (an empty readout).
+        ``scan_point`` marks a readout of a sweep point of a scan."""
         full = _full(channel)
         if full == "none":
             return math.nan
+        point_provider = self._point_provider(channel, scan_point)
+        if point_provider is not None:
+            return point_provider.read_point(channel.name)
         if isinstance(channel, ChannelId):
             device, name = channel.device, channel.name
         else:
@@ -109,14 +146,21 @@ class ChannelService:
     # --- several channels ------------------------------------------------
 
     def write_many(
-        self, values: Mapping[ChannelId | str, object], source: WriteSource = WriteSource.SCAN
+        self,
+        values: Mapping[ChannelId | str, object],
+        source: WriteSource = WriteSource.SCAN,
+        *,
+        scan_point: bool = False,
     ) -> dict[str, WriteResult]:
         """Write each value in order; returns ``{full name: WriteResult}``."""
-        return {_full(channel): self.write(channel, value, source) for channel, value in values.items()}
+        return {
+            _full(channel): self.write(channel, value, source, scan_point=scan_point)
+            for channel, value in values.items()
+        }
 
-    def read_many(self, channels: Iterable[ChannelId | str]) -> dict[str, object]:
+    def read_many(self, channels: Iterable[ChannelId | str], *, scan_point: bool = False) -> dict[str, object]:
         """Read each channel in order; returns ``{full name: value}``."""
-        return {_full(channel): self.read(channel) for channel in channels}
+        return {_full(channel): self.read(channel, scan_point=scan_point) for channel in channels}
 
     # --- the scan-range refusal flag (ADR 006 section 8) ----------------
 
@@ -135,10 +179,36 @@ class ChannelService:
         with self._lock:
             self._scan_limit_refused = False
 
+    def virtual_refusal_pending(self) -> bool:
+        """The artificial channel's skip flag (not consumed by reading it)."""
+        provider = self._artificial
+        return provider is not None and provider.refusal_pending()
+
+    def reset_scan_refusals(self) -> None:
+        """Clear both skip flags, at scan start and end."""
+        self.reset_scan_limit_refusal()
+        if self._artificial is not None:
+            self._artificial.reset()
+
     # --- catalog ---------------------------------------------------------
 
     def devices(self) -> tuple[str, ...]:
-        return self._provider.devices()
+        """Every device name a full channel name may start with."""
+        names = dict.fromkeys(self._provider.devices())
+        if self._artificial is not None:
+            names[self._artificial.device] = None
+        return tuple(names)
+
+    def channel_id(self, full: str) -> ChannelId:
+        """Parse a full name against ``devices()``, longest device name
+        first. Raises ``UnknownChannelError`` (a ``KeyError``)."""
+        return ChannelId.parse(full, self.devices())
+
+    def coupled_groups(self) -> tuple[frozenset[ChannelId], ...]:
+        """Channels that form one point together (the artificial pair)."""
+        if self._artificial is None:
+            return ()
+        return self._artificial.coupled_groups()
 
 
 def _full(channel: ChannelId | str) -> str:
