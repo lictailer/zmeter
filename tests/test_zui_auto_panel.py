@@ -15,7 +15,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pyqtgraph as pg
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 from zcore.devices import (
     ArrayParameter,
@@ -38,7 +38,7 @@ from zcore.events import (
 )
 from zcore.results import Result
 from zcore.runner import DeviceState, Operation, ResultFuture, Runner, Source, StopReport
-from zui.auto_panel import AutoPanel
+from zui.auto_panel import AutoPanel, _FloatSpinBox
 from zui.event_bridge import QtEventBridge
 
 WAIT_S = 5.0
@@ -420,6 +420,41 @@ class WidgetMappingTests(PanelTestCase):
         # Events for a hidden parameter are ignored.
         self.runner.bus.publish(ValueChanged("demo_0", "secret", 3.0, "poll"))
         self.flush()
+
+
+class FloatEditorTests(QtTestCase):
+    """Float editors show significant digits and accept scientific notation,
+    so values far below 1e-6 (currents) can be shown and entered."""
+
+    def spin(self, unit="A", low=-1.05, high=1.05):
+        spin = _FloatSpinBox()
+        spin.setRange(low, high)
+        spin.setSuffix(f" {unit}")
+        self.addCleanup(spin.deleteLater)
+        return spin
+
+    def test_small_values_are_shown(self):
+        spin = self.spin()
+        spin.setValue(2.5e-7)
+        self.assertEqual(spin.value(), 2.5e-7)
+        self.assertEqual(spin.text(), "2.5e-07 A")
+        spin.setValue(0.75)
+        self.assertEqual(spin.text(), "0.75 A")
+
+    def test_scientific_text_is_accepted(self):
+        spin = self.spin()
+        acceptable = QtGui.QValidator.State.Acceptable
+        self.assertEqual(spin.validate("1e-9 A", 0)[0], acceptable)
+        self.assertEqual(spin.valueFromText("1e-9 A"), 1e-9)
+        self.assertEqual(spin.validate("1e-", 0)[0], QtGui.QValidator.State.Intermediate)
+        self.assertEqual(spin.validate("abc", 0)[0], QtGui.QValidator.State.Invalid)
+        self.assertNotEqual(spin.validate("5 A", 0)[0], acceptable)  # above the limit
+
+    def test_an_arrow_step_is_never_a_whole_unit_from_a_small_value(self):
+        spin = self.spin()
+        spin.setValue(2.5e-7)
+        spin.stepBy(1)
+        self.assertLess(spin.value(), 1e-6)
 
 
 class AsynchronousCallTests(PanelTestCase):

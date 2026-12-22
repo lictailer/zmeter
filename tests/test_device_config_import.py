@@ -165,7 +165,7 @@ class RegistrationMetadataTests(unittest.TestCase):
     def test_address_kinds_of_the_device_manager_plan(self):
         specs = build_default_registry().config_specs
         expected = {
-            "visa": {"sr860", "sr830", "keithley24xx", "pem100", "sp150", "hp34401a"},
+            "visa": {"sr860", "sr830", "keithley24xx", "keithley2450", "pem100", "sp150", "hp34401a"},
             "com_port": {"mc2000b", "spectraphysicsx3_laser", "arduino_steppers", "nema11_stepper", "breakout_4x8"},
             "ni_device": {"nidaq", "ni6423"},
             "kinesis_serial": {"k10cr1", "bbd30x"},
@@ -176,8 +176,11 @@ class RegistrationMetadataTests(unittest.TestCase):
             self.assertEqual({d for d, spec in specs.items() if spec.address_kind == kind}, drivers, kind)
 
     def test_identity_texts_wait_for_the_lab_search_log(self):
+        # keithley2450 is new: its identity ("MODEL 2450") comes from the
+        # 2450 manual, and its Runner refuses any other instrument.
+        known = {"keithley2450": "2450"}
         for driver_id, spec in build_default_registry().config_specs.items():
-            self.assertEqual(spec.identity_contains, "", driver_id)
+            self.assertEqual(spec.identity_contains, known.get(driver_id, ""), driver_id)
 
     def test_search_filters_narrow_kinesis_and_ni_results(self):
         specs = build_default_registry().config_specs

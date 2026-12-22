@@ -61,7 +61,7 @@ from typing import Any, Callable
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 from zcore.devices import Choice, Unlimited
 from zcore.events import (
@@ -89,7 +89,11 @@ ACTIONS_GROUP = "Actions"
 # gets this one; the Runner still writes whatever the user enters inside it.
 UNLIMITED_FLOAT_RANGE = 1e9
 INT_MIN, INT_MAX = -(2**31), 2**31 - 1
-FLOAT_DECIMALS = 6
+# Float editors keep this many decimals internally and show FLOAT_DIGITS
+# significant digits, in scientific notation when small (1e-07 A), so a
+# value far below 1e-6 can be shown and entered.
+FLOAT_INTERNAL_DECIMALS = 15
+FLOAT_DIGITS = 7
 LOG_MIN_HEIGHT = 60  # px; the device log never collapses completely
 SCREEN_FRACTION = 0.85  # a new panel is at most this share of the screen height
 PROGRESS_STEPS = 1000
@@ -102,6 +106,53 @@ CANCEL_REASON = "stopped from the panel"
 def state_text(state: str) -> str:
     """How a device state is shown: "unknown" reads "state unknown"."""
     return "state unknown" if state == "unknown" else state
+
+
+class _FloatSpinBox(QtWidgets.QDoubleSpinBox):
+    """A float editor that shows significant digits (``1.5 V``,
+    ``2.5e-07 A``) and accepts scientific notation."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDecimals(FLOAT_INTERNAL_DECIMALS)
+        # An arrow click changes the last significant digit, never a fixed
+        # step of 1 (which would be 1 A on a current editor).
+        self.setStepType(QtWidgets.QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
+
+    def textFromValue(self, value):
+        return format(float(value), f".{FLOAT_DIGITS}g")
+
+    def _number_text(self, text):
+        text = text.strip()
+        suffix = self.suffix().strip()
+        if suffix and text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+        return text
+
+    def valueFromText(self, text):
+        try:
+            return float(self._number_text(text))
+        except ValueError:
+            return self.value()
+
+    def validate(self, text, position):
+        number = self._number_text(text)
+        try:
+            value = float(number)
+        except ValueError:
+            partial = number in ("", "-", "+", ".", "-.", "+.") or (
+                number[-1:] in ("e", "E", "-", "+") and number.rstrip("eE+-") != ""
+            )
+            state = QtGui.QValidator.State.Intermediate if partial else QtGui.QValidator.State.Invalid
+            return state, text, position
+        if not math.isfinite(value):
+            return QtGui.QValidator.State.Invalid, text, position
+        if self.minimum() <= value <= self.maximum():
+            return QtGui.QValidator.State.Acceptable, text, position
+        return QtGui.QValidator.State.Intermediate, text, position
+
+    def fixup(self, text):
+        return self.textFromValue(self.value()) + self.suffix()
 
 
 @dataclass(eq=False)
@@ -198,7 +249,8 @@ class AutoPanel(QtWidgets.QWidget):
             key = (0, parameter.order, index) if parameter.order is not None else (1, 0, index)
             entries.append((key, parameter.group or DEFAULT_GROUP, name, self._parameter_row, parameter))
         for index, (name, multi) in enumerate(spec.multis.items(), start=len(spec.parameters)):
-            entries.append(((1, 0, index), DEFAULT_GROUP, name, self._multi_row, multi))
+            key = (0, multi.order, index) if multi.order is not None else (1, 0, index)
+            entries.append((key, multi.group or DEFAULT_GROUP, name, self._multi_row, multi))
         entries.sort(key=lambda entry: entry[0])
         for _key, group, name, make_row, declaration in entries:
             self._place(make_row(name, group, declaration), getattr(declaration, "doc", ""))
@@ -428,8 +480,7 @@ class AutoPanel(QtWidgets.QWidget):
                     low, high = max(INT_MIN, math.ceil(limits[0])), min(INT_MAX, math.floor(limits[1]))
                 convert = int
             else:
-                spin = QtWidgets.QDoubleSpinBox()
-                spin.setDecimals(FLOAT_DECIMALS)
+                spin = _FloatSpinBox()
                 if isinstance(limits, Unlimited):
                     low, high = -UNLIMITED_FLOAT_RANGE, UNLIMITED_FLOAT_RANGE
                 else:

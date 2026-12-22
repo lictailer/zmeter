@@ -81,6 +81,7 @@ python -B -m unittest tests.test_layering -v
 python -B -m unittest discover -s tests -p "test_zcore_*.py" -v
 python -B -m unittest discover -s tests -p "test_zui_*.py" -v
 python -B -m unittest discover -s devices/sim_device/tests -p "test_*.py" -v
+python -B -m unittest discover -s devices/keithley2450/tests -p "test_*.py" -v
 python -B -m unittest -v tests.test_layering tests.test_device_log tests.test_sim_device_parity tests.test_example_declarative_device
 ```
 

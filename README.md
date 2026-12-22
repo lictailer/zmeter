@@ -171,7 +171,7 @@ The flat `devices/` package contains integrations or experimental work for sever
 | --- | --- |
 | Simulation | `mockDevice`, `sim_device` (declarative, v2) |
 | NI data acquisition | `nidaq`, `ni6423` |
-| Source meters and multimeters | `keithley24xx`, `hp34401a` |
+| Source meters and multimeters | `keithley24xx`, `keithley2450` (declarative, v2), `hp34401a` |
 | Lock-in amplifiers | `sr830` (official maintained implementation), `sr860` |
 | Cryostats/environment control | `opticool`, `montana2`, `four9`, `attodry` |
 | Optical power, modulation, spectroscopy, and motion | `tlpm`, `pem100`, `sp150`, `k10cr1`, `BBD30X`, `mc2000b`, `spectraphysicsx3_laser` |
@@ -233,6 +233,7 @@ Run validation only after confirming that the selected command, imports, fixture
 python -B -m unittest discover -s tests -p "test_*.py" -v
 python -B -m unittest discover -s devices/mockDevice/tests -p "test_*.py" -v
 python -B -m unittest discover -s devices/sim_device/tests -p "test_*.py" -v
+python -B -m unittest discover -s devices/keithley2450/tests -p "test_*.py" -v
 ```
 
 For changed Python files:
@@ -266,6 +267,7 @@ core/shared_runtime/            Shared VISA/Kinesis ownership and local vendor m
 devices/                        Flat package namespace for device integrations
 devices/mockDevice/             Legacy simulated reference device and its tests
 devices/sim_device/             Declarative simulated device (v2) and the shared simulator
+devices/keithley2450/           Declarative Keithley 2450 SourceMeter (v2)
 devices/<device>/               Device-specific widget, logic, hardware, and UI files
 tests/                          Hardware-independent core regression tests
 skills/zmeter-scan-planner/     AI scan-planning skill for Claude or Codex (installed separately)
