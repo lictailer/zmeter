@@ -77,8 +77,11 @@ a universal focus criterion. Saturation, interference, illumination and texture
 can mislead it. Compare with known focus. Image scoring also depends on noise,
 texture/exposure; see [Pertuz et al.](https://doi.org/10.1016/j.patcog.2012.11.011).
 
-Raster validates the entire rectangle, samples serpentine rows and returns to
-its chosen center after a successful image. Stop/error issues no cleanup XY move.
+Raster validates the entire rectangle, runs every row from the first to the
+last X point (like a normal scan, so a lagging input such as a lock-in shifts
+all rows the same way) and returns to its chosen center after a successful
+image. **Raster start wait at each row** is waited once at the first pixel of
+each row, after the XY settling time. Stop/error issues no cleanup XY move.
 No new DAQ task/connection is created. Camera opens the explicitly selected
 OpenCV index for the run, validates a frame/ROI before Z motion and releases it
 afterward. ROI is `x,y,width,height`, all zeros for full frame. Vendor SDK cameras

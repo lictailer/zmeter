@@ -10,8 +10,8 @@ from PyQt6 import QtCore
 
 from core.measurement_io import RouterIO, finite
 from core.measurement_records import RunRecord, new_run_key
-from .position_engine import (PositionSettings, PositionStopped, ReferenceMap, RegistrationRejected,
-                              checkpoint, register_maps)
+from .position_engine import (ROW_ORDER_SERPENTINE, PositionSettings, PositionStopped, ReferenceMap,
+                              RegistrationRejected, checkpoint, register_maps)
 from .position_hardware import MapReader
 
 
@@ -284,6 +284,11 @@ class AutoPositionLogic(QtCore.QThread):
         self.sig_settings.emit(self.settings)
         self.sig_reference.emit(reference)
         self.sig_status.emit("Reference loaded without motion; review channels, units, registration bounds and results directory")
+        if reference.row_order == ROW_ORDER_SERPENTINE:
+            self.sig_status.emit(
+                "This reference was scanned with alternating row directions (older ZMeter); new maps run every row "
+                "first to last point, so a lagging input (lock-in) can offset the match. Acquire a new reference."
+            )
 
     def load_setup(self, path):
         with self._operation_lock:
@@ -299,7 +304,8 @@ class AutoPositionLogic(QtCore.QThread):
         with self._operation_lock:
             if self.reference is None or self.reference.geometry != self.settings.map:
                 raise ValueError("Acquire/load a matching reference map first")
-            reference = ReferenceMap(self.settings.map, self.settings.map.point(self.settings.point), self.reference.image)
+            reference = ReferenceMap(self.settings.map, self.settings.map.point(self.settings.point), self.reference.image,
+                                     row_order=self.reference.row_order)
             record = RunRecord(self.settings.directory, "reference")
             self.last_output_directory = str(record.path)
             record.json("reference.json", reference.to_dict())

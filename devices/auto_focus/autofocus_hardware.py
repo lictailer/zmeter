@@ -149,9 +149,12 @@ class RasterSource(PointSource):
     def acquire(self, stop: threading.Event) -> np.ndarray:
         image = np.empty((len(self.ys), len(self.xs)))
         for row, y in enumerate(self.ys):
-            indices = range(len(self.xs)) if row % 2 == 0 else reversed(range(len(self.xs)))
-            for col in indices:
+            # Every row runs first to last X point, like a normal scan, so a
+            # lagging input shifts all rows the same way.
+            for col in range(len(self.xs)):
                 self._move_xy(self.xs[col], y, stop)
+                if col == 0 and self.settings.row_start_wait_s > 0:
+                    pause(stop, self.settings.row_start_wait_s)
                 image[row, col] = self._sample(stop)
         self._move_xy(self.settings.x_center, self.settings.y_center, stop)
         return image

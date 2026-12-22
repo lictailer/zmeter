@@ -1,5 +1,6 @@
 import argparse
 import sys
+import traceback
 from pathlib import Path
 from typing import Callable
 
@@ -16,8 +17,12 @@ from core.device_management import (
     load_profile,
 )
 from core.shared_runtime import RuntimeServices
+from zcore import watchdog
+from zui import watchdog_timer
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent
+# The watchdog's log (zcore/watchdog.py); ``data/`` is not under version control.
+WATCHDOG_LOG_DIR = REPOSITORY_ROOT / "data" / "watchdog"
 # The workbook of the old start: offered for import on a first start, and
 # still started with ``--profile device_config.xlsx`` until phase 2 call 5.
 DEFAULT_PROFILE_PATH = REPOSITORY_ROOT / "device_config.xlsx"
@@ -244,6 +249,8 @@ def main(argv=None):
     # first. Strict parsing of what remains prevents a misspelled ``--profile``
     # from silently launching the default configuration.
     app = QtWidgets.QApplication([sys.argv[0], *launch_arguments])
+    # The window heartbeat of the watchdog; nothing unless run() started one.
+    watchdog_timer.attach(app)
     options = _parse_launch_options(app.arguments()[1:])
     runtime_services = None
     profile = None
@@ -329,6 +336,9 @@ def _shut_down_session(
     shutdown (with one force-stop retry), the device teardown, then the
     shared runtimes. Raises the final quiescence failure unless another
     exception is already unwinding."""
+    # The event loop has ended: the watchdog now reports a shutdown that
+    # takes long instead of a window that does not respond.
+    watchdog.window_closing()
     pending_shutdown_error = None
     if window is not None:
         try:
@@ -408,5 +418,36 @@ def _shut_down_session(
         raise pending_shutdown_error
 
 
+def _software_details() -> str:
+    """The running version for the watchdog log's start line."""
+    try:
+        from core.scan_file_info import software_info
+
+        info = software_info()
+    except Exception:  # noqa: BLE001 - the start line is only information
+        return ""
+    parts = []
+    for key, value in info.items():
+        if key == "source" or not value:
+            continue
+        text = str(value)
+        parts.append(f"{key} {text[:12] if key == 'commit' else text}")
+    return ", ".join(parts)
+
+
+def run(argv=None) -> int:
+    """``main()`` under the watchdog (``zcore/watchdog.py``): window freezes,
+    stalled scans, crashes and unhandled errors are written to
+    ``data/watchdog/zmeter_watchdog.log``. The watchdog only writes its log."""
+    watchdog.start(WATCHDOG_LOG_DIR, details=_software_details())
+    try:
+        return main(argv)
+    except Exception:
+        watchdog.log_error(
+            "UNHANDLED ERROR, ZMeter stopped", traceback.format_exc()
+        )
+        raise
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

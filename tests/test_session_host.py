@@ -11,6 +11,7 @@ import dataclasses
 import os
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -286,6 +287,55 @@ class OldStyleDeviceTests(HostTestCase):
         self.session.freeze()
         self.session.connect("old")
         self.assertEqual(self.session.device("old").status, DeviceStatus.CONNECTED_NOT_VERIFIED)
+
+    def test_the_panel_watch_uses_the_manager_only_when_the_flag_changes(self):
+        # The watch runs on the GUI thread once a second, also during a scan
+        # boundary on a worker thread, so a tick must not need the manager.
+        self.make(mode="sync")
+        seen = []
+        self.host.watch(lambda name, connected, identity: seen.append((name, connected)), interval_ms=60_000)
+        self.addCleanup(self.host.stop_watching)
+        panel = self.manager.device_instance("old")
+        with mock.patch.multiple(
+            self.manager,
+            device_instance=mock.DEFAULT,
+            device_connected=mock.DEFAULT,
+            snapshot=mock.DEFAULT,
+        ) as manager_calls:
+            for _ in range(3):
+                self.host.probe_old_style()  # not connected: nothing to report
+            self.assertEqual(seen, [])
+            for call in manager_calls.values():
+                call.assert_not_called()
+
+            panel.connected = True  # the operator connected in the panel
+            for _ in range(3):
+                self.host.probe_old_style()
+            self.assertEqual(seen, [("old", True)])
+            manager_calls["device_connected"].assert_called_once_with("old")
+            manager_calls["device_instance"].assert_not_called()
+            manager_calls["snapshot"].assert_not_called()
+
+            panel.connected = False
+            for _ in range(3):
+                self.host.probe_old_style()
+            self.assertEqual(seen, [("old", True), ("old", False)])
+            manager_calls["device_connected"].assert_called_once_with("old")
+
+    def test_a_rebuilt_device_is_watched_through_its_new_instance(self):
+        self.make(mode="refuse")
+        seen = []
+        self.host.watch(lambda name, connected, identity: seen.append((name, connected)), interval_ms=60_000)
+        self.addCleanup(self.host.stop_watching)
+        self.session.connect("old")
+        self.session.connect("old")  # a second connect rebuilds the device
+        first, second = self.driver.built
+        first.connected = True  # the torn-down instance no longer counts
+        self.host.probe_old_style()
+        self.assertEqual(seen, [])
+        second.connected = True
+        self.host.probe_old_style()
+        self.assertEqual(seen, [("old", True)])
 
 
 class BuildFailureTests(HostTestCase):

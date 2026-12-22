@@ -1,11 +1,13 @@
-"""Per-PC setup-capture settings: lab-context folder, experiment description,
+"""Setup-capture settings: lab-context folder, experiment description,
 the AI provider (Claude or DeepSeek), its model and its API key.
 
 The lab-context files live in ``<repository>/lab_context`` beside the device
-workbook so each lab edits its own copy.  The experiment description and the
-model setting are per Windows user (application-data folder).  The API key is
-kept in the operating-system keyring and is never written to scan files,
-logs or slides.
+config so each lab edits its own copy.  The experiment description, the
+remembered answers and the model setting are saved in
+``<ZMeter folder>/config/setup_capture.json``: each ZMeter folder keeps its
+own, and a freshly deployed folder starts empty (``config/`` is not in git or
+in release packages).  The API key is per PC: it is kept in the
+operating-system keyring and is never written to scan files, logs or slides.
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ LAB_CONTEXT_DIRNAME = "lab_context"
 LAB_CONTEXT_FILE = "lab_context.md"
 SUGGESTED_QUESTIONS_FILE = "suggested_questions.md"
 KEYRING_SERVICE = "ZMeter"
+# Settings file, in the same git-ignored folder as config/device_config.json.
+SETTINGS_DIRNAME = "config"
+SETTINGS_FILE = "setup_capture.json"
 
 PROVIDER_ANTHROPIC = "anthropic"
 PROVIDER_DEEPSEEK = "deepseek"
@@ -104,34 +109,27 @@ def lab_context_version(text: str) -> str:
     return ""
 
 
-def _settings_dir() -> Path:
-    base = None
-    try:
-        from PyQt6 import QtCore
+def settings_path() -> Path:
+    """``config/setup_capture.json`` in this ZMeter folder."""
 
-        base = QtCore.QStandardPaths.writableLocation(
-            QtCore.QStandardPaths.StandardLocation.GenericDataLocation
-        )
-    except Exception:  # noqa: BLE001 - Qt may be missing in pure tests
-        base = None
-    if not base:
-        base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / "ZMeter" / "setup_capture"
+    return repository_root() / SETTINGS_DIRNAME / SETTINGS_FILE
 
 
 class SetupCaptureSettings:
-    """Small JSON-backed store for the description, provider and models."""
+    """Small JSON-backed store for the description, provider and models.
 
-    FILENAME = "settings.json"
+    ``path`` defaults to :func:`settings_path`.  Settings that older versions
+    kept in the user's application-data folder are not read.
+    """
 
-    def __init__(self, folder: Path | None = None):
-        self.folder = Path(folder) if folder is not None else _settings_dir()
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path is not None else settings_path()
         self.data = {"description": {}, "provider": DEFAULT_PROVIDER, "models": {}}
         self.load()
 
     @property
-    def path(self) -> Path:
-        return self.folder / self.FILENAME
+    def folder(self) -> Path:
+        return self.path.parent
 
     def load(self) -> None:
         try:

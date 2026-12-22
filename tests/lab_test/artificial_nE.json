@@ -1,0 +1,53 @@
+{
+  "about": "Lab PC scan test preset: tg = n + E, bg = n - E (tests/lab_test/README.md).",
+  "original_channels": {
+    "x": "keithley24xx_tg_direct_source_voltage",
+    "y": "keithley24xx_bg_direct_source_voltage"
+  },
+  "artificial_channels": {
+    "x": "n",
+    "y": "E"
+  },
+  "coordinate_pairs": [
+    [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0
+      ]
+    ],
+    [
+      [
+        1.0,
+        1.0
+      ],
+      [
+        1.0,
+        0.0
+      ]
+    ],
+    [
+      [
+        1.0,
+        -1.0
+      ],
+      [
+        0.0,
+        1.0
+      ]
+    ]
+  ],
+  "original_channel_limits": {
+    "x": [
+      -0.1,
+      0.1
+    ],
+    "y": [
+      -0.1,
+      0.1
+    ]
+  }
+}

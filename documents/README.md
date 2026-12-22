@@ -40,6 +40,7 @@ the device package README. Completed plans and investigations live under
 | [data_format.md](data_format.md) | Persisted data, autosave, backup, and output contract |
 | [shift_compensation.md](shift_compensation.md) | Shift Compensation mappings, compensated scan channels, and user bench checks |
 | [hardware_safety.md](hardware_safety.md) | Hardware-safety and user-executed validation boundary |
+| [watchdog.md](watchdog.md) | The watchdog log: frozen window, stalled scan, crash and unhandled error; log only |
 | [testing.md](testing.md) | Validation levels and safe commands |
 | [naming.md](naming.md) | Naming reference and staged renaming schedule for the v2 transition |
 | [environment_windows.md](environment_windows.md) | Windows environment and system prerequisites |

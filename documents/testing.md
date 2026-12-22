@@ -204,6 +204,26 @@ python -B -m unittest -v tests.test_zcore_session tests.test_session_host
 - Proves (phase 2 PR 5, ADR 005 decisions 7 and 8): loading builds every valid entry and lists a bad entry or a failed build as "build failed" without stopping the others; nothing connects by itself; each connect reports connecting, then connected (with the identity), connected (not verified), failed or wrong instrument, in that order even when the host reports at once; Connect all starts the disconnected and failed devices in list order and one failure does not stop the rest, while a wrong instrument waits for an address change or Connect anyway (logged); a report from an earlier connect or a removed device is ignored; rename and set address are refused while connected and rebuild the device; after freeze the list is fixed but connect and disconnect work; save writes every entry (bad ones too). With the manager: a declarative device's Runner is named after the device and uses the Session's bus; an old-style device is polled until connected or its connect timeout, gets a fresh instance before every connect after the first, and is not rebuilt after freeze; a failing factory of every registered driver leaves a "build failed" row and no manager record; the per-device manager calls are refused after a profile load, and build and terminate after freeze.
 - Does not prove: the Device Manager window or the main window built from the Session (phase 2 call 2).
 
+### Scan boundary beside the GUI thread
+
+```powershell
+python -B -m unittest -v tests.test_scan_boundary_deadlock
+```
+
+- Hardware: none. Fake drivers; the scenario (`tests/scan_boundary_scenario.py`) runs in a subprocess with offscreen Qt, the real `DeviceManager`, `ManagerSessionHost` and `Session`, and fake old-style panels whose `stop_scan`/`start_scan` hand one step to the GUI thread with a blocking queued call, like the real panels.
+- Proves: while a device callback of `stop_for_scan` or `start_after_scan` runs on a worker thread, the manager calls the GUI thread makes (snapshot, device instance, connection check, reservation, router lease, device call) return at once; teardown, disconnect and terminate are refused meanwhile and work again afterwards; a failed callback still marks the device; the `is_connected` and `is_busy` probes do not wait for a lifecycle callback of the same device; 20 scan boundaries finish beside the Session host's panel watch at 1 ms and a GUI timer that uses the manager. Every call that could wait is bounded, so a regression fails instead of hanging the run. `tests.test_session_host` adds that a panel-watch tick uses the manager only when a device's connection flag changed.
+- Does not prove: the real panels' boundaries on Windows with instruments (lab check: repeated scan starts with two or more devices after a Device Manager start).
+
+### Scan copied between Scan list blocks
+
+```powershell
+python -B -m unittest -v tests.test_scan_copy_keeps_settings
+```
+
+- Hardware: none. Offscreen scan windows built by `ScanItem`, copied with `ScanListWidget.clone_scan_item` as a drop on another block does.
+- Proves: a setting method typed into the level editor (`A+B,C+D`) and the tick box are kept by a copy, by a copy of the copy and by a rebuild of the level editor, and the copy builds its setting array from it; the plots-per-page layout is kept by a copy and by Save setting and Load; a stored plot count (`4`, `"4"`) is read as a layout and an unknown value leaves the layout unchanged; the scan planner's layouts are the window's.
+- Does not prove: a drag with the mouse on Windows.
+
 ### Queue model and manual-item tests
 
 ```powershell
@@ -252,6 +272,26 @@ python -B -m unittest -v tests.test_scan_hooks tests.test_scan_boundaries tests.
 
 - Hardware: none; offscreen Qt, a fake main window and a fake or inactive Slack notifier (no network).
 - Proves: hooks run in order and a failing hook is a warning while later hooks, device restore and the queue are unaffected; the plot screenshot is captured only when a hook wants it; nothing is emitted for a scan stopped for restart; the hooks run before the scan is marked finalized; the Slack hook reports status, points, queue run and screenshot as before and skips the notifier while Slack is off.
+
+### Watchdog
+
+```powershell
+python -B -m unittest -v tests.test_watchdog
+```
+
+- Hardware: none. `zcore/watchdog.py` is tested without Qt and with thresholds of a fraction of a second; four scenarios run in a subprocess (`tests/watchdog_scenario.py`): a slot that blocks the window thread of a real offscreen `QApplication`, a slot that raises, a deliberate segmentation fault, and a call that holds the Python interpreter. The log goes to a temporary folder, never to `data/`.
+- Proves: a window thread without a heartbeat is reported with the call stack of every thread (window thread first, threads at the same place once), a snapshot is one line at the same place and a full report after a move, and the release is recorded; nothing is reported while the heartbeat runs, before the window is attached, or for a normal shutdown, and a slow shutdown is reported as such; a scan without progress is reported once with its name and state and gets its "progresses again" or "ended" line; `Scan._set_scan_state`, every finished point and the pause wait report progress under the same key; an unhandled error in a thread, in a slot and one that ends `start_zmeter.run()` is in the log, and the console output and PyQt6's ending of the program on a slot error are unchanged; a crash and a held interpreter leave the stacks in the log; stopping puts `faulthandler` and `threading.excepthook` back; a log that cannot be opened does not stop the start; the thresholds are 5 s, 10 s and 30 minutes.
+- Does not prove: the entries on Windows with real devices (the first lab runs show which slow steps on the window thread are logged), or the Windows-specific crash output.
+
+### Lab PC scan test files
+
+```powershell
+python -B -m unittest -v tests.test_lab_test_files
+```
+
+- Hardware: none. The files in `tests/lab_test/` are loaded with ZMeter's own readers; channel names are checked against driver source text, the artificial preset is loaded through the real Artificial Channel 2D window offscreen, and every scan and both queues are run by the scan engine on a simulated bench (a dictionary of values behind the real artificial channel and Shift Compensation logic, with the waits removed).
+- Proves: `tests/lab_test/` is exactly what `tests/lab_test/make_files.py` writes; the device list loads without a bad entry and is saved unchanged; every ticked channel exists on its driver and every control has a scan range; every channel a scan or manual set names is offered by the test devices and presets; every written value is inside its range; a scan window loads each file with its plots; on the simulated bench each scan gives the data that `tests/lab_test/README.md` tells the operator to expect (gate gradients, `A+B,C` order, n and E on the gates, the 13 point diamond of the corner map, the 0.1 V shift of the compensated map), nothing is written past a scan range, and every output ends at 0.
+- Does not prove: anything about the real instruments, timing, or the lab PC. That is what the lab PC scan test itself is for (below).
 
 ### Mock-device tests
 
@@ -384,6 +424,10 @@ When hardware evidence is required, provide:
 6. output/logs the user should return for review.
 
 Label it **User-executed hardware test**. The agent must not run it, even after a general request to test or verify.
+
+### Lab PC scan test
+
+`tests/lab_test/README.md` is the standing user-executed hardware test for a new version: about 10 minutes on the lab PC with the sample disconnected, two Keithley 24xx, one SR860, one SR830, one K10CR1 and one NI DAQ. The operator loads the test device list, the artificial channel preset, two scans and one queue from `tests/lab_test/`; it passes when everything finishes without an error, the plots look as its table says and the watchdog log is clean. The gates stay within 0.1 V, the DAQ outputs within 1 V and the waveplate within 2 degrees, enforced as scan ranges of the test device list. An agent never runs it.
 
 ## Reporting
 

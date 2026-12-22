@@ -290,6 +290,11 @@ The mock device's `spectrum` and `frame` getters are the reference implementatio
   reviewed, and cover every device-owned worker, ramp, discovery, monitor, and
   other operation that would make the final teardown unsafe. Shutdown is
   refused while it reports work, and a failed probe fails closed.
+- The `is_busy(instance)` and `is_connected(instance)` probes are called on the
+  UI thread without the device's lifecycle lock, also while a lifecycle
+  callback of the same device runs on a worker thread (the Device Manager
+  start reads `is_connected` once a second). They must only read state: no
+  device I/O, no lock that a lifecycle callback holds, no wait.
 
 ### Lifecycle contract
 
@@ -314,7 +319,15 @@ scan hooks are successful no-ops. The final teardown's force-stop,
 stop-scan, and termination callbacks run on manager lifecycle
 workers and must not mutate a `QWidget` directly; publish UI changes through
 signals or use a bounded owner-thread slot for Qt timer/widget state. Device I/O
-and worker waits remain off the UI thread. A registered `stop_scan`/`start_scan`
+and worker waits remain off the UI thread. A scan-boundary callback
+(`stop_scan`, `start_scan`) runs on the scan-boundary worker and may wait for
+the UI thread in such a slot. `DeviceManager` therefore holds its lock only
+around its own bookkeeping, never while a device callback runs, so UI-thread
+use of the manager (status checks, routed calls, reservations) does not wait
+for a boundary; teardown, disconnect and terminate are refused with a busy
+error while a bulk lifecycle call is in flight. New code must keep this rule:
+no lock that the UI thread can need is held while a lifecycle callback runs. A
+registered `stop_scan`/`start_scan`
 pair is the sole owner of scan-time monitor preparation and restoration; core
 does not call `stop_monitor()` separately. An explicit `False` from either scan
 lifecycle callback is failure and prevents or fails the boundary transition;

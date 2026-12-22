@@ -282,19 +282,25 @@ class DriverAdapter:
                 self._close_error = exc
                 raise
 
+    # The two state probes do not take ``_lifecycle_lock``. They are called
+    # on the GUI thread (the Session host polls ``connected`` once a second),
+    # and a lifecycle callback holds that lock on a worker thread while a
+    # panel's ``stop_scan``/``start_scan`` waits for the GUI thread. A probe
+    # that waited for the lock would stop the application for good. Probes
+    # are fast, side-effect-free state reads (device contract), so reading
+    # beside a lifecycle callback is safe.
+
     def busy(self) -> bool:
-        with self._lifecycle_lock:
-            if self._terminated:
-                return False
-            probe = self.registration.is_busy
-            return bool(probe(self.instance)) if probe is not None else False
+        if self._terminated:
+            return False
+        probe = self.registration.is_busy
+        return bool(probe(self.instance)) if probe is not None else False
 
     def connected(self) -> bool:
-        with self._lifecycle_lock:
-            if self._terminated:
-                return False
-            probe = self.registration.is_connected
-            return bool(probe(self.instance)) if probe is not None else False
+        if self._terminated:
+            return False
+        probe = self.registration.is_connected
+        return bool(probe(self.instance)) if probe is not None else False
 
 
 class DriverRegistry:

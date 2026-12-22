@@ -106,6 +106,8 @@ ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-devic
 python start_zmeter.py
 ```
 
+The Setup capture window (experiment description, remembered questionnaire answers, AI provider and model) saves to `config/setup_capture.json` in the same folder, so each ZMeter folder keeps its own and a freshly deployed folder starts empty. API keys stay in Windows Credential Manager, one per PC.
+
 A first start without `config/device_config.json` offers to import `device_config.xlsx`, to load the list from a previous ZMeter folder, or to start with an empty list. `--profile <file>.json` uses another JSON file as the working file:
 
 ```powershell

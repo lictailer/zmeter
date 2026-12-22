@@ -99,6 +99,9 @@ class SourceSettings:
     y_points: int = 9
     xy_minimum: float = -1.0
     xy_maximum: float = 1.0
+    # Raster only: extra wait after the first move of each row (X jumps back
+    # to the row start and Y steps), added to xy_settle_s.
+    row_start_wait_s: float = 0.0
     xy_settle_s: float = 0.01
     samples: int = 5
     sample_interval_s: float = 0.01
@@ -110,7 +113,7 @@ class SourceSettings:
         if type(self.position_xy) is not bool:
             raise ValueError("position_xy must be a boolean")
         count(self.samples, "Samples", 1, 1000)
-        for key in ("xy_settle_s", "sample_interval_s"):
+        for key in ("row_start_wait_s", "xy_settle_s", "sample_interval_s"):
             if finite(getattr(self, key), key) < 0:
                 raise ValueError(f"{key} must be nonnegative")
         if self.mode != "camera":
