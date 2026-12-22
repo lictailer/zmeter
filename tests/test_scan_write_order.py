@@ -104,6 +104,38 @@ def comp_shift(x):
     return 0.1 * np.cos(2 * np.pi * np.asarray(x, dtype=float) / COMP_PERIOD)
 
 
+# Numbers in the commands and the data are compared with a tolerance: the
+# last bits of a float differ between platforms' math libraries (a Shift
+# Compensation correction near zero, cos() on Windows vs Linux), while a
+# changed write or read changes far more than that.
+REL_TOL = 1e-9
+ABS_TOL = 1e-12
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _close(actual, expected):
+    return math.isclose(actual, expected, rel_tol=REL_TOL, abs_tol=ABS_TOL)
+
+
+def _same_command(actual, expected):
+    """True when two command log entries match, numbers within tolerance."""
+    if _NUMBER.sub("#", actual) != _NUMBER.sub("#", expected):
+        return False
+    numbers = zip(_NUMBER.findall(actual), _NUMBER.findall(expected))
+    return all(_close(float(a), float(e)) for a, e in numbers)
+
+
+def _same_data(actual, expected):
+    """True when two encoded data trees match, numbers within tolerance."""
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _same_data(a, e) for a, e in zip(actual, expected)
+        )
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        return _close(float(actual), float(expected))
+    return actual == expected
+
+
 def _encode(value):
     if isinstance(value, np.ndarray):
         return [_encode(item) for item in value.tolist()]
@@ -112,6 +144,20 @@ def _encode(value):
     if isinstance(value, float):
         return None if math.isnan(value) else float(f"{value:.12g}")
     return value
+
+
+class ToleranceTests(unittest.TestCase):
+    def test_last_bits_of_a_number_are_tolerated(self):
+        self.assertTrue(_same_command("SET_CHANNEL_A value=3.54958479e-10", "SET_CHANNEL_A value=3.54958424e-10"))
+        self.assertTrue(_same_command("SET_CHANNEL_A value=0.200000000001", "SET_CHANNEL_A value=0.2"))
+        self.assertTrue(_same_data([[0.5, None]], [[0.50000000000001, None]]))
+
+    def test_real_differences_are_not(self):
+        self.assertFalse(_same_command("SET_CHANNEL_A value=0.2", "SET_CHANNEL_A value=0.21"))
+        self.assertFalse(_same_command("SET_CHANNEL_A value=0.2", "SET_CHANNEL_B value=0.2"))
+        self.assertFalse(_same_command("SET_CHANNEL_A value=1e-6", "SET_CHANNEL_A value=0"))
+        self.assertFalse(_same_data([[0.5, None]], [[0.5, 0.5]]))
+        self.assertFalse(_same_data([[0.5]], [[0.5, 0.5]]))
 
 
 class WriteOrderCases(unittest.TestCase):
@@ -213,14 +259,15 @@ class WriteOrderCases(unittest.TestCase):
         expected = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(record["errors"], expected["errors"], "scan errors differ")
         for label in DEVICES:
+            actual, wanted = record["commands"][label], expected["commands"][label]
+            self.assertEqual(len(actual), len(wanted), f"number of commands of {label} differs")
+            for index, (got, want) in enumerate(zip(actual, wanted)):
+                if not _same_command(got, want):
+                    self.fail(f"command {index} of {label} differs: {got!r} != {want!r}")
+        if not _same_data(record["data"], expected["data"]):
             self.assertEqual(
-                record["commands"][label],
-                expected["commands"][label],
-                f"commands of {label} differ",
+                json.dumps(record["data"]), json.dumps(expected["data"]), "scan data differ"
             )
-        self.assertEqual(
-            json.dumps(record["data"]), json.dumps(expected["data"]), "scan data differ"
-        )
         return record
 
     # --- cases -----------------------------------------------------------
