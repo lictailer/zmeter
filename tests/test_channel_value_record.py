@@ -1,6 +1,6 @@
 import unittest
 
-from core.channel_value_record import (
+from zcore.channels.value_record import (
     ORIGIN_READ,
     ORIGIN_SNAPSHOT,
     ORIGIN_WRITE,

@@ -10,6 +10,9 @@ import PyQt6.QtWidgets as QtWidgets
 import PyQt6.QtCore as QtCore
 import PyQt6.QtGui as QtGui
 from PyQt6 import uic
+
+from zcore.channels import WriteSource
+
 from .scan import Scan, data_folder
 from .channel_check import (
     catalog_leaf_names,
@@ -433,7 +436,9 @@ class ManualSetLogic(QtCore.QThread):
             self.sig_result.emit(self._result)
             return
         try:
-            self.main_window.write_info(command.value, command.channel_name)
+            self.main_window.write_info(
+                command.value, command.channel_name, source=WriteSource.QUEUE
+            )
         except Exception as exc:
             self._result = ManualSetResult(command, exc)
         else:

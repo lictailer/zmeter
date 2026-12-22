@@ -11,6 +11,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from core.mainWindow import MainWindow
 from core.scan import Scan
+from zcore.channels.providers import LegacyProvider
+from zcore.channels.service import ChannelService
 
 
 def _noop(_value):
@@ -94,27 +96,24 @@ class ChannelsWithoutScanLimitTests(unittest.TestCase):
 
 
 class WriteInfoLabelTests(unittest.TestCase):
-    """write_info keeps its label rule and errors after the label helper split."""
+    """The write path keeps write_info's label rule and errors; since phase 2
+    PR 11 it lives in the channel service that write_info forwards to."""
 
     def setUp(self):
         self.calls = []
         self.logged = []
-        self.window = _catalog_window(
-            {
-                "lockin": {"0_x": lambda value: self.calls.append(("lockin", value))},
-                "lockin_0": {"x": lambda value: self.calls.append(("lockin_0", value))},
-            },
-            {("lockin", "0_x"): (-1.0, 1.0)},
+        setters = {
+            "lockin": {"0_x": lambda value: self.calls.append(("lockin", value))},
+            "lockin_0": {"x": lambda value: self.calls.append(("lockin_0", value))},
+        }
+        self.service = ChannelService(
+            LegacyProvider(lambda: setters, dict),
+            scan_limits=lambda: {("lockin", "0_x"): (-1.0, 1.0)},
+            on_scan_limit_refusal=self.logged.append,
         )
-        self.window._is_nan_value = lambda value: MainWindow._is_nan_value(
-            self.window, value
-        )
-        self.window._log_scan_range = lambda level, message: self.logged.append(message)
-        self.window.mark_skip_next_scan_read_from_global_limit = lambda: None
-        self.window.channel_value_record = None
 
     def _write(self, value, channel):
-        return MainWindow.write_info(self.window, value, channel)
+        return self.service.write(channel, value).written
 
     def test_first_matching_label_receives_the_write(self):
         self.assertTrue(self._write(0.5, "lockin_0_x"))
