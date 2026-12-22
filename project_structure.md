@@ -55,6 +55,7 @@ The checked-in root `device_config.xlsx` workbook supplies the ordered device ro
 | `devices/mfli/` | Maintained lazy `mfli` driver: worker-owned Zurich Core client, 25 scalar scan channels, global amplitude/DC ramping (10 V/s, 100 Hz), scan/monitor coordination, managed panel and standalone `MFLI_main.py`, pure address/interface helpers |
 | `devices/andor/` | Lazy `andor` driver (pylablib): Andor SDK2 camera with optional Shamrock spectrograph; `spectrum` and `image` array getters, nm centre wavelength, bounded non-retried snaps, ported from the Mfork |
 | `devices/auto_focus/`, `devices/auto_position/` | Routed focus search and fixed-reference map registration; separate worker/panels, settings contracts and optional/required run bundles |
+| `devices/ANC300/` | attocube ANC300 controller: counted piezo stepper positions `x`/`y`/`z` and the `ground_all`/`enable_all` scan channels |
 | `devices/arduino_steppers/` | Standalone three-motor serial controller and maintained Arduino sketch; routed Z is selected by autofocus |
 | `devices/attodry/`, `devices/mc2000b/`, `devices/spectraphysicsx3_laser/` | Lazy startup-only cryostat, chopper and laser integrations; device-local requirements and commissioning procedures |
 | `devices/<device>/` | Device-specific widget/logic/hardware integrations, including driver-owned scan/monitor admission, and optional UI/dependencies |
@@ -77,7 +78,7 @@ Source subpackages under `devices/` currently include `mockDevice`, `demoDevice`
 
 The Phase 2 startup-only registry entries are `four9`, `montana2`, `opticool`,
 `attodry`, `tlpm`, `mc2000b`, `spectraphysicsx3_laser`, `auto_focus`,
-`auto_position` and `arduino_steppers`. They are lazy and selected only through the workbook; their device-local
+`auto_position`, `arduino_steppers` and `anc300`. They are lazy and selected only through the workbook; their device-local
 READMEs and `documents/device_status.md` record environment-specific accepted
 limitations.
 

@@ -38,17 +38,14 @@ final result.
 | `arduino_steppers` | [arduino_steppers](../devices/arduino_steppers/README.md) | Asynchronous pending | Disabled | Fake protocol/offscreen and host-compiled sketch tests | Arduino IDE build/upload, pin wiring, travel/calibration and missed-step acceptance |
 | `auto_focus` | [auto_focus](../devices/auto_focus/README.md) | Explicit routed Z selection | Disabled | Synthetic source/actuator, persistence and offscreen tests | Setup-specific focus signal, backlash, native/distance units and limits |
 | `andor` | [andor](../devices/andor/README.md) | Bounded synchronous (camera required, spectrograph optional) | Disabled | Ported from the bench-tested Mfork package; fake-pylablib logic/widget/registration tests; integrated hardware scan pending | Bench-test snap/abort, nm calibration and cooler-preserving connect in this repository |
+| `anc300` | [ANC300](../devices/ANC300/README.md) | Asynchronous pending | Disabled | Simulated controller, scan and offscreen panel tests | Module/axis map, step direction, stop, enable/ground and a small map on the real controller |
 | `auto_position` | [auto_position](../devices/auto_position/README.md) | Explicit reference/router readiness | Disabled | Synthetic translations, persistence, nested scans and offscreen tests | Verify axis polarity, unique features and accepted shift/quality bounds on setup |
 
 The tracked startup configuration is [device_config.xlsx](../device_config.xlsx).
 For first commissioning, review a workbook with exactly one real driver enabled
 and retain `connect_on_start=FALSE` until the connection is requested manually.
 
-## Ongoing, unregistered packages
-
-| Package | Current availability | Blocking work before registration |
-| --- | --- | --- |
-| [ANC300](../devices/ANC300/README.md) | Source fragment retained; not an importable ZMeter device | Build widget/logic/hardware package, explicit transport/axes/units/limits/channels, bounded lifecycle, and simulator |
+## Unregistered IDs
 
 Selecting an unregistered ID must continue to produce a visible configuration
 validation error rather than constructing an uncertain integration.
