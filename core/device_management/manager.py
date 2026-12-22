@@ -511,6 +511,10 @@ class DeviceManager(QtCore.QObject):
         self._next_operation_id = 1
         self._session_calls = 0
         self._device_calls = 0
+        # Bulk lifecycle calls (stop/start/force stop) whose device callbacks
+        # are running. They run without ``_lock`` (see ``_run_bulk``), so this
+        # count is what keeps teardown and disconnect out while they run.
+        self._lifecycle_calls = 0
         self._activities: dict[int, tuple[str, str]] = {}
         self._next_activity_id = 1
         self._next_record_order = 1
@@ -898,6 +902,21 @@ class DeviceManager(QtCore.QObject):
             if connected and record.state is DeviceState.CONNECTING:
                 record.state = DeviceState.CONNECTED
         return connected
+
+    def connection_probe(self, device_id: str) -> Callable[[], bool] | None:
+        """The device's ``is_connected`` probe as a callable that does not
+        use the manager's lock; None when the device has no probe.
+
+        For a caller that polls on the GUI thread (the Session host's panel
+        watch): take it once when the device is built and drop it when the
+        device is terminated. Unlike ``device_connected`` it does not record
+        the connection in the manager."""
+
+        with self._lock:
+            adapter = self._require_record_locked(device_id).adapter
+        if adapter.registration.is_connected is None:
+            return None
+        return lambda: bool(adapter.connected())
 
     def device_instance(self, device_id: str) -> object:
         with self._lock:
@@ -1335,6 +1354,10 @@ class DeviceManager(QtCore.QObject):
             blockers.append(f"{self._session_calls} in-flight session call(s)")
         if self._device_calls:
             blockers.append(f"{self._device_calls} in-flight device call(s)")
+        if self._lifecycle_calls:
+            blockers.append(
+                f"{self._lifecycle_calls} in-flight device lifecycle call(s)"
+            )
         blockers.extend(
             f"{kind} activity: {description}"
             for kind, description in self._activities.values()
@@ -1866,15 +1889,36 @@ class DeviceManager(QtCore.QObject):
         *,
         device_ids: Iterable[str] | None = None,
     ) -> LifecycleReport:
+        """Call one lifecycle callback of every selected device, in order.
+
+        The callbacks run without ``_lock``. A scan boundary calls this from
+        a worker thread, and a panel's ``stop_scan``/``start_scan`` may hand
+        one step to the GUI thread and wait for it. If ``_lock`` were held
+        meanwhile, any GUI-thread use of the manager (a status check, a
+        device call) would wait for the worker while the worker waits for
+        the GUI thread, and the application would stop responding.
+
+        ``_lock`` only guards the checks and the records' state. While the
+        callbacks run, ``_lifecycle_calls`` refuses teardown and disconnect,
+        which the held lock used to keep out. Two bulk calls may now overlap;
+        the callbacks of one device still run one at a time (its adapter's
+        lifecycle lock).
+        """
+
         selected_ids = None if device_ids is None else frozenset(device_ids)
         with self._lock:
             self._require_loaded_locked(operation)
             if self._operation_active:
                 raise DeviceMutationBusyError(("device teardown in progress",))
-            failures: list[LifecycleFailure] = []
-            for record in self._records.values():
-                if selected_ids is not None and record.config.id not in selected_ids:
-                    continue
+            records = tuple(
+                record
+                for record in self._records.values()
+                if selected_ids is None or record.config.id in selected_ids
+            )
+            self._lifecycle_calls += 1
+        failures: list[LifecycleFailure] = []
+        try:
+            for record in records:
                 before = len(failures)
                 self._call_adapter(
                     record,
@@ -1883,9 +1927,13 @@ class DeviceManager(QtCore.QObject):
                     failures,
                 )
                 if len(failures) != before:
-                    record.state = DeviceState.ERROR
-                    record.error = failures[-1].describe()
-            return LifecycleReport(operation, tuple(failures))
+                    with self._lock:
+                        record.state = DeviceState.ERROR
+                        record.error = failures[-1].describe()
+        finally:
+            with self._lock:
+                self._lifecycle_calls -= 1
+        return LifecycleReport(operation, tuple(failures))
 
     def _teardown_records(
         self,

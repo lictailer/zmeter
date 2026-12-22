@@ -47,10 +47,18 @@ selected physical devices in their own panels first.
    Typed values update on Enter/focus loss, and spin arrows update immediately.
    X and Y are independent. Set settling time, input averaging and measurement
    point X/Y separately; editing the map center does not change the point.
+   Every map row runs from Start to End X, like a normal scan, so a lagging
+   input (for example a lock-in time constant) shifts all rows the same way.
+   Three waits apply: **Start wait at each row** once at the first pixel of a
+   row (after X jumps back and Y steps), **Settle after XY positioning** at
+   every pixel, and **Between input readings** between the readings of one
+   pixel when it takes several.
    Defaults are configuration examples, not certified
    mechanical travel limits. Device/global limits remain enforced.
-4. **Acquire new reference + go to point** performs a serpentine
-   scan and saves raw data/PNG. On success it commands the selected point.
+4. **Acquire new reference + go to point** scans the map and saves raw
+   data/PNG. The reference file records its row order; a reference saved
+   before rows ran in one direction (alternating rows) still loads, with a
+   message to acquire a new one. On success it commands the selected point.
    This is the only acquisition button that intentionally returns to that point.
 5. A point can also be picked by clicking the reference image. Clicking only
    fills the point fields: **Save edited point (no motion)** confirms

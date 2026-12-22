@@ -273,9 +273,14 @@ class AutoPositionMain(QtWidgets.QWidget):
             form.addRow("Map " + axis.upper(), editor)
         self._note(form, "Edit Start/End or Midpoint/Range; the other pair updates automatically. Range is the full width. "
                    "Step and Points update each other. The measurement point is independent of the map center.")
-        for key, label in (("settle_s", "Settle after XY positioning (s)"), ("sample_interval_s", "Between input readings (s)")):
+        for key, label in (("row_start_wait_s", "Start wait at each row (s)"),
+                           ("settle_s", "Settle after XY positioning (s)"),
+                           ("sample_interval_s", "Between input readings (s)")):
             self._number(form, "map." + key, label, getattr(g, key), low=0)
         self._number(form, "map.samples", "Input readings per pixel", g.samples, 1, 1000, True)
+        self._note(form, "Every row runs from Start to End X, like a normal scan. Start wait is added once at the first "
+                   "pixel of each row (after X jumps back and Y steps); settle is waited at every pixel; the time "
+                   "between readings applies when a pixel takes several readings.")
         self._note(form, "To change the point: click the reference image, then press Save edited point (no motion). "
                    "Changing the map or channels needs a new reference.")
 

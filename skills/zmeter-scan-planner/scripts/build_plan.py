@@ -36,7 +36,8 @@ QUEUE_FILE = "queue.json"
 QUEUE_FORMAT = "zmeter_queue"
 QUEUE_VERSION = 1
 SCAN_SETTING_PREFIX = "scan_setting_"
-PLOTS_PER_PAGE = "4"
+# ZMeter's plots-per-page layouts (rows x columns) and how many plots each shows.
+PLOT_LAYOUTS = (("2x1", 2), ("2x2", 4), ("2x4", 8), ("3x3", 9), ("3x4", 12))
 MAX_ARRAY_DIMS = 2
 FIXED_AXIS_KEY = "fixed_axis"
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -502,6 +503,14 @@ def _plots(scan, arrays=None):
     return {"line_plots": line_plots, "image_plots": image_plots}
 
 
+def plots_per_page(plot_count):
+    """The smallest ZMeter layout that shows ``plot_count`` plots on one page."""
+    for layout, size in PLOT_LAYOUTS:
+        if plot_count <= size:
+            return layout
+    return PLOT_LAYOUTS[-1][0]
+
+
 def scan_setting(scan, arrays=None):
     """A scan in the form ZMeter's Save setting writes (no data, empty log).
 
@@ -515,12 +524,13 @@ def scan_setting(scan, arrays=None):
     minutes = scan.get("estimated_minutes")
     if _number(minutes):
         comments = (comments + "\n" if comments else "") + f"Estimated duration: about {minutes:g} min (planner estimate)."
+    plots = _plots(scan, arrays)
     return {
         "levels": {f"level{i}": level for i, level in enumerate(fixed + user)},
         "data": {},
-        "plots": _plots(scan, arrays),
+        "plots": plots,
         "name": str(scan["name"]).strip(),
-        "plots_per_page": PLOTS_PER_PAGE,
+        "plots_per_page": plots_per_page(len(plots["line_plots"]) + len(plots["image_plots"])),
         "comments": comments,
         "scan_log": [],
     }

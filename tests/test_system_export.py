@@ -137,7 +137,7 @@ class SystemExportTests(unittest.TestCase):
             keys.keyring_available = False
             controller = SetupCaptureController(
                 main_window=fake_main_window(folder),
-                settings=profile.SetupCaptureSettings(Path(folder) / "settings"),
+                settings=profile.SetupCaptureSettings(Path(folder) / "settings" / "setup_capture.json"),
                 keys=keys,
                 lab_folder=REPO / "lab_context",
             )

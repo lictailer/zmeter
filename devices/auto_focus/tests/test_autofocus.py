@@ -496,7 +496,43 @@ class HardwareAdapterTests(unittest.TestCase):
         self.assertEqual(router.writes, [])
         self.assertEqual(len([r for r in router.requests if r["action"] == "read"]), 4)
 
-    def test_set_point_and_raster_are_routed_and_serpentine_values_have_consistent_axes(self):
+    def test_raster_rows_run_first_to_last_point_with_row_start_wait(self):
+        router = FakeRouter()
+        settings = replace(SourceSettings(), mode="raster", x_points=4, y_points=3, samples=2,
+                           xy_settle_s=0.01, sample_interval_s=0.02, row_start_wait_s=0.5,
+                           x_span=0.3, y_span=0.2)
+        source = RasterSource(settings, RouterIO(router))
+        source.prepare(threading.Event())
+
+        class RecordingStop(threading.Event):
+            def __init__(self):
+                super().__init__()
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                return False
+
+        stop = RecordingStop()
+        visited = []
+        original_sample = source._sample
+
+        def sample(event):
+            visited.append((source._last_x, source._last_y))
+            return original_sample(event)
+
+        source._sample = sample
+        source.acquire(stop)
+        xs, ys = np.linspace(-0.15, 0.15, 4), np.linspace(-0.1, 0.1, 3)
+        np.testing.assert_allclose(visited, [(x, y) for y in ys for x in xs])
+        pixel = [0.01, 0.02]
+        row = [0.01, 0.5, 0.02] + pixel * 3
+        # The final return to the center settles once more.
+        self.assertEqual(stop.waits, row * 3 + [0.01])
+        with self.assertRaisesRegex(ValueError, "row_start_wait_s"):
+            replace(settings, row_start_wait_s=-1).validate()
+
+    def test_set_point_and_raster_are_routed_and_values_have_consistent_axes(self):
         router = FakeRouter()
         settings = replace(SourceSettings(), mode="raster", x_points=5, y_points=3,
                            samples=1, xy_settle_s=0, x_span=0.4, y_span=0.2)

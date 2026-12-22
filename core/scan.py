@@ -22,6 +22,7 @@ from .scan_file_info import scan_format_version, stamp_scan_payload
 import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
+from zcore import watchdog
 from .scan_hooks import ScanFinished
 from .slack_notify.capture import plots_png
 from .setup_capture import questionnaire as setup_questionnaire
@@ -179,6 +180,36 @@ def read_scan_file(path):
         raise ValueError("Loaded file did not contain a scan dictionary.")
     scan_format_version(info)
     return info
+
+
+def plots_per_page_choice(value, choices):
+    """The plots-per-page layout in ``choices`` for a stored value, or None.
+
+    ZMeter stores the layout text ("2x2").  The scan template and scan files
+    written by other tools may hold a plot count instead (4 or "4"); that is
+    read as the smallest layout showing at least that many plots.
+    """
+    text = str(value).strip()
+    if text in choices:
+        return text
+    try:
+        count = int(text)
+    except ValueError:
+        return None
+    if count < 1:
+        return None
+    sizes = []
+    for choice in choices:
+        rows, _, columns = choice.partition("x")
+        try:
+            sizes.append((int(rows) * int(columns), choice))
+        except ValueError:
+            continue
+    sizes.sort()
+    for size, choice in sizes:
+        if size >= count:
+            return choice
+    return sizes[-1][1] if sizes else None
 
 
 def data_folder(main_window):
@@ -513,11 +544,7 @@ class Scan(QtWidgets.QWidget):
         self.all_level_setting.sig_info_changed.emit(self.all_level_setting.all_level_info)
         # When Scan is instantiated from an existing info dict (e.g. drag-copy
         # across scan-list areas), rehydrate persisted UI choices.
-        ppp_val = self.info.get("plots_per_page", None)
-        if ppp_val is not None:
-            idx = self.PlotsPerPage.findText(str(ppp_val))
-            if idx != -1:
-                self.PlotsPerPage.setCurrentIndex(idx)
+        self._show_plots_per_page(self.info.get("plots_per_page", None))
         plots_info = self.info.get("plots", None)
         if isinstance(plots_info, dict):
             self.all_plot_setting.update_ui(plots_info)
@@ -579,6 +606,15 @@ class Scan(QtWidgets.QWidget):
         if state not in {"idle", "preparing", "running", "finalizing"}:
             raise ValueError(f"unknown scan state: {state}")
         self._scan_state = state
+        # The watchdog follows a scan from "preparing" until it is idle again
+        # and logs it when nothing moves for 30 minutes (zcore/watchdog.py).
+        key = id(getattr(self, "logic", self))
+        if state == "idle":
+            watchdog.scan_ended(key)
+        else:
+            info = getattr(self, "info", None)
+            label = info.get("name") if isinstance(info, dict) else None
+            watchdog.scan_progress(key, label=label or "scan", state=state)
 
     def _start_boundary_job(self, operation, completion):
         active = self._boundary_thread
@@ -2107,6 +2143,18 @@ class Scan(QtWidgets.QWidget):
             return
         self.load_info(loaded_info, fileName)
 
+    def _show_plots_per_page(self, value):
+        """Select the stored plots-per-page layout; keep the current one if unknown."""
+        if value is None:
+            return
+        choices = [
+            self.PlotsPerPage.itemText(index)
+            for index in range(self.PlotsPerPage.count())
+        ]
+        choice = plots_per_page_choice(value, choices)
+        if choice is not None:
+            self.PlotsPerPage.setCurrentIndex(choices.index(choice))
+
     def load_info(self, loaded_info, fileName):
         """Show a scan read by read_scan_file from fileName in this window."""
         self.info = loaded_info
@@ -2121,11 +2169,7 @@ class Scan(QtWidgets.QWidget):
         if not isinstance(self.info.get("scan_log"), list):
             self.info["scan_log"] = []
 
-        ppp_val = self.info.get("plots_per_page", None)
-        if ppp_val is not None:
-            idx = self.PlotsPerPage.findText(str(ppp_val))
-            if idx != -1:
-                self.PlotsPerPage.setCurrentIndex(idx)
+        self._show_plots_per_page(self.info.get("plots_per_page", None))
 
         loaded_log_lines = list(self.info.get("scan_log", []))
 

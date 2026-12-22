@@ -5,4 +5,6 @@ core/shared_runtime/vendor/thorlabs_kinesis/*.xml -text -diff
 # Developer-only folders: kept in the repository but left out of release ZIPs
 # (the release workflow packages `git archive HEAD`, which honors export-ignore).
 /archive export-ignore
-/tests export-ignore
+/tests/* export-ignore
+# The lab PC scan test is run from an installed copy, so it stays in the ZIP.
+/tests/lab_test -export-ignore
