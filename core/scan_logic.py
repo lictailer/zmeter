@@ -20,10 +20,10 @@ import datetime
 import time
 import random
 from copy import deepcopy
-from concurrent.futures import ThreadPoolExecutor
 import re
 
 from zcore.channels import ChannelId, UnknownChannelError, WriteSource, WriteStatus
+from zcore.channels.service import ChannelIOError
 
 from .shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP
 from .array_getters import validate_array
@@ -32,6 +32,8 @@ from zcore import watchdog
 
 # Write phases after the plain writes of one scan point (see multi_thread_write).
 COMPENSATED_WRITE_ORDER = (SOURCE_GROUP, TARGET_GROUP)
+# Device names the scan engine knew before the channel service (PR 12).
+BUILT_IN_GROUPS = ("artificial_channel", *COMPENSATED_WRITE_ORDER, "default")
 
 # Example scan configuration structure showing the expected data format
 ScanInfo = {
@@ -718,6 +720,12 @@ class ScanLogic(QtCore.QThread):
         try:
             channel = self.channels.channel_id(channel_name)
         except UnknownChannelError:
+            # As before PR 12: a known device with an empty channel name, or
+            # a built-in group without channels yet, still names its device,
+            # so the error names the channel as written.
+            for device in (*self.channels.devices(), *BUILT_IN_GROUPS):
+                if channel_name.startswith(f"{device}_"):
+                    return device, channel_name[len(device) + 1 :]
             return channel_name, ""
         return channel.device, channel.name
 
@@ -764,42 +772,28 @@ class ScanLogic(QtCore.QThread):
         return device_channels
         
     def multi_thread_read(self, device_channels, level_index, target_index):
+        """Read one point's direct getters through the channel service:
+        devices in parallel, the channels of one device in order.
+        Compensated getters read the same devices as the plain getters, so
+        they run afterwards instead of in parallel with them."""
         if len(device_channels) == 0:
             return {}
-        # Compensated getters read the same devices as the plain getters, so
-        # they run afterwards instead of in parallel with them.
-        phases = [
-            {
-                device: channels
-                for device, channels in device_channels.items()
-                if device not in COMPENSATED_WRITE_ORDER
-            },
-            {
-                device: channels
-                for device, channels in device_channels.items()
-                if device in COMPENSATED_WRITE_ORDER
-            },
-        ]
-        combined_results = {}
-        for phase in phases:
-            if not phase:
-                continue
-            with ThreadPoolExecutor(max_workers=len(phase)) as executor:
-                futures = [
-                    executor.submit(
-                        self.read_single_device_all_channels,
-                        device,
-                        channel_list,
-                        level_index,
-                        target_index,
-                    )
-                    for device, channel_list in phase.items()
-                ]
-                # Combine all dictionary results into a single dictionary
-                for future in futures:
-                    result_dict = future.result()
-                    combined_results.update(result_dict)
-        return combined_results
+        batches = {
+            device: [self._point_channel(device, channel) for channel in channels]
+            for device, channels in device_channels.items()
+        }
+        try:
+            return self.channels.read_many(
+                batches, scan_point=True, later_phases=(COMPENSATED_WRITE_ORDER,)
+            )
+        except ChannelIOError as error:
+            self._raise_scan_io_error(
+                operation="read",
+                channel=error.channel,
+                level_index=level_index,
+                target_index=target_index,
+                exc=error.cause,
+            )
 
     def build_nan_measurements(self, device_channels):
         skipped_measurements = {}
@@ -808,54 +802,13 @@ class ScanLogic(QtCore.QThread):
                 skipped_measurements[f"{device}_{channel}"] = np.nan
         return skipped_measurements
 
-    @staticmethod
-    def _point_channel(device, channel):
-        """The ``ChannelId`` of a grouped channel; the full string when the
-        name matched no device (the service then raises its KeyError)."""
-        if channel == "":
-            return f"{device}_"
+    def _point_channel(self, device, channel):
+        """The ``ChannelId`` of a grouped channel; the full name when it has
+        no channel part or its device is not in the service (the service then
+        raises the old error naming the channel as written)."""
+        if channel == "" or device not in self.channels.devices():
+            return f"{device}_{channel}"
         return ChannelId(device, channel)
-
-    def read_single_device_all_channels(self, device, channel_list, level_index, target_index):
-        result = {}
-        for channel in channel_list:
-            full_channel = f"{device}_{channel}"
-            try:
-                result[full_channel] = self.channels.read(
-                    self._point_channel(device, channel), scan_point=True
-                )
-            except Exception as exc:
-                self._raise_scan_io_error(
-                    operation="read",
-                    channel=full_channel,
-                    level_index=level_index,
-                    target_index=target_index,
-                    exc=exc,
-                )
-        return result
-
-    def write_single_device_all_channels(self, device, channel_value_list, level_index, target_index):
-        for channel, value in channel_value_list.items():
-            full_channel = f"{device}_{channel}"
-            try:
-                result = self.channels.write(
-                    self._point_channel(device, channel),
-                    value,
-                    WriteSource.SCAN,
-                    scan_point=True,
-                )
-                if result.status is WriteStatus.ABORTED:
-                    self.received_stop = True
-                    return
-            except Exception as exc:
-                self._raise_scan_io_error(
-                    operation="write",
-                    channel=full_channel,
-                    value=value,
-                    level_index=level_index,
-                    target_index=target_index,
-                    exc=exc,
-                )
 
     def _build_write_payload(self, level_index, target_index):
         """
@@ -887,40 +840,44 @@ class ScanLogic(QtCore.QThread):
         return device_channels
 
     def multi_thread_write(self, level_index, target_index):
+        """Write one point through the channel service: devices in parallel,
+        the channels of one device in setter order. Shift-compensation groups
+        run after the plain writes of the point: compensated sources next,
+        compensated targets last, so a target correction always sees the
+        source value written at this point. An aborted write (a force stop
+        during an artificial ramp) stops the scan."""
         writing_device_channels = self._build_write_payload(level_index, target_index)
         if len(writing_device_channels) == 0:
             return
-
-        # Shift-compensation groups run after the plain writes of the point:
-        # compensated sources next, compensated targets last, so a target
-        # correction always sees the source value written at this point.
-        phases = [
-            {
-                device: channels
-                for device, channels in writing_device_channels.items()
-                if device not in COMPENSATED_WRITE_ORDER
+        batches = {
+            device: {
+                self._point_channel(device, channel): value
+                for channel, value in channel_values.items()
             }
-        ]
-        for group in COMPENSATED_WRITE_ORDER:
-            if group in writing_device_channels:
-                phases.append({group: writing_device_channels[group]})
+            for device, channel_values in writing_device_channels.items()
+        }
+        try:
+            results = self.channels.write_many(
+                batches,
+                WriteSource.SCAN,
+                scan_point=True,
+                later_phases=tuple((group,) for group in COMPENSATED_WRITE_ORDER),
+            )
+        except ChannelIOError as error:
+            self._stop_if_aborted(error.results)
+            self._raise_scan_io_error(
+                operation="write",
+                channel=error.channel,
+                value=error.value,
+                level_index=level_index,
+                target_index=target_index,
+                exc=error.cause,
+            )
+        self._stop_if_aborted(results)
 
-        for phase in phases:
-            if not phase:
-                continue
-            with ThreadPoolExecutor(max_workers=len(phase)) as executor:
-                futures = [
-                    executor.submit(
-                        self.write_single_device_all_channels,
-                        device,
-                        channel_value_list,
-                        level_index,
-                        target_index,
-                    )
-                    for device, channel_value_list in phase.items()
-                ]
-                for future in futures:
-                    future.result()
+    def _stop_if_aborted(self, results):
+        if any(result.status is WriteStatus.ABORTED for result in results):
+            self.received_stop = True
 
     def generate_file_for_save(self):
         """

@@ -274,16 +274,39 @@ class ArtificialRoutingTests(unittest.TestCase):
 
     def test_physical_channel_named_like_an_artificial_one_goes_to_its_device(self):
         logic, device_calls, artificial_calls = self.make_logic()
-        logic.write_single_device_all_channels("lockin", {"E": 0.5}, 0, 0)
-        reads = logic.read_single_device_all_channels("lockin", ["E"], 0, 0)
+        logic._build_write_payload = lambda *_indices: {"lockin": {"E": 0.5}}
+        logic.multi_thread_write(0, 0)
+        reads = logic.multi_thread_read({"lockin": ["E"]}, 0, 0)
         self.assertEqual(device_calls, [("write", "lockin_E", 0.5), ("read", "lockin_E")])
         self.assertEqual(artificial_calls, [])
         self.assertEqual(reads, {"lockin_E": 3.0})
 
     def test_artificial_device_channels_go_to_the_artificial_logic(self):
         logic, device_calls, artificial_calls = self.make_logic()
-        logic.write_single_device_all_channels("artificial_channel", {"E": 0.5}, 0, 0)
-        reads = logic.read_single_device_all_channels("artificial_channel", ["E"], 0, 0)
+        logic._build_write_payload = lambda *_indices: {"artificial_channel": {"E": 0.5}}
+        logic.multi_thread_write(0, 0)
+        reads = logic.multi_thread_read({"artificial_channel": ["E"]}, 0, 0)
         self.assertEqual(artificial_calls, [("write", "E", 0.5), ("read", "E")])
         self.assertEqual(device_calls, [])
         self.assertEqual(reads, {"artificial_channel_E": 7.0})
+
+
+class UnmatchedChannelNameTests(unittest.TestCase):
+    """Names the service's device list does not parse keep the device the
+    scan engine named before PR 12, so errors name the channel as written."""
+
+    def test_built_in_groups_and_empty_channel_names(self):
+        logic = ScanLogic(channels=FakeChannelService(("daq",), write=lambda *_: None))
+        self.assertEqual(
+            logic.extract_device_from_channel("compensated_target_daq_AO0"),
+            ("compensated_target", "daq_AO0"),
+        )
+        self.assertEqual(logic.extract_device_from_channel("daq_"), ("daq", ""))
+        self.assertEqual(logic.extract_device_from_channel("nothing"), ("nothing", ""))
+        logic._build_write_payload = lambda *_indices: {"compensated_target": {"daq_AO0": 1.0}}
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "channel=compensated_target_daq_AO0; value=1.0; cause=KeyError: "
+            "\"No equipment found that matches channel 'compensated_target_daq_AO0'.\"",
+        ):
+            logic.multi_thread_write(0, 0)

@@ -561,6 +561,18 @@ class HaltTests(Case):
         self.assertFalse(self.runner.halted)
         self.assertTrue(self.runner.set("enabled", True, source=Source.SCAN).is_ok)
 
+    def test_halt_refuses_queue_and_router_writes_too(self):
+        # Before phase 2 PR 13 these came through the facade as scan writes.
+        self.connect()
+        self.assertTrue(self.runner.halt().is_ok)
+        for source in (Source.QUEUE, Source.ROUTER):
+            with self.subTest(source=source):
+                refused = self.runner.set("enabled", True, source=source)
+                self.assertIs(refused.status, Status.FAILED)
+                self.assertIn("scan was stopped", refused.reason)
+        self.assertEqual(self.written("enabled"), [])
+        self.assertTrue(self.runner.set("enabled", True, source=Source.PANEL).is_ok)
+
     def test_force_stop_latches_too(self):
         self.connect()
         self.runner.force_stop(timeout_s=WAIT_S).safe.result(WAIT_S)

@@ -70,3 +70,18 @@ class Result:
     @classmethod
     def unknown(cls, reason: str = "") -> "Result":
         return cls(Status.UNKNOWN, None, reason)
+
+
+class DeviceOperationError(RuntimeError):
+    """A device call through the Runner did not succeed. ``status`` is the
+    ``Status`` and ``result`` the whole ``Result``.
+
+    Raised by the callers that need a value (the bridge facade, the channel
+    service's Runner provider), so a failed read is never stored as data.
+    Defined here since phase 2 PR 13; ``zui.bridge.facade`` re-exports it."""
+
+    def __init__(self, device: str, description: str, result: Result):
+        self.status = result.status
+        self.result = result
+        detail = f": {result.reason}" if result.reason else ""
+        super().__init__(f"{device}: {description} {result.status.value}{detail}")
