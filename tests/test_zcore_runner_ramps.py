@@ -187,6 +187,41 @@ class NamedRateDevice(Device):
         self.driver.stop()
 
 
+class ThresholdDevice(Device):
+    """``bias`` ramps 0.1 per step; moves of at most ``threshold`` (read from
+    the driver's ``level`` value) are one write."""
+    driver_class = Driver
+    identify = "idn"
+
+    bias = Parameter(
+        float,
+        limits=(-10.0, 10.0),
+        get="get_bias",
+        set="set_bias",
+        ramp=Ramp(rate=10.0, interval=0.01, threshold="threshold"),
+    )
+    threshold = Parameter(float, get="get_level")
+
+    def stop_hardware(self):
+        self.driver.stop()
+
+
+class FixedThresholdDevice(Device):
+    driver_class = Driver
+    identify = "idn"
+
+    bias = Parameter(
+        float,
+        limits=(-10.0, 10.0),
+        get="get_bias",
+        set="set_bias",
+        ramp=Ramp(rate=10.0, interval=0.01, threshold=0.25),
+    )
+
+    def stop_hardware(self):
+        self.driver.stop()
+
+
 class Recorder:
     def __init__(self, bus):
         self.events = []
@@ -417,6 +452,57 @@ class NamedRateTests(Case):
             self.assertIs(result.status, Status.FAILED)
             self.assertIn("not a positive number", result.reason)
         self.assertEqual(self.written("bias"), [])
+
+
+class ThresholdTests(Case):
+    device_class = ThresholdDevice
+
+    def test_a_move_within_the_threshold_is_one_write(self):
+        self.connect()
+        self.driver.values["level"] = 0.25
+        result = self.runner.set("bias", 0.25, source=Source.SCAN)
+        self.assertTrue(result.is_ok, result)
+        self.assertEqual(self.written("bias"), [0.25])
+        self.assertEqual(self.driver.calls[0], ("get_bias",))  # the start is read first
+
+    def test_a_move_beyond_the_threshold_still_steps(self):
+        self.connect()
+        self.driver.values["level"] = 0.25
+        self.assertTrue(self.runner.set("bias", 1.0, source=Source.PANEL).is_ok)
+        self.assertEqual(len(self.written("bias")), 10)
+
+    def test_the_threshold_is_measured_from_the_read_start(self):
+        self.connect()
+        self.driver.values["level"] = 0.25
+        self.driver.values["bias"] = 2.0  # changed on the front panel
+        self.assertTrue(self.runner.set("bias", 0.2, source=Source.SCAN).is_ok)
+        self.assertEqual(len(self.written("bias")), 18)
+
+    def test_zero_threshold_always_steps(self):
+        self.connect()
+        self.driver.values["level"] = 0.0
+        self.assertTrue(self.runner.set("bias", 0.25, source=Source.PANEL).is_ok)
+        self.assertEqual(len(self.written("bias")), 3)
+
+    def test_a_negative_or_nan_threshold_writes_nothing(self):
+        self.connect()
+        for threshold in (-0.1, float("nan")):
+            self.driver.values["level"] = threshold
+            result = self.runner.set("bias", 0.1, source=Source.PANEL)
+            self.assertIs(result.status, Status.FAILED)
+            self.assertIn("ramp threshold", result.reason)
+        self.assertEqual(self.written("bias"), [])
+
+
+class FixedThresholdTests(Case):
+    device_class = FixedThresholdDevice
+
+    def test_a_numeric_threshold(self):
+        self.connect()
+        self.assertTrue(self.runner.set("bias", -0.25, source=Source.SCAN).is_ok)
+        self.assertEqual(self.written("bias"), [-0.25])
+        self.assertTrue(self.runner.set("bias", 0.25, source=Source.SCAN).is_ok)
+        self.assertEqual(len(self.written("bias")), 1 + 5)
 
 
 class ForceStopTests(Case):

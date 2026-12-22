@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-04
 - Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): `identify()`, `identity_contains`, address only at connect, connect sequence
+- Amended 2026-12-18: `Ramp.threshold` and `Device.runtime_services` (section 12)
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -90,7 +91,7 @@ All of these are Qt-free values in `zcore.devices`.
 | `Choice(options, settle_s=0.0)` | A fixed set of discrete states with labels (combo box in the panel), used as a `Parameter` dtype: `Parameter(Choice({"10 ms": 8, "30 ms": 9}), ...)`. Values are all numbers or all strings; the options are the limit. |
 | `ArrayParameter(axes, shape, axis_values=None, unit=None, get, timeout=None)` | A long array read, at most two axes. Has its own timeout and is cancellable. |
 | `MultiParameter(components, get, unit)` | Several values from one hardware read (SR860 X, Y, R, theta). |
-| `Ramp(rate, interval=0.05)` | Stepped write. `rate` is a number or the name of another parameter. |
+| `Ramp(rate, interval=0.05, threshold=None)` | Stepped write. `rate` and `threshold` are numbers or names of other parameters (threshold amended 2026-12-18, section 12). |
 | `Stable(tolerance, duration_s, timeout_s)` | Readout must stay inside the tolerance for the duration. |
 | `Trigger(call, *, scan=True, long=False)` | A control channel where writing any finite value runs `call` once. The value is ignored and only recorded. This keeps today's behavior of `auto_focus_focus`, `auto_position_position`, `default_count`, and `default_slack_notification`. |
 | `@action(label, long=False)` | A panel-only operation (homing, load reference). User actions take no arguments in phase 1. |
@@ -403,7 +404,7 @@ Made precise by the bridge (phase 1, PR 7, `zui/bridge/`):
   is a dotted path to a `BridgeWidget` subclass; it cannot live in the device
   package (layering rule 5). The plan's `runtime_service` argument is left out
   until a declarative device needs a shared runtime (phase 5), to avoid an
-  unused interface. The Runner is named after the driver ID.
+  unused interface (added 2026-12-18 as `runtime_services`, section 12). The Runner is named after the driver ID.
 - `connect` waits on the Runner's connect with the registry timeout and returns
   literal `True` or raises with the result's reason. `startup_connect` shows
   the address, submits the connect and returns `None`; like every asynchronous
@@ -519,6 +520,28 @@ write passes the device limits. Phase 1 builds no virtual channel.
   decision 7). The second phase 1 interface, `mockDevice` importing the
   simulator from `devices/sim_device/`, is added to ADR 003 in the pull request
   that moves the simulator.
+
+### 12. Ramp threshold and runtime services (amended 2026-12-18)
+
+Added for the first real declarative instrument (Keithley 2450):
+
+- `Ramp(threshold=...)`: a number `>= 0`, or the name of another readable
+  `float`/`int` parameter, read at the start of every ramp like a named
+  rate. When the target is within the threshold of the read start value,
+  the ramp is one write of the target; otherwise it steps as before. `None`
+  and `0` always step. A named threshold that is not a number `>= 0` fails
+  the ramp before any write. The start value is still read first, so a value
+  changed on the front panel is never skipped over by more than the
+  threshold. This replaces the `rampThreshold` idea of dsyff/sm and lets a
+  scan with small steps write each point once.
+- `Device.runtime_services`: a tuple of shared runtime service names (today
+  only `visa`). The default `connect` builds `driver_class(**runtime)`, where
+  `runtime` maps each declared name to the shared service, so a VISA device
+  uses the one `ResourceManager` of `core/shared_runtime`.
+  `declarative_registration(..., runtime_services=(...))` repeats the tuple
+  because the registry must not import the device; the factory refuses a
+  device class whose tuple differs. This is the `runtime_service` argument
+  that section 7 left out until a device needed it.
 
 ## Consequences
 

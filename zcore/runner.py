@@ -35,7 +35,8 @@ Behaviors that make the Runner safe for real instruments (phase 1, PR 5):
   equal steps of at most ``rate * interval``; every step passes the limit
   check, checks for cancellation and publishes ``Progress``. The declared rate
   is an upper bound: slow I/O makes the ramp slower, never the steps larger.
-  No readback is compared per step. A ramp that is stopped returns
+  No readback is compared per step. A move within the ramp's ``threshold``
+  of the read start value is one write. A ramp that is stopped returns
   ``Result.cancelled`` with the last written value;
 * ``cancel()`` stops a ramp or a stable wait in progress at its next step;
   ``force_stop()`` also calls ``stop_hardware()`` on the caller's thread
@@ -1512,11 +1513,28 @@ class Runner:
                 raise ValueError(f"ramp rate {parameter.ramp.rate!r} read {rate!r}, not a positive number")
         return float(rate)
 
+    def _ramp_threshold(self, parameter):
+        """The ramp's one-write distance: 0 when none is declared."""
+        threshold = parameter.ramp.threshold
+        if threshold is None:
+            return 0.0
+        if isinstance(threshold, str):
+            threshold = self._invoke(self._spec.parameters[threshold].get)
+            if not (_is_number(threshold) and math.isfinite(threshold) and threshold >= 0):
+                raise ValueError(
+                    f"ramp threshold {parameter.ramp.threshold!r} read {threshold!r}, "
+                    f"not a number >= 0"
+                )
+        return float(threshold)
+
     @staticmethod
-    def _ramp_points(parameter, start, target, rate):
+    def _ramp_points(parameter, start, target, rate, threshold=0.0):
         """The values a ramp writes: equal steps of at most ``rate *
-        interval`` from ``start`` (excluded) to ``target`` (included)."""
+        interval`` from ``start`` (excluded) to ``target`` (included), or
+        ``target`` alone when it lies within ``threshold`` of ``start``."""
         span = target - start
+        if abs(span) <= threshold:
+            return [target]
         largest = rate * parameter.ramp.interval
         count = max(1, math.ceil(abs(span) / largest - 1e-9))
         points = []
@@ -1542,9 +1560,10 @@ class Runner:
             if not (_is_number(start) and math.isfinite(start)):
                 raise ValueError(f"driver returned {start!r} as the start value, not a finite number")
             rate = self._ramp_rate(parameter)
+            threshold = self._ramp_threshold(parameter)
         except Exception as exc:
             return self._failure(operation, exc)
-        points = self._ramp_points(parameter, start, target, rate)
+        points = self._ramp_points(parameter, start, target, rate, threshold)
         interval = parameter.ramp.interval
         last = None
         for index, point in enumerate(points, 1):

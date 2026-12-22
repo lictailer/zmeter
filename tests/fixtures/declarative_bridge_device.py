@@ -153,3 +153,17 @@ class BridgeTestDevice(Device):
 
 class IntAddressDevice(BridgeTestDevice):
     connection = Connection(address=int)
+
+
+class VisaBridgeTestDriver(BridgeTestDriver):
+    """Records the shared runtime it was built with (``None`` in tests that
+    build it without one)."""
+
+    def __init__(self, visa=None):
+        super().__init__()
+        self.visa = visa
+
+
+class VisaBridgeTestDevice(BridgeTestDevice):
+    driver_class = VisaBridgeTestDriver
+    runtime_services = ("visa",)
