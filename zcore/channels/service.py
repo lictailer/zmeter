@@ -161,6 +161,15 @@ class ChannelService:
                 return WriteResult.refusal(
                     full, value, f"{OUTSIDE_SCAN_LIMIT}: {number} not in [{low}, {high}]", source
                 )
+        artificial = self._artificial
+        if artificial is not None and device == artificial.device:
+            # Not a sweep point (a queue manual set, the router): the same
+            # call as the catalog callable, but a value the artificial
+            # channel refuses comes back as refused instead of as written.
+            result = artificial.write(name, value, source)
+            if result.written:
+                self.record.record_write(full, value)
+            return result
         provider = self._provider_for(device)
         try:
             complete = provider.write(device, name, value, full, source)

@@ -115,6 +115,15 @@ device of that phase has finished, as today.
 Scan point writes carry `scan_point=True`. A virtual channel may treat a sweep
 point differently from a one-off write: the artificial channel remembers the
 pending target of a pair that is split over two levels only for sweep points.
+A one-off write to the artificial channel (a queue manual set, the router, a
+scan's manual set before or after a level, an inner write of Shift
+Compensation) keeps the artificial channel's answer since the experience
+update, part 1: a value it refuses is a `refused` result, a ramp stopped by a
+force stop is `aborted`, and neither is recorded (before, both were reported
+as written). For Shift Compensation with an artificial channel as a mapping
+source this means that a refused source value writes no target correction and
+the compensated write reports false (before, the target was corrected although
+the source had not moved).
 
 The service owns the record of the last value read or written per channel
 (today's `ChannelValueRecord`, moved to `zcore/channels/value_record.py`). It
@@ -213,7 +222,7 @@ What a refused write does:
 | Source | Effect |
 | --- | --- |
 | scan | The readouts of that point are NaN (as today), and the refusal is written to the audit log |
-| queue | A warning line in the queue log with channel, value and reason; the queue continues (phase 2 decision 8; today the refusal is silent) |
+| queue | The manual set ends as failed, with channel, value and reason in the queue log. By default the queue then stops after that item and keeps the items after it pending; it continues with the next item only when "Stop on failure" in the scan list is unticked (experience update part 1, which replaces "the queue continues" of phase 2 decision 8) |
 | router | An error response with the reason (phase 2 decision 9; today the answer is "ok"), so a coordinator such as autofocus stops as for any failed write |
 | panel | The panel shows the reason; declarative devices only until their migration |
 

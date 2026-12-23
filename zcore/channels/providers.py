@@ -121,9 +121,12 @@ class ArtificialScanProvider:
     ``artificial_channels``, ``set_channel_value(name, value,
     is_scan_write=True)``, ``read_channel_value(name)``,
     ``consume_skip_read_for_scan()``, ``reset_skip_next_scan_read()``).
-    Writes and reads that are not sweep points still go through the legacy
-    catalog callables, which call the same logic without ``is_scan_write``.
-    Nothing here is recorded in the value record, as before.
+    Reads that are not sweep points still go through the legacy catalog
+    callables. A write that is not a sweep point makes the catalog callable's
+    call (the same logic without ``is_scan_write``) through ``write``, so the
+    service can report a value the artificial channel refused; the service
+    records it in the value record when it was written, as before. Sweep
+    points are not recorded, as before.
     """
 
     device = ARTIFICIAL_DEVICE
@@ -137,9 +140,21 @@ class ArtificialScanProvider:
             raise missing_channel_error(self.device, name, full)
 
     def write_point(self, name: str, value, source: WriteSource) -> WriteResult:
+        return self._write(name, value, source, is_scan_write=True)
+
+    def write(self, name: str, value, source: WriteSource) -> WriteResult:
+        """A write that is not a sweep point (a queue manual set, the router,
+        a scan's manual set): the call the catalog callable makes, with the
+        logic's answer kept, so a refused value is reported as refused."""
+        return self._write(name, value, source, is_scan_write=False)
+
+    def _write(self, name: str, value, source: WriteSource, *, is_scan_write: bool) -> WriteResult:
         self._check(name)
         full = f"{self.device}_{name}"
-        result = self._logic.set_channel_value(name, value, is_scan_write=True)
+        if is_scan_write:
+            result = self._logic.set_channel_value(name, value, is_scan_write=True)
+        else:
+            result = self._logic.set_channel_value(name, value)
         if result.get("aborted", False):
             return WriteResult.aborted(full, value, "ramp stopped by a force stop", source)
         if result.get("skipped", False):
