@@ -294,6 +294,12 @@ class KinesisRuntime:
         known to be safe: the runtime stays failed until ZMeter is restarted.
         """
 
+        if self._validated_manifest is None and self._process_bits != 64:
+            # Nothing was loaded here either, but no file fixes this.
+            return KinesisRuntimeError(
+                "The Thorlabs Kinesis libraries need 64-bit Python and this ZMeter "
+                f"runs on {self._process_bits}-bit Python. Start ZMeter with 64-bit Python."
+            )
         if self._validated_manifest is None:
             return KinesisRuntimeError(
                 f"The Thorlabs Kinesis libraries were not loaded: {exc}. "

@@ -33,7 +33,8 @@ connection failure.
 If the file check against `manifest.json` fails (a missing file, a wrong size
 or hash), nothing has been loaded yet: the connect fails with the reason, and
 the next connect checks the files again, so ZMeter does not need a restart
-after the folder is fixed. If a DLL or .NET assembly fails to load after the
+after the folder is fixed. On 32-bit Python the message says to start ZMeter
+with 64-bit Python instead. If a DLL or .NET assembly fails to load after the
 check passed, libraries may be partly loaded and cannot be unloaded; every
 Kinesis connect and the Kinesis part of Search are then refused until ZMeter
 is closed and started again, and the message says so.

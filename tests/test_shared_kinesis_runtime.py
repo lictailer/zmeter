@@ -121,8 +121,16 @@ class KinesisRuntimeTests(unittest.TestCase):
 
         make_runtime_dir(self.runtime_dir)
         runtime, *_ = self.make_runtime(process_bits=32)
-        with self.assertRaisesRegex(KinesisRuntimeError, "64-bit"):
-            runtime.load_native("k10cr1")
+        for attempt in (lambda: runtime.load_native("k10cr1"), lambda: runtime.load_managed("bbd30x")):
+            with self.assertRaises(KinesisRuntimeError) as caught:
+                attempt()
+            # No "fix this, no restart" advice: only 64-bit Python helps.
+            self.assertEqual(
+                str(caught.exception),
+                "The Thorlabs Kinesis libraries need 64-bit Python and this ZMeter "
+                "runs on 32-bit Python. Start ZMeter with 64-bit Python.",
+            )
+        self.assertIsNone(runtime.diagnostics["failed"])
 
     def test_each_managed_dependency_is_required_and_hash_checked(self):
         for filename in BBD30X_TRANSITIVE_FILES:
