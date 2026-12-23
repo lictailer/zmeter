@@ -358,6 +358,20 @@ pylablib. `test_scan_planner_skill` checks the planner's fixed-level output by
 loading it in a Scan window. The Andor bench checklist is in
 `devices/andor/README.md`.
 
+The offline scan editor is checked against ZMeter's own code:
+
+```powershell
+python -B -m unittest -v tests.test_scan_editor
+```
+
+It runs the `zmeter-core` script block of
+`skills/zmeter-scan-editor/zmeter_scan_editor.html` in Qt's JavaScript engine
+(`PyQt6.QtQml`) and compares linear edits, value lists, setting arrays, fixed
+levels, plot choices, channel and level checks, point totals and file names with
+the `core/` code they copy. Every scan and queue in `tests/lab_test` is exported
+by the editor and loaded back with ZMeter's loaders and the Scan window. The
+page's buttons and dialogs need a browser and are not covered.
+
 - Parse changed `.ui` files with a hardware-independent XML parser or load only the affected widget offscreen with simulated dependencies.
 - For persistence changes, save to a temporary directory, reload, compare schema/data including `NaN`, verify duplicate naming, and test partial-write/failure reporting.
 - For threading changes, use deterministic barriers/events and bounded waits; never rely on long sleeps or real transport timing.
