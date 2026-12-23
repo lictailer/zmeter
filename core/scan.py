@@ -612,6 +612,11 @@ class Scan(QtWidgets.QWidget):
         self._notify(message)
 
     @property
+    def last_run_error_notice(self):
+        """The plain error sentence of the last run, or None when it had no error."""
+        return self._run_error_notice
+
+    @property
     def outputs_finalized(self) -> bool:
         """Return whether restore and output work for the last run is complete."""
         return bool(self._outputs_finalized and not self._finalize_outputs_scheduled)
@@ -1665,8 +1670,9 @@ class Scan(QtWidgets.QWidget):
     def _warn_channels_without_scan_limit(self, levels):
         """Log once which written channels have no scan limit.  Never raises.
 
-        Warning only: writes are unchanged.  In v2 a scan that writes a
-        channel without a scan limit will refuse to start (ADR 003).
+        Warning only: writes are unchanged and the scan starts as usual.
+        The owner decided on 2026-12-23 that this stays a warning for good;
+        a missing scan limit never refuses a start.
         Returns the channels without a scan limit.
         """
         check = getattr(self.main_window, "channels_without_scan_limit", None)
@@ -1866,9 +1872,7 @@ class Scan(QtWidgets.QWidget):
         if force_stop_error is not None:
             raise force_stop_error
 
-    _START_SEALED = (
-        "Not started: ZMeter is closing or its device list is being changed."
-    )
+    _START_SEALED = "Not started: ZMeter is closing."
     _RESTART_AFTER_SAVING = (
         "The last run is still being saved; the scan starts again by itself "
         "when that is done. Stop cancels this."

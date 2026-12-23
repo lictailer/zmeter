@@ -14,7 +14,9 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np
 from PyQt6 import QtCore, QtWidgets
+from PyQt6.QtTest import QTest
 
 from core.all_level import AllLevelSetting
 from core.array_levels import FIXED_AXIS_KEY
@@ -340,7 +342,7 @@ class ScanWindowMessageTests(unittest.TestCase):
 
         self.assertFalse(self.scan.when_scan_clicked())
         self.assertEqual(
-            self._line(), "Not started: ZMeter is closing or its device list is being changed."
+            self._line(), "Not started: ZMeter is closing."
         )
         self.scan.message_line.clear_message()
         self.assertFalse(self.scan.start_scan())
@@ -540,6 +542,26 @@ class ScanWindowMessageTests(unittest.TestCase):
         )
         self.assertIn("JSON backup skipped: drive Z: not found.", self._log())
 
+    def test_last_run_error_notice_is_the_error_sentence_of_the_last_run(self):
+        self.assertIsNone(self.scan.last_run_error_notice)
+
+        self.scan.handle_scan_error(
+            "RuntimeError: operation=read; level=0; indices=[4]; channel=SR860_0_X; "
+            "cause=TimeoutError: no answer"
+        )
+
+        self.assertEqual(
+            self.scan.last_run_error_notice,
+            "The scan stopped: reading SR860_0_X failed (no answer).",
+        )
+        self.assertEqual(self.scan.last_run_error_notice, self._line())
+        with self.assertRaises(AttributeError):
+            self.scan.last_run_error_notice = "changed"
+
+        # The next run starts without an error.
+        self.scan._start_new_scan_log_session()
+        self.assertIsNone(self.scan.last_run_error_notice)
+
     def test_scan_stopped_by_an_error_keeps_the_error_in_the_finish_line(self):
         path = str(self.output_root / "0000_messages.json")
         self.scan.handle_scan_error(
@@ -591,6 +613,35 @@ class ScanWindowMessageTests(unittest.TestCase):
             101,
         )
         self.assertIn("Points must be a whole number", self._log())
+
+    def test_typing_a_value_list_says_nothing_until_it_is_finished(self):
+        setter = self._level(0).verticalLayout.itemAt(0).widget()
+        setter.explicit_cb.setChecked(True)
+        box = setter.explicit_setting.textEdit
+        box.clear()
+        self.scan.message_line.clear_message()
+        log_lines = len(self.scan._display_log_history)
+
+        QTest.keyClicks(box, "-1, -2.5e-3, -4")
+        QTest.keyClick(box, QtCore.Qt.Key.Key_Return)
+
+        self.assertEqual(self._line(), "")
+        self.assertEqual(len(self.scan._display_log_history), log_lines)
+        np.testing.assert_array_equal(
+            self.scan.info["levels"]["level0"]["setters"]["setter0"]["destinations"],
+            [-1.0, -0.0025, -4.0],
+        )
+
+        QTest.keyClicks(box, ", 5x")
+        self.assertEqual(self._line(), "")
+        QTest.keyClick(box, QtCore.Qt.Key.Key_Return)
+
+        self.assertEqual(
+            self._line(),
+            "'5x' in the list of values is not a number, "
+            "so this setter has no points until it is corrected.",
+        )
+        self.assertEqual(len(self.scan._display_log_history), log_lines + 1)
 
     def test_sentences_still_arrive_after_levels_are_added_and_rebuilt(self):
         self.scan.all_level_setting.add_pb.click()

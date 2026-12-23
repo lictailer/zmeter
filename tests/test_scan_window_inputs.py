@@ -19,7 +19,8 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
+from PyQt6.QtTest import QTest
 
 from core.individual_setter import ExplicitSetting, IndividualSetter, LinearSetting
 from core.scan import Scan
@@ -179,9 +180,58 @@ class LinearSettingInputTests(unittest.TestCase):
             "span_le": ("Span", "1"),
         }
         for box_name, (label, shown) in boxes.items():
-            for text in ("abc", "", "1,5", "nan", "inf"):
+            for text in ("abc", "", "1,5", "inf", "-inf", "1e999"):
                 with self.subTest(box=box_name, text=text):
                     self._assert_refused(box_name, text, shown, f"{label} must be a number")
+
+    def test_nan_is_taken_over_in_start_end_mid_and_span_as_before(self):
+        # A NaN sweep tells the scan engine to leave the channel alone.
+        nan = float("nan")
+        cases = {
+            "start_le": {"start": nan, "end": 0.5, "step": nan, "mid": nan, "span": nan},
+            "end_le": {"start": -0.5, "end": nan, "step": nan, "mid": nan, "span": nan},
+            "mid_le": {"start": nan, "end": nan, "step": 0.01, "mid": nan, "span": 1},
+            "span_le": {"start": nan, "end": nan, "step": nan, "mid": 0, "span": nan},
+        }
+        for box_name, expected in cases.items():
+            for text in ("nan", " NaN "):
+                with self.subTest(box=box_name, text=text):
+                    widget = LinearSetting()
+                    self.addCleanup(widget.deleteLater)
+                    messages, changes = [], []
+                    widget.sig_message.connect(messages.append)
+                    widget.sig_info_changed.connect(changes.append)
+                    box = getattr(widget, box_name)
+                    box.setText(text)
+                    with slot_errors() as errors:
+                        box.editingFinished.emit()
+
+                    self.assertEqual(errors, [])
+                    self.assertEqual(messages, [])
+                    self.assertEqual(len(changes), 1)
+                    values = _values(widget.info)
+                    self.assertEqual(values.pop("points"), 101)
+                    np.testing.assert_equal(values, expected)
+                    self.assertEqual(box.text(), "nan")
+                    # The points are what numpy makes of the sweep, as before.
+                    np.testing.assert_array_equal(
+                        widget.info["destinations"],
+                        np.linspace(expected["start"], expected["end"], 101),
+                    )
+                    self.assertTrue(np.isnan(widget.info["destinations"][:-1]).all())
+
+    def test_a_nan_sweep_can_be_typed_back_to_numbers(self):
+        self._type("start_le", "nan")
+        self._type("start_le", "0")
+        self.assertEqual(
+            _values(self.widget.info),
+            {"start": 0.0, "end": 0.5, "step": 0.005, "mid": 0.25, "span": 0.5, "points": 101},
+        )
+        self.assertEqual(self.messages, [])
+
+    def test_nan_is_still_refused_for_step_and_points(self):
+        self._assert_refused("step_le", "nan", "0.01", "Step must be a number")
+        self._assert_refused("points_le", "nan", "101", "Points must be a whole number")
 
     def test_valid_edits_still_recompute_the_sweep(self):
         self._type("start_le", "0")
@@ -213,19 +263,119 @@ class ExplicitSettingInputTests(unittest.TestCase):
         self.messages = []
         self.widget.sig_message.connect(self.messages.append)
 
-    def test_bad_entry_empties_the_list_and_names_the_entry(self):
+    def _leave(self, reason=QtCore.Qt.FocusReason.TabFocusReason):
+        """The box loses focus, as when the user clicks or tabs elsewhere."""
+        QtWidgets.QApplication.sendEvent(
+            self.widget.textEdit,
+            QtGui.QFocusEvent(QtCore.QEvent.Type.FocusOut, reason),
+        )
+
+    def test_typing_a_list_gives_no_message(self):
+        infos = []
+        self.widget.sig_info_changed.connect(lambda info: infos.append(list(info)))
+        self.widget.textEdit.clear()
+        infos.clear()
+
+        with slot_errors() as errors:
+            QTest.keyClicks(self.widget.textEdit, "-1, -2.5e-3, -4")
+            self._leave()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(self.widget.textEdit.toPlainText(), "-1, -2.5e-3, -4")
+        self.assertEqual(self.messages, [])
+        np.testing.assert_array_equal(self.widget.info, [-1.0, -0.0025, -4.0])
+        # The values follow every key press as before: a half-typed entry
+        # ("-", "-2.5e", "-2.5e-") leaves the setter without points.
+        typed = "-1, -2.5e-3, -4"
+        self.assertEqual(
+            infos,
+            [
+                list(ExplicitSetting._parse(typed[: count + 1])[0])
+                for count in range(len(typed))
+            ],
+        )
+        self.assertEqual(infos[0], [])
+        self.assertEqual(infos[1], [-1.0])
+        self.assertEqual(infos[8], [])
+
+    def test_bad_list_is_reported_once_when_the_box_is_left(self):
         self.widget.textEdit.setPlainText("1, 2, x3")
 
         self.assertEqual(len(self.widget.info), 0)
+        self.assertEqual(self.messages, [])
+
+        self._leave()
+
         self.assertEqual(len(self.messages), 1)
-        self.assertIn("'x3'", self.messages[0])
-        self.assertIn("not a number", self.messages[0])
+        self.assertEqual(
+            self.messages[0],
+            "'x3' in the list of values is not a number, "
+            "so this setter has no points until it is corrected.",
+        )
+        self.assertEqual(len(self.widget.info), 0)
 
+        # Leaving again without a change does not repeat the sentence.
+        self._leave()
+        self.assertEqual(len(self.messages), 1)
+
+        # The way back to a good list is silent.
         self.widget.textEdit.setPlainText("1, 2, 3")
-
+        self._leave()
         np.testing.assert_array_equal(self.widget.info, [1.0, 2.0, 3.0])
+        self.assertEqual(len(self.messages), 1)
+
+        # The same mistake typed again is a new mistake.
+        self.widget.textEdit.setPlainText("1, 2, x3")
+        self._leave()
         self.assertEqual(len(self.messages), 2)
-        self.assertIn("usable again: 3 value(s)", self.messages[1])
+
+        # Another bad list is reported when it is finished, not before.
+        self.widget.textEdit.setPlainText("1, 2, x3, y")
+        self.widget.textEdit.setPlainText("1, y")
+        self.assertEqual(len(self.messages), 2)
+        self._leave()
+        self.assertEqual(len(self.messages), 3)
+        self.assertIn("'y'", self.messages[2])
+
+    def test_bad_list_is_reported_once_when_enter_is_pressed(self):
+        self.widget.textEdit.clear()
+        QTest.keyClicks(self.widget.textEdit, "1; 2")
+        self.assertEqual(self.messages, [])
+
+        QTest.keyClick(self.widget.textEdit, QtCore.Qt.Key.Key_Return)
+
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("'1; 2'", self.messages[0])
+        # Enter still reaches the box as before.
+        self.assertEqual(self.widget.textEdit.toPlainText(), "1; 2\n")
+        self.assertEqual(len(self.widget.info), 0)
+
+        # The same list is not reported again when the box is left.
+        self._leave()
+        QTest.keyClick(self.widget.textEdit, QtCore.Qt.Key.Key_Enter)
+        self.assertEqual(len(self.messages), 1)
+
+    def test_enter_and_leaving_a_good_list_give_no_message(self):
+        self.widget.textEdit.clear()
+        QTest.keyClicks(self.widget.textEdit, "1, 2")
+        QTest.keyClick(self.widget.textEdit, QtCore.Qt.Key.Key_Return)
+        self._leave()
+
+        np.testing.assert_array_equal(self.widget.info, [1.0, 2.0])
+        self.assertEqual(self.messages, [])
+
+    def test_opening_the_context_menu_is_not_the_end_of_editing(self):
+        self.widget.textEdit.setPlainText("1, x")
+        self._leave(QtCore.Qt.FocusReason.PopupFocusReason)
+        self.assertEqual(self.messages, [])
+
+    def test_a_list_shown_by_the_program_forgets_the_reported_one(self):
+        self.widget.textEdit.setPlainText("1, x")
+        self._leave()
+        self.widget.set_info(np.array([1.0, 2.0]))
+        self.widget.textEdit.setPlainText("1, x")
+        self._leave()
+        self.assertEqual(len(self.messages), 2)
 
     def test_valid_lists_and_blank_entries_give_no_message(self):
         for text, values in (
@@ -236,6 +386,7 @@ class ExplicitSettingInputTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.widget.textEdit.setPlainText(text)
+                self._leave()
                 np.testing.assert_array_equal(self.widget.info, values)
         self.assertEqual(self.messages, [])
 
@@ -248,6 +399,8 @@ class ExplicitSettingInputTests(unittest.TestCase):
         setter.linear_setting.points_le.setText("2.5")
         setter.linear_setting.points_le.editingFinished.emit()
         setter.explicit_setting.textEdit.setPlainText("1; 2")
+        self.assertEqual(len(messages), 1)
+        QTest.keyClick(setter.explicit_setting.textEdit, QtCore.Qt.Key.Key_Return)
 
         self.assertEqual(len(messages), 2)
         self.assertIn("Points must be a whole number", messages[0])
@@ -350,6 +503,10 @@ class LoadNotAScanTests(unittest.TestCase):
                 "it is not a scan file (it has no levels)",
             ),
             "no_name.json": ({"levels": levels, "plots": plots}, "it has no scan name"),
+            "number_name.json": (
+                {"name": 5, "levels": levels, "plots": plots},
+                "its scan name is not text",
+            ),
             "no_plots.json": ({"name": "x", "levels": levels}, "it has no plot settings"),
             "plots_list.json": (
                 {"name": "x", "levels": levels, "plots": [1]},
@@ -419,6 +576,23 @@ class LoadNotAScanTests(unittest.TestCase):
         self.assertEqual(
             self.scan.message_line.message(), "Loaded scan_setting_gate.json."
         )
+
+    def test_a_scan_file_with_a_null_name_loads_with_an_empty_name(self):
+        # Such a file loaded before the check existed; it still does.
+        info = _json_ready(ScanInfo)
+        info["name"] = None
+        info["data"] = {}
+        info["plots"] = {"line_plots": {}, "image_plots": {}}
+        self.assertIsNone(scan_file_problem(info))
+        before = self._window_state()
+
+        self._load(self._write("null_name.json", info))
+
+        self.assertIsNot(self.scan.all_level_setting, before[0][1])
+        self.assertFalse(self.scan.info["name"])
+        self.assertEqual(self.scan.lineEdit.text(), "")
+        self.assertEqual(self.scan.windowTitle(), "")
+        self.assertEqual(self.scan.message_line.message(), "Loaded null_name.json.")
 
     def test_unresolved_channels_are_named_on_the_message_line(self):
         info = _json_ready(ScanInfo)

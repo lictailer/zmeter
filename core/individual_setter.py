@@ -40,11 +40,18 @@ class LinearSetting(QtWidgets.QWidget):
         self._show_values()
         self.sig_message.emit(message)
 
-    def _typed_number(self, box, label):
-        """The finite number typed in ``box``, or None after refusing it."""
+    def _typed_number(self, box, label, nan_allowed=False):
+        """The number typed in ``box``, or None after refusing it.
+
+        Infinite values are refused.  ``nan`` is taken over where
+        ``nan_allowed`` is set: a NaN sweep tells the scan to leave the
+        channel alone.
+        """
         text = box.text().strip()
-        if is_float(text) and math.isfinite(float(text)):
-            return float(text)
+        if is_float(text):
+            number = float(text)
+            if math.isfinite(number) or (nan_allowed and math.isnan(number)):
+                return number
         self._refuse(f"{label} must be a number; the previous value stays.")
         return None
 
@@ -72,7 +79,7 @@ class LinearSetting(QtWidgets.QWidget):
         return span / (points - 1) if points > 1 else 0
 
     def when_start_editingFinished(self):
-        start = self._typed_number(self.start_le, "Start")
+        start = self._typed_number(self.start_le, "Start", nan_allowed=True)
         if start is None:
             return
         span = self.info['end'] - start
@@ -84,7 +91,7 @@ class LinearSetting(QtWidgets.QWidget):
         })
 
     def when_end_editingFinished(self):
-        end = self._typed_number(self.end_le, "End")
+        end = self._typed_number(self.end_le, "End", nan_allowed=True)
         if end is None:
             return
         span = end - self.info['start']
@@ -121,7 +128,7 @@ class LinearSetting(QtWidgets.QWidget):
         self._take_over({'points': points, 'step': self._step_for(span, points)})
 
     def when_mid_editingFinished(self):
-        mid = self._typed_number(self.mid_le, "Mid")
+        mid = self._typed_number(self.mid_le, "Mid", nan_allowed=True)
         if mid is None:
             return
         self._take_over({
@@ -131,7 +138,7 @@ class LinearSetting(QtWidgets.QWidget):
         })
 
     def when_span_editingFinished(self):
-        span = self._typed_number(self.span_le, "Span")
+        span = self._typed_number(self.span_le, "Span", nan_allowed=True)
         if span is None:
             return
         self._take_over({
@@ -197,9 +204,12 @@ class ExplicitSetting(QtWidgets.QWidget):
             self.info = copy.deepcopy(ScanInfo['levels']['level0']['setters']['setter0']['explicit_setting'])
         else:
             self.info = info
-        self._list_unusable = False
+        # The entries of the unusable list that was last reported, so one bad
+        # list is reported once.
+        self._reported_entries = None
         self.update_ui()
         self.textEdit.textChanged.connect(self.when_explicit_input_changed)
+        self.textEdit.installEventFilter(self)
 
     def set_info(self, info):
         self.info = info
@@ -213,12 +223,18 @@ class ExplicitSetting(QtWidgets.QWidget):
         text = text[0:-2]
         self.textEdit.setText(text)
         self.textEdit.blockSignals(False)
+        self._reported_entries = None
 
     @staticmethod
-    def _parse(text):
+    def _entries(text):
+        """The comma-separated entries of ``text`` without the blank ones."""
+        return [entry.strip() for entry in text.split(',') if entry.strip()]
+
+    @classmethod
+    def _parse(cls, text):
         """The comma-separated numbers in ``text`` and None, or an empty array
         and the first entry that is not a number (blank entries are skipped)."""
-        entries = [entry.strip() for entry in text.split(',') if entry.strip()]
+        entries = cls._entries(text)
         for entry in entries:
             if not is_float(entry):
                 return np.array([]), entry
@@ -228,21 +244,41 @@ class ExplicitSetting(QtWidgets.QWidget):
         return self._parse(text)[0]
 
     def when_explicit_input_changed(self):
-        # Runs at every key press, so a half-typed entry is reported too and
-        # the line is corrected as soon as the list reads as numbers again.
+        # Runs at every key press: the scan values follow the text at once,
+        # but nothing is said while the user is still typing.
         self.info, bad_entry = self._parse(self.textEdit.toPlainText())
-        if bad_entry is not None:
-            self._list_unusable = True
-            self.sig_message.emit(
-                f"'{bad_entry}' in the list of values is not a number, "
-                "so this setter has no points until it is corrected."
-            )
-        elif self._list_unusable:
-            self._list_unusable = False
-            self.sig_message.emit(
-                f"The list of values is usable again: {len(self.info)} value(s)."
-            )
+        if bad_entry is None:
+            self._reported_entries = None
         self.sig_info_changed.emit(self.info)
+
+    def eventFilter(self, watched, event):
+        # Editing is finished when the box loses focus or Enter is pressed;
+        # the key itself still reaches the box.
+        if watched is self.textEdit:
+            kind = event.type()
+            if kind == QtCore.QEvent.Type.FocusOut:
+                if event.reason() != QtCore.Qt.FocusReason.PopupFocusReason:
+                    self._report_unusable_list()
+            elif kind == QtCore.QEvent.Type.KeyPress:
+                if (
+                    event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter)
+                    and not event.isAutoRepeat()
+                ):
+                    self._report_unusable_list()
+        return super().eventFilter(watched, event)
+
+    def _report_unusable_list(self):
+        """Say once, when editing is finished, that the typed list cannot be used."""
+        text = self.textEdit.toPlainText()
+        bad_entry = self._parse(text)[1]
+        entries = self._entries(text)
+        if bad_entry is None or entries == self._reported_entries:
+            return
+        self._reported_entries = entries
+        self.sig_message.emit(
+            f"'{bad_entry}' in the list of values is not a number, "
+            "so this setter has no points until it is corrected."
+        )
 
 
 # if __name__ == "__main__":

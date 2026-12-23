@@ -121,8 +121,12 @@ def scan_file_problem(info):
         not isinstance(plots.get(key), dict) for key in ("line_plots", "image_plots")
     ):
         return "it has no plot settings"
-    if not isinstance(info.get("name"), str):
+    # A name of null loads as an empty name; a missing name or one that is
+    # not text would fail after the window was already rebuilt.
+    if "name" not in info:
         return "it has no scan name"
+    if info["name"] is not None and not isinstance(info["name"], str):
+        return "its scan name is not text"
     return None
 
 
