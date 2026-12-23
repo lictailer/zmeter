@@ -243,6 +243,13 @@ class ManagerSessionHost(QtCore.QObject):
                 runner = None
             if runner is not None:
                 identity = runner.identity or ""
+        if connected:
+            try:
+                # The manager records the connection, as for an old-style
+                # panel connect (a device locked after an error is usable again).
+                self.manager.device_connected(name)
+            except Exception:
+                pass  # torn down meanwhile; the observer ignores it too
         observer(name, connected, identity)
 
     def probe_old_style(self) -> None:

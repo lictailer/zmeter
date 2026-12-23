@@ -165,11 +165,17 @@ class DeviceHookCallbackError(DeviceMutationError):
 class DeviceCallRejectedError(DeviceManagerError):
     """Base error for a manager-gated device or session call."""
 
-    def __init__(self, device_id: str | None, reason: str) -> None:
+    def __init__(
+        self,
+        device_id: str | None,
+        reason: str,
+        *,
+        message: str | None = None,
+    ) -> None:
         self.device_id = device_id
         self.reason = reason
         target = f"device '{device_id}'" if device_id is not None else "device session"
-        super().__init__(f"{target} is unavailable: {reason}")
+        super().__init__(message or f"{target} is unavailable: {reason}")
 
 
 class StaleDeviceGenerationError(DeviceCallRejectedError):
@@ -184,6 +190,24 @@ class StaleDeviceGenerationError(DeviceCallRejectedError):
 
 class DeviceUnavailableError(DeviceCallRejectedError):
     pass
+
+
+def _locked_device_message(device_id: str, step: str) -> str:
+    """The sentence the user reads when a call reaches a device that is
+    locked after ``step`` failed (see ``DeviceManager._lock_after_error_locked``)."""
+
+    if step == "stop_scan":
+        return (
+            f"{device_id} had an error when the last scan started. "
+            "Start the scan again, or reconnect it from its panel."
+        )
+    when = {
+        "start_scan": "when the last scan ended",
+        "force_stop": "when it was stopped",
+        "connect": "while connecting",
+        "disconnect": "while disconnecting",
+    }.get(step, "in its last scan step")
+    return f"{device_id} had an error {when}. Reconnect it from its panel, then try again."
 
 
 class DeviceLifecycleError(DeviceManagerError):
@@ -419,6 +443,12 @@ class _DeviceRecord:
     delete_scheduled: bool = False
     delete_error: Exception | None = None
     ownership_order: int = 0
+    # The step whose failure locked a live device ("stop_scan", "start_scan",
+    # "force_stop", "connect" or "disconnect") and the state it had before;
+    # None when it is not locked. A failed teardown also leaves the error
+    # state but never sets this.
+    locked_after: str | None = None
+    state_before_lock: DeviceState = DeviceState.DISCONNECTED
 
 
 @dataclass(frozen=True, slots=True)
@@ -849,12 +879,14 @@ class DeviceManager(QtCore.QObject):
             result = record.adapter.startup_connect()
         except Exception as exc:
             with self._lock:
-                record.state = DeviceState.ERROR
-                record.error = f"{type(exc).__name__}: {exc}"
+                self._lock_after_error_locked(
+                    record, "connect", f"{type(exc).__name__}: {exc}"
+                )
             raise
         if result is False:
             with self._lock:
                 record.state = DeviceState.DISCONNECTED
+                record.locked_after = None
             raise RuntimeError("the connection callback reported an immediate failure")
         if result is not True and result is not None:
             raise TypeError(
@@ -863,6 +895,7 @@ class DeviceManager(QtCore.QObject):
             )
         with self._lock:
             record.error = None
+            record.locked_after = None
             record.state = (
                 DeviceState.CONNECTED if result is True else DeviceState.CONNECTING
             )
@@ -883,15 +916,24 @@ class DeviceManager(QtCore.QObject):
             record.adapter.disconnect()
         except Exception as exc:
             with self._lock:
-                record.state = DeviceState.ERROR
-                record.error = f"{type(exc).__name__}: {exc}"
+                self._lock_after_error_locked(
+                    record, "disconnect", f"{type(exc).__name__}: {exc}"
+                )
             raise
         with self._lock:
             record.state = DeviceState.DISCONNECTED
             record.error = None
+            record.locked_after = None
 
     def device_connected(self, device_id: str) -> bool:
-        """The device's ``is_connected`` probe (False when it has none)."""
+        """The device's ``is_connected`` probe (False when it has none).
+
+        The session host calls this when it has seen a connect: while it
+        polls a connect it started, and when a device was connected from its
+        own panel. So a connected answer is recorded: a device held as
+        connecting becomes connected, and a device locked after an error
+        (``_lock_after_error_locked``) becomes usable again.
+        """
 
         with self._lock:
             record = self._require_record_locked(device_id)
@@ -901,6 +943,8 @@ class DeviceManager(QtCore.QObject):
         with self._lock:
             if connected and record.state is DeviceState.CONNECTING:
                 record.state = DeviceState.CONNECTED
+            elif connected:
+                self._unlock_after_error_locked(record, DeviceState.CONNECTED)
         return connected
 
     def connection_probe(self, device_id: str) -> Callable[[], bool] | None:
@@ -1061,10 +1105,17 @@ class DeviceManager(QtCore.QObject):
             if (
                 record is None
                 or record.removing
-                or record.state
-                in (DeviceState.ERROR, DeviceState.REMOVING, DeviceState.REMOVED)
+                or record.state in (DeviceState.REMOVING, DeviceState.REMOVED)
+                # The error state without a lock is a failed teardown.
+                or (record.state is DeviceState.ERROR and record.locked_after is None)
             ):
                 raise DeviceUnavailableError(device_id, "removed or being removed")
+            if record.state is DeviceState.ERROR:
+                raise DeviceUnavailableError(
+                    device_id,
+                    f"locked after a failed {record.locked_after}",
+                    message=_locked_device_message(device_id, record.locked_after),
+                )
             # The list is fixed after load, so every record shares the one
             # catalog generation; a binding made before the teardown is stale.
             if int(generation) != self._generation:
@@ -1928,12 +1979,71 @@ class DeviceManager(QtCore.QObject):
                 )
                 if len(failures) != before:
                     with self._lock:
-                        record.state = DeviceState.ERROR
-                        record.error = failures[-1].describe()
+                        self._lock_after_error_locked(
+                            record,
+                            adapter_method_name,
+                            failures[-1].describe(),
+                        )
+                elif (
+                    adapter_method_name == "stop_scan"
+                    and record.locked_after == "stop_scan"
+                ):
+                    # The scan preparation that failed last time has now
+                    # succeeded: the scan may use the device again.
+                    with self._lock:
+                        self._unlock_after_error_locked(
+                            record, record.state_before_lock
+                        )
         finally:
             with self._lock:
                 self._lifecycle_calls -= 1
         return LifecycleReport(operation, tuple(failures))
+
+    @staticmethod
+    def _lock_after_error_locked(
+        record: _DeviceRecord,
+        step: str,
+        error: str,
+    ) -> None:
+        """Put a live device in the error state because ``step`` failed.
+
+        ``invoke`` refuses every device call from here on and tells the user
+        what to do. The lock ends when the device is connected again: by
+        ``connect_device`` or ``disconnect_device``, or from its own panel
+        (the session host reports that through ``device_connected``). After
+        a failed scan preparation ("stop_scan") the scan never took the
+        device, so the next successful preparation ends the lock too. A
+        failed scan restore or force stop needs the reconnect; a later
+        failed preparation does not downgrade such a lock.
+        """
+
+        if record.locked_after is None:
+            record.state_before_lock = record.state
+        if record.locked_after in (None, "stop_scan"):
+            record.locked_after = step
+        record.state = DeviceState.ERROR
+        record.error = error
+
+    def _unlock_after_error_locked(
+        self,
+        record: _DeviceRecord,
+        state: DeviceState,
+    ) -> None:
+        """End the lock of ``_lock_after_error_locked``. Nothing happens for
+        a device that is not locked, is being removed, or after teardown
+        began: such a device stays refused."""
+
+        if (
+            record.locked_after is None
+            or record.removing
+            or record.state is not DeviceState.ERROR
+            or self._teardown_in_progress
+            or self._teardown_report is not None
+        ):
+            return
+        record.locked_after = None
+        record.state = state
+        record.error = None
 
     def _teardown_records(
         self,

@@ -350,6 +350,17 @@ initialized, already stopped, or called more than once. The manager preserves
 one-attempt termination/close errors and will not release shared runtimes after
 uncertain cleanup.
 
+A device whose `stop_scan`, `start_scan` or `force_stop` callback failed (or
+whose manager connect or disconnect raised) is locked: the manager refuses
+every later scan, queue, router or manual call of it with one sentence that
+names the device and says what to do. The lock never needs a restart. It ends
+when the device is connected again, from the Device Manager or from its own
+panel (the session host's panel watch reports a panel connect to the manager;
+the old workbook start has no such watch). After a failed `stop_scan` the scan
+never took the device, so the next successful `stop_scan` of that device (the
+next scan start) ends the lock too; a failed `start_scan` or `force_stop` needs
+the reconnect. A device that is removed or being torn down stays refused.
+
 The reviewed registry supplies a 10,000 ms connection timeout by default. A
 connection result other than literal `True` is failure. When an `is_connected`
 probe is registered, it must also report true before the manager publishes the
