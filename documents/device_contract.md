@@ -351,6 +351,21 @@ initialized, already stopped, or called more than once. The manager preserves
 one-attempt termination/close errors and will not release shared runtimes after
 uncertain cleanup.
 
+A device whose `stop_scan`, `start_scan` or `force_stop` callback failed (or
+whose manager connect or disconnect raised) is locked: the manager refuses
+every later scan, queue, router or manual call of it with one sentence that
+names the device and says what to do. It ends when the device is connected
+again, from the Device Manager or from its own panel: Disconnect, then Connect.
+The session host's panel watch reports both to the manager, and only a connect
+that follows a moment without connection after the lock counts (old-style
+panels are probed once a second, so the sentence says to wait a moment). The
+old workbook start has no such watch, and a driver without `is_connected`
+cannot be watched: there the sentence says to close ZMeter and start it again.
+After a failed `stop_scan` the scan never took the device, so the next
+successful `stop_scan` of that device (the next scan start) ends the lock too;
+a failed `start_scan` or `force_stop` needs the reconnect. A device that is
+removed or being torn down stays refused.
+
 The reviewed registry supplies a 10,000 ms connection timeout by default. A
 connection result other than literal `True` is failure. When an `is_connected`
 probe is registered, it must also report true before the manager publishes the

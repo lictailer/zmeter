@@ -54,8 +54,10 @@ Z limits. Make sure those match your mechanics.
 
 **Stop** halts the motor after the current chunk (within about 0.2 s); the reading
 shows where it stopped. Each chunk adds a short pause (about 20 ms in the sketch), so long moves are
-slightly slower than one continuous move. A timeout or malformed reply marks the connection uncertain: no further command is
-sent until you disconnect, inspect the motor and reconnect.
+slightly slower than one continuous move. A timeout or malformed reply locks the controller: no further command is
+sent until you disconnect, inspect the motor and reconnect. While it is locked the panel shows a red line above
+the status line and every command is refused with the same text. Click Disconnect, then Connect on the panel to
+continue (Connect sets the current position to 0 deg); ZMeter does not need a restart.
 
 ## Wiring
 

@@ -119,11 +119,16 @@ class ManagerSessionHost(QtCore.QObject):
         self._watch_timer: QtCore.QTimer | None = None
         # Panel-connect following: a build number per name, so an event of a
         # torn-down instance is not applied to the next device of that name;
-        # the last Runner state and old-style probe seen, so only changes count.
+        # the last Runner state (None: its error state) and old-style probe
+        # seen, so only changes count.
         self._builds: dict[str, int] = {}
         self._build_counter = 0
-        self._runner_seen: dict[str, tuple[int, bool]] = {}
+        self._runner_seen: dict[str, tuple[int, bool | None]] = {}
         self._probed: dict[str, bool] = {}
+        # The latest time (time.monotonic()) each device was known to be not
+        # connected. The manager needs it to end a lock after an error: only
+        # a connect that follows a moment without connection counts.
+        self._off_at: dict[str, float] = {}
         # The ``is_connected`` probe of each built old-style device that has
         # one (``DeviceManager.connection_probe``), for ``probe_old_style``.
         self._probes: dict[str, object] = {}
@@ -196,6 +201,7 @@ class ManagerSessionHost(QtCore.QObject):
         device's own panel) to ``observer(name, connected, identity)``."""
         self.stop_watching()
         self._observer = observer
+        self.manager.set_panel_watch(True)
         self.bus.subscribe(self._on_bus_event, StateChanged)
         timer = QtCore.QTimer(self)
         timer.setInterval(int(interval_ms))
@@ -206,6 +212,7 @@ class ManagerSessionHost(QtCore.QObject):
     def stop_watching(self) -> None:
         """Stop following panel connects (before the final teardown)."""
         self._observer = None
+        self.manager.set_panel_watch(False)
         self.bus.unsubscribe(self._on_bus_event)
         timer, self._watch_timer = self._watch_timer, None
         if timer is not None:
@@ -216,19 +223,31 @@ class ManagerSessionHost(QtCore.QObject):
         # Any thread (a Runner's). Only devices this host built count, and
         # only a change between connected and disconnected (busy and idle
         # both mean connected).
+        failed = event.state == DeviceState.ERROR.value
         if event.state in _RUNNER_CONNECTED:
             connected = True
-        elif event.state == DeviceState.DISCONNECTED.value:
+        elif event.state == DeviceState.DISCONNECTED.value or failed:
             connected = False
         else:
             return
         build = self._builds.get(event.device)
         if build is None:
             return
-        seen = (build, connected)
-        if self._runner_seen.get(event.device) == seen:
+        seen = (build, None if failed else connected)
+        previous = self._runner_seen.get(event.device)
+        if previous == seen:
             return
+        if not connected or previous is not None:
+            # The Runner is not connected from now on (a disconnect, or a
+            # failed connect/disconnect), or it was not until this connect.
+            # The first state seen of a device says nothing about before.
+            self._off_at[event.device] = time.monotonic()
         self._runner_seen[event.device] = seen
+        if failed:
+            # The Runner's error state (a connect or disconnect that failed)
+            # is not reported to the observer; it only makes the next connect
+            # or disconnect count as a change.
+            return
         self._sig_observed.emit(event.device, connected, "", build)
 
     @QtCore.pyqtSlot(str, bool, str, int)
@@ -243,7 +262,22 @@ class ManagerSessionHost(QtCore.QObject):
                 runner = None
             if runner is not None:
                 identity = runner.identity or ""
+        self._tell_manager(name, connected)
         observer(name, connected, identity)
+
+    def _tell_manager(self, name: str, connected: bool) -> None:
+        """The manager records a panel connect or disconnect: a device it
+        holds as connecting becomes connected, and a device locked after an
+        error is usable again once it was not connected after the lock and
+        is connected now."""
+        off_at = self._off_at.get(name)
+        try:
+            if off_at is not None:
+                self.manager.device_disconnected(name, off_at)
+            if connected:
+                self.manager.device_connected(name)
+        except Exception:
+            pass  # torn down meanwhile; the observer ignores it too
 
     def probe_old_style(self) -> None:
         """Probe each built old-style device that no Session connect is
@@ -261,6 +295,8 @@ class ManagerSessionHost(QtCore.QObject):
                 connected = bool(probe())
             except Exception:
                 continue  # a probe that failed: keep the status
+            if not connected:
+                self._off_at[name] = time.monotonic()
             # Only a change of the flag counts, so a driver whose flag lags
             # behind a Session connect is not shown as disconnected.
             last = self._probed.get(name)
@@ -270,12 +306,7 @@ class ManagerSessionHost(QtCore.QObject):
             if connected:
                 # A panel connect used the instance's one startup attempt.
                 self._attempted.add(name)
-                try:
-                    # The manager records the connection (a device it still
-                    # holds as connecting becomes connected).
-                    self.manager.device_connected(name)
-                except Exception:
-                    pass  # torn down meanwhile; the observer ignores it too
+            self._tell_manager(name, connected)
             observer(name, connected, "")
 
     # --- declarative devices ------------------------------------------------
@@ -370,6 +401,7 @@ class ManagerSessionHost(QtCore.QObject):
         self._runner_seen.pop(name, None)
         self._probed.pop(name, None)
         self._probes.pop(name, None)
+        self._off_at.pop(name, None)
 
     def _build(self, entry: DeviceEntry) -> None:
         self._forget_instance(entry.name)
