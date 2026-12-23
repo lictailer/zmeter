@@ -11,7 +11,8 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6 import QtCore, QtWidgets
-from devices.arduino_steppers.stepper_hardware import AXES, MotorLimits, MotorStopped, StepperHardware
+from devices.arduino_steppers.stepper_hardware import (
+    AXES, LOCKED_MESSAGE, MotorLimits, MotorStopped, StepperHardware)
 from devices.arduino_steppers.stepper_logic import StepperLogic
 from devices.arduino_steppers.stepper_main import ArduinoSteppers
 
@@ -124,8 +125,33 @@ class StepperTests(unittest.TestCase):
         port.drop_move = True
         with self.assertRaises(TimeoutError): controller.move_steps("A", 2, threading.Event())
         before = list(port.commands)
-        with self.assertRaisesRegex(RuntimeError, "uncertain"): controller.read_steps("A")
+        with self.assertRaisesRegex(RuntimeError, "Locked after a failed command"): controller.read_steps("A")
         self.assertEqual(port.commands, before)
+
+    def test_lock_text_is_plain_and_reconnect_clears_it(self):
+        controller, port = hardware()
+        controller.command_timeout_s = 0.001
+        controller.connect("FAKE", threading.Event())
+        self.assertFalse(controller.locked)
+        port.drop_move = True
+        with self.assertRaises(TimeoutError): controller.move_steps("A", 2, threading.Event())
+        self.assertTrue(controller.locked)
+        before = list(port.commands)
+        for refused in (lambda: controller.read_steps("B"), lambda: controller.read_info("C"),
+                        lambda: controller.move_steps("A", 1, threading.Event()),
+                        lambda: controller.set_speed("A", 5)):
+            with self.assertRaises(RuntimeError) as caught: refused()
+            self.assertEqual(str(caught.exception), LOCKED_MESSAGE)
+        self.assertEqual(port.commands, before)
+        self.assertIn("Reconnect from the Arduino steppers panel", LOCKED_MESSAGE)
+        port.drop_move = False
+        controller.disconnect()
+        self.assertFalse(controller.locked)
+        self.assertEqual(port.commands, before)  # Disconnect sends nothing.
+        controller.connect("FAKE", threading.Event())
+        self.assertFalse(controller.locked)
+        self.assertEqual(controller.move_steps("A", 3, threading.Event()), 3)
+        self.assertEqual(controller.read_steps("A"), 3)
 
     def test_shared_port_operations_are_serialized(self):
         controller, port = hardware()
@@ -162,6 +188,58 @@ class QtTests(unittest.TestCase):
         panel.logic.get_stepperA_angle()
         self.assertEqual(panel.controls["A"]["angle"].value(), 8)
         self.assertEqual(panel.readbacks["A", "angle"].text(), "0")
+        self.assertTrue(panel.terminate_dev())
+
+    def settle(self, panel):
+        deadline = time.monotonic() + 5
+        while panel.logic.is_busy() or panel._busy:
+            self.assertLess(time.monotonic(), deadline, "worker did not finish")
+            self.app.processEvents(); time.sleep(0.001)
+        self.app.processEvents()
+
+    def test_panel_shows_lock_and_reconnect_from_panel_clears_it(self):
+        controller, port = hardware()
+        panel = ArduinoSteppers(controller)
+        self.addCleanup(panel.close)
+        panel.timeout.setValue(0.1)
+        panel.address_lineEdit.setText("FAKE")
+        self.assertTrue(panel.lock_label.isHidden())
+        panel.connect_button.click()
+        self.settle(panel)
+        self.assertTrue(controller.connected)
+        self.assertTrue(panel.lock_label.isHidden())
+        # A scan write fails without any panel click: the panel still shows the lock.
+        port.drop_move = True
+        with self.assertRaises(TimeoutError): panel.logic.set_stepperA_steps(2)
+        self.app.processEvents()
+        self.assertFalse(panel.lock_label.isHidden())
+        self.assertEqual(panel.lock_label.text(), LOCKED_MESSAGE)
+        port.drop_move = False
+        # A refused panel command says the same in the status line and sends nothing.
+        before = list(port.commands)
+        self.assertTrue(panel._submit(panel.logic.read_steps, "A"))
+        self.settle(panel)
+        self.assertEqual(panel.status_label.text(), "Stepper error: " + LOCKED_MESSAGE)
+        self.assertEqual(port.commands, before)
+        # Another status message does not hide the lock.
+        panel.apply_button.click()
+        self.assertNotIn("Locked", panel.status_label.text())
+        self.assertFalse(panel.lock_label.isHidden())
+        # Disconnect, then Connect on the panel: usable again in the same program run.
+        self.assertTrue(panel.disconnect_button.isEnabled())
+        panel.disconnect_button.click()
+        self.settle(panel)
+        self.assertFalse(controller.connected)
+        self.assertTrue(panel.lock_label.isHidden())
+        self.assertEqual(port.commands, before)
+        panel.connect_button.click()
+        self.settle(panel)
+        self.assertTrue(controller.connected)
+        self.assertTrue(panel.lock_label.isHidden())
+        self.assertTrue(panel._submit(panel.logic.move_steps, "A", 3))
+        self.settle(panel)
+        self.assertEqual(panel.readbacks["A", "steps"].text(), "3")
+        self.assertEqual(panel.logic.get_stepperA_steps(), 3)
         self.assertTrue(panel.terminate_dev())
 
     def test_worker_responsive_and_termination_preserves_inflight_connection(self):

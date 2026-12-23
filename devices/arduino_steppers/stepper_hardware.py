@@ -5,6 +5,9 @@ import threading
 import time
 
 AXES = ("A", "B", "C")
+# Shown on the panel and raised for every command while the controller is locked.
+LOCKED_MESSAGE = ("Locked after a failed command; the motor positions may be wrong. "
+                  "Reconnect from the Arduino steppers panel (Disconnect, then Connect) to continue.")
 
 
 def number(value, name):
@@ -78,6 +81,11 @@ class StepperHardware:
     def connected(self):
         return self.serial is not None
 
+    @property
+    def locked(self):
+        """True after a failed or unacknowledged command, until the next connect."""
+        return self.connected and self._uncertain
+
     def configure(self, limits, timeout):
         if set(limits) != set(AXES):
             raise ValueError("Configure limits for A, B and C")
@@ -125,7 +133,7 @@ class StepperHardware:
         if not self.connected:
             raise RuntimeError("Connect arduino_steppers first")
         if self._uncertain:
-            raise RuntimeError("Arduino state uncertain after a failed command; reconnect and inspect the software origin")
+            raise RuntimeError(LOCKED_MESSAGE)
         try:
             self.serial.write((command + "\n").encode("ascii"))
             self.serial.flush()

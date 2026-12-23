@@ -32,6 +32,9 @@ FIRMWARE_ERRORS = {
     "E5": "shift-register readback mismatch or power failure while switching; all rows now unknown",
 }
 UNKNOWN_STATE = (None,) * ROWS
+# Shown on the panel and raised for every command while the box is locked.
+LOCKED_MESSAGE = ("Locked after a failed command; the relay state may be wrong. "
+                  "Reconnect from the breakout box panel (Disconnect, then Connect) to continue.")
 
 
 class BreakoutError(RuntimeError):
@@ -109,6 +112,11 @@ class BreakoutHardware:
     def connected(self):
         return self.serial is not None
 
+    @property
+    def locked(self):
+        """True after a failed or unanswered command, until the next connect."""
+        return self.connected and self._uncertain
+
     # Connection ---------------------------------------------------------
     def connect(self, address, stop=None):
         with self._lock:
@@ -161,7 +169,7 @@ class BreakoutHardware:
         if not self.connected:
             raise BreakoutError("Connect the breakout box first")
         if self._uncertain:
-            raise BreakoutError("Breakout box state uncertain after a failed command; reconnect and read the state")
+            raise BreakoutError(LOCKED_MESSAGE)
         try:
             self.serial.write((command + "\n").encode("ascii"))
             self.serial.flush()
@@ -310,6 +318,6 @@ class BreakoutHardware:
 
 
 __all__ = [
-    "BAUD_RATE", "BreakoutError", "BreakoutHardware", "BreakoutStopped", "FULL_MASK", "PROTOCOLS",
+    "BAUD_RATE", "BreakoutError", "BreakoutHardware", "BreakoutStopped", "FULL_MASK", "LOCKED_MESSAGE", "PROTOCOLS",
     "UNKNOWN_STATE", "canonical_destination", "mask_state", "row_destination", "state_mask",
 ]
