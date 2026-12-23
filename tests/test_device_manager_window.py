@@ -12,6 +12,7 @@ import dataclasses
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -527,6 +528,16 @@ class MessageTests(WindowTestCase):
         self.app.processEvents()
         return self.window.log_lines()[-1]
 
+    def test_a_failed_action_shows_its_reason_without_a_class_name(self):
+        self.make([DeviceEntry(name="mock_device_0", driver="mock_device")])
+        with mock.patch.object(self.window, "_open_panel", side_effect=RuntimeError("mock_device_0 has no panel")):
+            self.window.open_panel("mock_device_0")
+        self.assertTrue(self.last_line().endswith(
+            "[ERROR] The panel of mock_device_0 was not opened: mock_device_0 has no panel."))
+        with mock.patch.object(self.window, "_open_panel", side_effect=RuntimeError()):
+            self.window.open_panel("mock_device_0")
+        self.assertTrue(self.last_line().endswith("[ERROR] The panel of mock_device_0 was not opened."))
+
     def test_refused_actions_are_one_plain_sentence_in_the_log(self):
         self.make([
             DeviceEntry(name="lockin", driver="sim_device", address="SIM::A"),
@@ -944,6 +955,82 @@ class EnterTests(WindowTestCase):
         self.app.processEvents()
         self.assertTrue(self.window.enter_button.isEnabled())
         self.assertEqual(self.window.enter_button.toolTip(), "")
+
+    def panel_connect(self, name, *, fail=False):
+        """Start a connect the way the device's own panel does (through its
+        Runner, not the Session). It keeps running until the returned gate
+        is set."""
+        from core.device_management.session_host import runner_of
+        from zcore.runner import Operation, Source
+
+        runner = runner_of(self.start.manager.device_instance(name))
+        gate, running = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)  # before the teardown, whatever the test did
+        real_connect = runner.device.connect
+
+        def slow_connect(address, timeout_s):
+            running.set()
+            gate.wait(WAIT_S)
+            if fail:
+                raise RuntimeError("the instrument does not answer")
+            return real_connect(address, timeout_s)
+
+        runner.device.connect = slow_connect
+        future = runner.submit(Operation.connect("SIM::A", source=Source.PANEL))
+        self.assertTrue(running.wait(WAIT_S))
+        return gate, future
+
+    def test_enter_waits_for_a_connect_started_in_the_device_panel(self):
+        """A connect started in a declarative device's own panel has no
+        Session status "connecting"; Enter ZMeter waits for it all the same."""
+        self.make([
+            DeviceEntry(name="sim", driver="sim_device", address="SIM::A"),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ])
+        button = self.window.enter_button
+        self.assertFalse(self.start.host.connect_running("sim"))
+        self.assertFalse(self.start.host.connect_running("no_such_device"))
+        gate, future = self.panel_connect("sim")
+        self.wait_for(lambda: not button.isEnabled(), "Enter ZMeter to be greyed out")
+        self.assertEqual(self.session.device("sim").status, DeviceStatus.DISCONNECTED)
+        self.assertTrue(self.start.host.connect_running("sim"))
+        self.assertFalse(self.start.host.connect_running("mock_device_0"))
+        self.assertEqual(self.window.connecting_names(), ("sim",))
+        self.assertEqual(button.toolTip(), "Waiting for sim to finish connecting.")
+        self.assertFalse(self.window.enter())
+        button.click()
+        QtTest.QTest.keyClick(self.window, QtCore.Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertFalse(self.session.frozen)
+        self.assertFalse(self.window.has_entered)
+        self.assertIn(
+            "Enter ZMeter is not possible yet: waiting for sim to finish connecting.", self.window.log_lines()[-1]
+        )
+
+        gate.set()
+        future.result(WAIT_S)
+        # Enabled again without a click, through the device's state events.
+        self.wait_for(button.isEnabled, "Enter ZMeter to come back")
+        self.assertEqual(button.toolTip(), "")
+        self.wait_status("sim", DeviceStatus.CONNECTED)
+        self.assertTrue(self.window.enter())
+        self.assertTrue(self.session.frozen)
+
+    def test_a_panel_connect_that_fails_frees_enter(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        button = self.window.enter_button
+        gate, future = self.panel_connect("sim", fail=True)
+        self.wait_for(lambda: not button.isEnabled(), "Enter ZMeter to be greyed out")
+        gate.set()
+        try:
+            future.result(WAIT_S)
+        except Exception:
+            pass  # the failed connect; only its end matters here
+        self.wait_for(button.isEnabled, "Enter ZMeter to come back")
+        self.assertEqual(button.toolTip(), "")
+        self.assertEqual(self.window.connecting_names(), ())
+        self.assertNotIn(self.session.device("sim").status, (DeviceStatus.CONNECTED, DeviceStatus.CONNECTING))
+        self.assertTrue(self.window.enter())
 
     def test_failed_wrong_unbuilt_and_untouched_devices_do_not_block_enter(self):
         self.make()

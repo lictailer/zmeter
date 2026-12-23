@@ -280,6 +280,17 @@ class ManagerSessionHost(QtCore.QObject):
 
     # --- declarative devices ------------------------------------------------
 
+    def connect_running(self, name: str) -> bool:
+        """True while the Runner of declarative device ``name`` is in its
+        connecting state, however the connect was started (the Session or the
+        device's own panel). False for an old-style device, which has no such
+        state, and for a name that is not built."""
+        try:
+            runner = runner_of(self.manager.device_instance(name))
+        except Exception:
+            return False
+        return runner is not None and runner.state is DeviceState.CONNECTING
+
     def _connect_declarative(self, instance, runner, address, accept_identity, report) -> None:
         set_address = getattr(instance, "set_address", None)
         if callable(set_address):

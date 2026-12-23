@@ -341,9 +341,13 @@ restriction inventory):
   in the window's `enter()`, so it holds for every way of entering. A device
   that failed, is a wrong instrument, was never connected or is not built does
   not block. The operator can also click Disconnect in a connecting row.
-  Before this, a connect could end after the main window had opened. Only
-  connects started through the Session count: a connect started in a device's
-  own panel is not "connecting" for the Session.
+  Before this, a connect could end after the main window had opened. A
+  connect started in a declarative device's own panel counts too: it has no
+  Session status, so the window also asks the host whether the device's
+  Runner is in its connecting state (`ManagerSessionHost.connect_running`)
+  and follows the Runner's `StateChanged` events. Limit: a connect started in
+  an old-style device's own panel is not seen and does not block Enter ZMeter,
+  because old-style panels have no "connecting" state to read.
 - **Retry after "wrong instrument".** A row with a wrong instrument shows
   Retry next to Connect anyway…. Retry is `Session.connect` without the
   override: the same address, the identity checked again, no rebuild and no

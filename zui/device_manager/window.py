@@ -25,7 +25,8 @@ Enter ZMeter saves, freezes the Session and emits ``entered``; the start
 code builds the main window from the same devices. It connects nothing. It
 is refused (button greyed out, with the device names in its tooltip) while
 a device is still connecting, so no connect ends after the main window
-opened.
+opened. That covers a connect started in this window and, for a declarative
+device, one started in the device's own panel (``connect_running``).
 
 Messages: a refused or ignored action writes one plain sentence to the log
 pane at the bottom of the window, and a control that is greyed out says why
@@ -55,7 +56,7 @@ from zcore.device_config import (
     new_name_problem,
     save_device_config,
 )
-from zcore.events import LogEntry
+from zcore.events import LogEntry, StateChanged
 from zcore.scan_settings import DeviceChannels
 from zcore.session import (
     CONNECTED_STATUSES,
@@ -193,6 +194,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         open_panel: Callable[[str], None] | None = None,
         import_workbook: Callable[[Path], object] | None = None,
         channel_info: Callable[[str], DeviceChannels] | None = None,
+        connect_running: Callable[[str], bool] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -206,6 +208,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._open_panel = open_panel
         self._import_workbook = import_workbook
         self._channel_info = channel_info
+        # True while a device's own connect is running, however it was started
+        # (a connect started in the device's panel has no Session status).
+        self._connect_running = connect_running
         self.found: tuple[FoundAddress, ...] | None = None
         self.last_search_at: float | None = None
         self._search_thread: threading.Thread | None = None
@@ -566,6 +571,10 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self._refresh_controls()
         elif isinstance(event, SessionFrozen):
             self.refresh_table()
+        elif isinstance(event, StateChanged):
+            # A device's own state changed, for example a connect started in
+            # its panel began or ended: Enter ZMeter follows it.
+            self._refresh_controls()
         elif isinstance(event, LogEntry):
             self.log_message(event.level, f"{event.device}: {event.message}")
 
@@ -610,7 +619,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         except SessionError as exc:
             self.log_message("WARNING", _sentence(f"{refused}: {exc}"))
         except Exception as exc:  # noqa: BLE001 - shown, never raised into Qt
-            self.log_message("ERROR", _sentence(f"{refused}: {type(exc).__name__}: {exc}"))
+            reason = str(exc).strip()
+            self.log_message("ERROR", _sentence(f"{refused}: {reason}" if reason else refused))
         finally:
             self._refresh_controls()
         return None
@@ -1012,7 +1022,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self.log_message(
                 "WARNING",
                 f"Enter ZMeter is not possible yet: waiting for {_names_text(connecting)} to finish connecting. "
-                "Wait, or click Disconnect in that row.",
+                "Wait, or click Disconnect in that row if it shows one.",
             )
             self._refresh_controls()
             return False
@@ -1065,5 +1075,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         return tuple(d.name for d in self.session.devices() if d.status in CONNECTED_STATUSES)
 
     def connecting_names(self) -> tuple[str, ...]:
-        """The devices whose connect is still running, in list order."""
-        return tuple(d.name for d in self.session.devices() if d.status is DeviceStatus.CONNECTING)
+        """The devices whose connect is still running, in list order: a
+        connect started here (status connecting) or, for a declarative
+        device, one started in the device's own panel."""
+        running = self._connect_running
+        return tuple(
+            d.name
+            for d in self.session.devices()
+            if d.status is DeviceStatus.CONNECTING or (running is not None and running(d.name))
+        )
