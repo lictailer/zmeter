@@ -48,6 +48,7 @@ The default start opens the Device Manager with `config/device_config.json` (ADR
 | `core/all_level.py`, `core/individual_setter.py`, `core/brakets.py` | Scan-level/setter editing and setting-array construction; locked fixed levels for array getters |
 | `core/array_getters.py`, `core/array_levels.py` | Array getters: the `ARRAY_GETTERS` declaration (`ArrayGetter`, at most 2 axes), the `ArrayCatalog` the main window provides, shape validation, and the fixed-level sync with level/average/plot-token renumbering; see `documents/scan_engine.md#array-getters` |
 | `core/all_plot_settings.py`, `core/all_plots.py` | Plot configuration and presentation |
+| `core/scan_messages.py` | The scan window's one-line message line (`MessageLine`, visible on every tab, elided with the full text as tooltip) and the plain sentences it shows for refused clicks, load failures, scan errors and the scan end; `tests/test_scan_window_messages.py`, `tests/test_scan_window_inputs.py` |
 | `core/scan_info.py`, `core/widget_helpers.py`, `core/plot_config.py` | Default `ScanInfo` template for new scan windows (imports only NumPy); `clearLayout`/`is_float` Qt helpers; `configure_pyqtgraph()`, the global row-major image setting applied when `core.mainWindow` and `core.all_plots` are imported |
 | `core/append_to_ppt.py` | PowerPoint slide export through Windows COM; `pywin32` is imported inside the COM function, so `core.scan` imports on any OS |
 | `core/artificial_channel_logic.py` | Transformed two-channel state, range/ramp/skip coordination |
