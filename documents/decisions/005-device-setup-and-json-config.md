@@ -51,10 +51,11 @@ and 2.
 - Connect all connects every built, disconnected device in list order without
   waiting for the previous one; one failure does not stop the others. It never
   enters the main window.
-- Enter ZMeter connects nothing and never blocks. Devices that are not
-  connected are listed in one warning line in the main window's log. The main
-  window is then built from the same device objects, and the Device Manager is
-  closed for the session.
+- Enter ZMeter connects nothing. Devices that are not connected are listed
+  in one warning line in the main window's log. The main window is then built
+  from the same device objects, and the Device Manager is closed for the
+  session. Enter ZMeter waits for connects that are still running (amended by
+  the experience update, part 1, see "Made precise in the experience update").
 - **The device list is fixed at Enter ZMeter.** No add, remove or rename after
   that, and the Device Manager cannot be reopened. To change the list, restart.
   A device left unconnected can still be connected from its own panel, and scan
@@ -259,8 +260,9 @@ disconnected and the state is error with the reason. A wrong identity (the
 instrument answered, but the answer does not contain `identity_contains`)
 fails that connect as "wrong instrument", disconnects the driver and sends
 nothing else. **Connect anyway** connects that one device once with the check
-skipped and logs the override. A wrong identity never blocks Enter ZMeter or
-any other device. The identity is shown in the Device Manager, the panel and
+skipped and logs the override. **Retry**, next to it, runs the normal checked
+connect again at the same address (experience update, part 1). A wrong
+identity never blocks Enter ZMeter or any other device. The identity is shown in the Device Manager, the panel and
 the device log, and is cleared on disconnect.
 
 The address is given only at connect: changing it is disconnect, then connect
@@ -327,6 +329,33 @@ Made precise in phase 2 PR 6:
   the list marked unsaved: the working file still holds the old list.
 - A working file that cannot be used (not JSON, newer schema) stops the start
   with a message and is not changed; the operator fixes or moves it.
+
+Made precise in the experience update, part 1 (the owner's review of the
+restriction inventory):
+
+- **Enter ZMeter waits for connecting devices.** While any device has the
+  status connecting, the Enter ZMeter button is greyed out and its tooltip
+  names the devices ("Waiting for keithley24xx_tg and sr860_0 to finish
+  connecting."). The button comes back by itself when the last connect ends,
+  with success or failure, through the Session's status events. The check is
+  in the window's `enter()`, so it holds for every way of entering. A device
+  that failed, is a wrong instrument, was never connected or is not built does
+  not block. The operator can also click Disconnect in a connecting row.
+  Before this, a connect could end after the main window had opened. Only
+  connects started through the Session count: a connect started in a device's
+  own panel is not "connecting" for the Session.
+- **Retry after "wrong instrument".** A row with a wrong instrument shows
+  Retry next to Connect anyway…. Retry is `Session.connect` without the
+  override: the same address, the identity checked again, no rebuild and no
+  question (for example after fixing a cable). Connect all still leaves such
+  a row alone and names it in its log line.
+- **Plain messages.** A refused or ignored action writes one plain sentence
+  to the window's log pane (what did not happen, why, and what to do where
+  that is known), for example "lockin was not renamed: the name 'sr860_0' is
+  already used." A failed connect, a failed disconnect and a wrong instrument
+  each end with the next step. Every greyed-out control of the window, the
+  Add dialog and the scan settings popup gives the reason in its tooltip. No
+  popup was added.
 
 `DeviceManager` is reduced, not rewritten:
 
