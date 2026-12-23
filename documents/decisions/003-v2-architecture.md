@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-03
 - Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): home of scan limits, phase 2 transition interfaces; [ADR 006](006-channel-layer-and-safety-gate.md) (2026-12-11): channel layer transition interfaces
+- Amended 2026-12-23: a scan that writes a channel without a scan limit starts with a warning, permanently; it never becomes a refusal to start (decision 4)
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -60,8 +61,13 @@ other repository documents and agents must follow.
    *scan limit* (`scan_range_limits.json`, edited by the user) applies to scan,
    queue, and router writes and must lie inside the device limit. During
    migration a missing limit produces a warning; after all devices are migrated a
-   device without device limits refuses to connect and a scan that writes a
-   channel without a scan limit refuses to start. From the phase 2 default
+   device without device limits refuses to connect. A scan that writes a
+   channel without a scan limit starts with one warning line, and that stays
+   so permanently (owner's decision of 2026-12-23, replacing the earlier plan
+   to refuse such a scan once all devices are migrated): a refusal would
+   force a new user to set ranges for every channel before a first scan, and
+   the ranges the user does set and the Artificial Channel limits protect the
+   sample. From the phase 2 default
    switch the scan limits live in each device's `scan_ranges` in
    `config/device_config.json` ([ADR 005](005-device-setup-and-json-config.md));
    `scan_range_limits.json` is imported once and read only by the workbook start

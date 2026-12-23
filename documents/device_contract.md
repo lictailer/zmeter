@@ -74,7 +74,7 @@ class SimDevice(Device):
 | `Choice(options)` | A fixed set of labelled states, used as a `Parameter` dtype; the options are its limit | `gain` |
 | `Ramp(rate, interval)` | A write that the Runner steps at no more than `rate` per second | `ramp_channel_A` |
 | `Stable(tolerance, duration_s, timeout_s)` | A readout that must stay within a tolerance before it counts as settled (`Runner.wait_stable`) | `temperature` |
-| `safe=` (a `Parameter` field) | The value written on disconnect, terminate, and the panel's emergency stop (`Runner.force_stop()`); a scan Stop keeps the outputs | `output_enabled` |
+| `safe=` (a `Parameter` field) | The value written by the panel's emergency stop (`Runner.force_stop()`, the Stop of a long action or trigger) and at no other moment. Disconnect, terminate, program close and a scan Stop write nothing and keep the outputs (owner's rule of 2026-12-11: some setups have no real safe value) | `output_enabled` |
 | `Trigger(call)` | A control channel where writing any finite value runs one call; the value is only recorded | none |
 | `ArrayParameter(axes, shape, ...)` | A whole array per read (spectrum, image), at most two axes, with its own timeout | `spectrum`, `frame` |
 | `MultiParameter(components, get=...)` | Several readouts from one hardware read | `outputs` (`X`, `Y`) |
@@ -121,7 +121,8 @@ none of the following:
   scan Stop halts: it stops ramps and motion (`stop_hardware()`), keeps the
   outputs, and refuses further scan writes until the next scan starts or
   ends. The panel's emergency stop (`Runner.force_stop()`) also writes the
-  safe values;
+  safe values. Disconnect, terminate and program close write none: the
+  outputs stay exactly where they are;
 - every call has a deadline (the parameter's `timeout`, otherwise the Runner
   default of 10 s). A call that
   overruns returns a timeout and the device shows "state unknown" until the

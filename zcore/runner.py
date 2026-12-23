@@ -41,12 +41,14 @@ Behaviors that make the Runner safe for real instruments (phase 1, PR 5):
 * ``cancel()`` stops a ramp or a stable wait in progress at its next step;
   ``force_stop()`` also calls ``stop_hardware()`` on the caller's thread
   without queueing, drops every queued operation, and then applies the
-  declared safe values;
+  declared safe values (the only moment at which they are written);
 * parameters that declare ``poll`` are read at the lowest priority, at most
   one pending poll per parameter, paused (nested) by ``pause_polling()`` and
   while a scan holds the device;
-* safe values are written, through the same limit and ramp path, on
-  disconnect, on shutdown and after a force stop;
+* safe values are written, through the same limit and ramp path, only
+  after a force stop. Disconnect and shutdown write none: the outputs stay
+  exactly where they are (owner's rule of 2026-12-11; some setups have no
+  real safe value);
 * one hardware read of a ``MultiParameter`` serves each component once per
   source, within ``multi_cache_age_s``;
 * ``wait_stable()`` honours ``Stable`` and is cancellable.
@@ -796,9 +798,8 @@ class Runner:
         """Stop a ramp or a stable wait in progress at its next step; a ramp
         still waiting in the queue stops before its first step. Does not call
         ``stop_hardware()``, drops nothing else from the queue, writes no
-        safe values and does not stop the safe values being written on
-        disconnect or after a force stop. Never blocks; safe to call from the
-        GUI thread."""
+        safe values and does not stop the safe values being written after a
+        force stop. Never blocks; safe to call from the GUI thread."""
         with self._lock:
             self._cancel_locked(reason)
 
@@ -930,10 +931,11 @@ class Runner:
     def shutdown(self, timeout_s: float = DEFAULT_QUIESCE_S) -> bool:
         """Stop the Runner: refuse new operations, cancel queued ones,
         disconnect the device if needed, and join the worker for at most
-        ``timeout_s``. Returns False if the worker did not stop in time (a
-        driver call is stuck; the thread is a daemon and is left behind). A
-        disconnect still ramping safe values is waited for beyond
-        ``timeout_s`` while each step makes progress.
+        ``timeout_s``. Writes no safe values: the outputs stay where they
+        are. Returns False if the worker did not stop in time (a driver call
+        is stuck; the thread is a daemon and is left behind). A driver
+        disconnect that is in progress at ``timeout_s`` is waited for until
+        it ends or its own deadline passes.
         Calling it again only waits again."""
         _check_timeout(timeout_s)
         if threading.get_ident() == self._thread.ident:
@@ -954,9 +956,9 @@ class Runner:
             disconnect = self._shutdown_job
         self._resolve(resolved)
         self._thread.join(max(0.0, until - time.monotonic()))
-        # A disconnect that is still ramping safe values keeps the Runner
-        # alive past ``timeout_s`` for as long as it makes progress: each step
-        # moves its deadline, and the watchdog ends it if a step stalls.
+        # A driver disconnect that is still in progress keeps the Runner
+        # alive past ``timeout_s`` until it ends; the watchdog ends the wait
+        # at the disconnect's own deadline if the driver call is stuck.
         while self._thread.is_alive() and disconnect.state == _RUNNING:
             self._thread.join(0.05)
         stopped = not self._thread.is_alive()
@@ -994,7 +996,8 @@ class Runner:
         job = _Job(operation, priority, seq, timeout_s, deadline)
         if operation.kind is Kind.DISCONNECT:
             # A disconnect stops a running ramp, drops everything still
-            # waiting and runs next. Safe values being written keep going.
+            # waiting and runs next. Safe values being written after a force
+            # stop keep going.
             self._cancel_locked("device disconnecting")
             cancelled = self._cancel_queued_locked(lambda op: True, "cancelled: device disconnecting")
             job.priority = priority = Priority.STOP
@@ -1489,10 +1492,10 @@ class Runner:
     # --- ramps (worker thread) ---
 
     def _cancelled_locked(self, job):
-        """True when ``job`` was cancelled after it was queued: safe-value
-        jobs (safe state, disconnect) only by ``force_stop()``, the others by
-        ``cancel()``, ``halt()``, a disconnect or ``force_stop()``."""
-        if job.operation.kind in (Kind.SAFE, Kind.DISCONNECT):
+        """True when ``job`` was cancelled after it was queued: the safe
+        state after a force stop only by another ``force_stop()``, the others
+        by ``cancel()``, ``halt()``, a disconnect or ``force_stop()``."""
+        if job.operation.kind is Kind.SAFE:
             return job.hard_gen is not None and self._hard_gen != job.hard_gen
         return job.cancel_gen is not None and self._cancel_gen != job.cancel_gen
 
@@ -1825,17 +1828,15 @@ class Runner:
         )
 
     def _do_disconnect(self, job):
+        """Disconnect the driver and nothing else. No safe value is written
+        (also not at shutdown, which disconnects through here): the outputs
+        stay exactly where they are."""
         operation = job.operation
         with self._lock:
             link = self._link
         if link == DeviceState.DISCONNECTED.value:
             return _Outcome(Result.ok(), [])
-        events, problems = [], []
-        if link == _CONNECTED:
-            # Leave the instrument safe before letting go of it. A failed safe
-            # value is logged and makes the result failed; the disconnect
-            # still happens.
-            events, problems, _failed = self._apply_safe(job, operation.source)
+        events = []
         try:
             self._device.disconnect()
         except Exception as exc:
@@ -1848,11 +1849,8 @@ class Runner:
                 link_reason=reason,
             )
         events.append(self._log(INFO, "Disconnected"))
-        result = Result.ok()
-        if problems:
-            result = Result.failed("disconnected, but safe values not applied: " + "; ".join(problems))
         return _Outcome(
-            result,
+            Result.ok(),
             events,
             unknown=False,
             link=DeviceState.DISCONNECTED.value,
