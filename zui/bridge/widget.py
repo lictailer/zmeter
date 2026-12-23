@@ -69,7 +69,8 @@ class BridgeWidget(AutoPanel):
         return True
 
     def disconnect_device(self) -> bool:
-        """Write safe values and disconnect; raise if it fails."""
+        """Disconnect and leave the outputs exactly where they are (no safe
+        value is written); raise if it fails."""
         result = self.runner.disconnect(source=Source.PANEL)
         if not result.is_ok:
             raise RuntimeError(f"disconnect failed ({result.status.value}): {result.reason}")
@@ -91,18 +92,18 @@ class BridgeWidget(AutoPanel):
         """The old core's force stop (scan Stop, restart, application
         shutdown): ``Runner.halt()``. It stops ramps and motion, drops queued
         writes and refuses scan writes until the next scan boundary, and keeps
-        the outputs where they are (no safe values; those are written on
-        disconnect and terminate). Returns at once, so the GUI thread that
-        calls it never waits for the device. Raises if ``stop_hardware()``
-        failed, so the manager reports an uncertain stop."""
+        the outputs where they are (no safe values). Returns at once, so the
+        GUI thread that calls it never waits for the device. Raises if
+        ``stop_hardware()`` failed, so the manager reports an uncertain stop."""
         hardware = self.runner.halt("force stop requested by zmeter")
         if not hardware.is_ok:
             raise RuntimeError(f"force stop: {hardware.reason}")
         return True
 
     def terminate_dev(self) -> bool:
-        """Final teardown: safe values, disconnect, Runner threads stopped with
-        a bound. Raises if the Runner did not stop in time."""
+        """Final teardown: disconnect (no safe value is written; the outputs
+        stay where they are) and Runner threads stopped with a bound. Raises
+        if the Runner did not stop in time."""
         stopped = self.runner.shutdown(self.shutdown_timeout_s)
         self.bridge.close()
         if not stopped:
