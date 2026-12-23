@@ -294,6 +294,8 @@ class LiveQueueModelTests(unittest.TestCase):
         self.assertEqual(self.model.run_stop_reason, "stop_requested")
 
     def test_failed_current_retains_error_and_later_items_can_continue(self):
+        # "Stop on failure" off: the behaviour before that option existed.
+        self.model.set_stop_on_failure(False)
         first = self.model.add_pending("first")
         second = self.model.add_pending("second")
         self.assertTrue(self.model.begin_run())
@@ -310,6 +312,130 @@ class LiveQueueModelTests(unittest.TestCase):
         self.model.finish_current(second.entry_id)
         self.assertIsNone(self.model.claim_next())
         self.assertEqual(self.model.run_stop_reason, "completed")
+
+    def test_stop_on_failure_is_on_by_default_and_keeps_later_items_pending(self):
+        self.assertTrue(self.model.stop_on_failure)
+        first = self.model.add_pending("first")
+        second = self.model.add_pending("second")
+        third = self.model.add_pending("third")
+        self.assertTrue(self.model.begin_run())
+        self.assertIs(self.model.claim_next(), first)
+        self.assertFalse(self.model.failure_stop_pending)
+
+        failed = self.model.finish_current(
+            first.entry_id,
+            failed=True,
+            error_message="value 12.0 is outside its scan range [0.0, 5.0]",
+        )
+
+        self.assertEqual(failed.state, QueueItemState.FAILED)
+        self.assertTrue(self.model.failure_stop_pending)
+        self.assertIsNone(self.model.claim_next())
+        self.assertEqual(self.model.run_stop_reason, "item failed")
+        self.assertEqual(
+            self.model.run_stop_reason, LiveQueueModel.STOP_ON_FAILURE_REASON
+        )
+        self.assertFalse(self.model.is_run_active)
+        self.assertFalse(self.model.failure_stop_pending)
+        self.assertEqual(self.model.pending_entries(), (second, third))
+        self.assertEqual(
+            [entry.state for entry in (second, third)],
+            [QueueItemState.PENDING] * 2,
+        )
+
+        # The next run starts clean and runs what was left.
+        self.assertTrue(self.model.begin_run())
+        self.assertIs(self.model.claim_next(), second)
+        self.model.finish_current(second.entry_id)
+        self.assertIs(self.model.claim_next(), third)
+        self.model.finish_current(third.entry_id)
+        self.assertIsNone(self.model.claim_next())
+        self.assertEqual(self.model.run_stop_reason, "completed")
+
+    def test_stop_on_failure_value_at_the_moment_of_the_failure_counts(self):
+        first = self.model.add_pending("first")
+        second = self.model.add_pending("second")
+        third = self.model.add_pending("third")
+        self.assertTrue(self.model.begin_run())
+
+        # Unticked while the first item runs: its failure does not stop.
+        self.assertIs(self.model.claim_next(), first)
+        self.model.set_stop_on_failure(False)
+        self.model.finish_current(first.entry_id, failed=True, error_message="e1")
+        self.assertFalse(self.model.failure_stop_pending)
+
+        # Ticked again while the second item runs: its failure stops.
+        self.assertIs(self.model.claim_next(), second)
+        self.model.set_stop_on_failure(True)
+        self.model.finish_current(second.entry_id, failed=True, error_message="e2")
+        self.assertTrue(self.model.failure_stop_pending)
+
+        # Unticking after the failure does not take the stop back.
+        self.model.set_stop_on_failure(False)
+        self.assertIsNone(self.model.claim_next())
+        self.assertEqual(self.model.run_stop_reason, "item failed")
+        self.assertEqual(self.model.pending_entries(), (third,))
+
+    def test_failure_of_the_last_item_completes_the_run(self):
+        only = self.model.add_pending("only")
+        self.assertTrue(self.model.begin_run())
+        self.assertIs(self.model.claim_next(), only)
+        self.model.finish_current(only.entry_id, failed=True, error_message="e")
+
+        self.assertIsNone(self.model.claim_next())
+        self.assertEqual(self.model.run_stop_reason, "completed")
+        self.assertFalse(self.model.failure_stop_pending)
+
+    def test_failure_exempt_from_stop_on_failure_lets_the_run_continue(self):
+        # A scan the operator stopped by hand is passed with stops_run=False.
+        first = self.model.add_pending("first")
+        second = self.model.add_pending("second")
+        self.assertTrue(self.model.begin_run())
+        self.assertIs(self.model.claim_next(), first)
+
+        failed = self.model.finish_current(
+            first.entry_id,
+            failed=True,
+            error_message="scan start canceled before execution",
+            stops_run=False,
+        )
+
+        self.assertEqual(failed.state, QueueItemState.FAILED)
+        self.assertFalse(self.model.failure_stop_pending)
+        self.assertIs(self.model.claim_next(), second)
+        self.model.finish_current(second.entry_id)
+        self.assertIsNone(self.model.claim_next())
+
+    def test_a_stop_the_operator_asked_for_keeps_its_own_reason_after_a_failure(self):
+        for request, reason in (
+            (self.model.request_stop_now, "stop_requested"),
+            (self.model.request_stop_after_current, "stop_after_current"),
+        ):
+            with self.subTest(reason=reason):
+                first = self.model.add_pending(object())
+                second = self.model.add_pending(object())
+                self.assertTrue(self.model.begin_run())
+                self.assertIs(self.model.claim_next(), first)
+                self.assertTrue(request())
+                self.model.finish_current(
+                    first.entry_id, failed=True, error_message="e"
+                )
+
+                self.assertIsNone(self.model.claim_next())
+                self.assertEqual(self.model.run_stop_reason, reason)
+                self.assertEqual(self.model.pending_entries(), (second,))
+                self.assertIsNotNone(self.model.cancel_pending(second.entry_id))
+
+    def test_a_completed_item_never_stops_the_run(self):
+        first = self.model.add_pending("first")
+        second = self.model.add_pending("second")
+        self.assertTrue(self.model.begin_run())
+        self.assertIs(self.model.claim_next(), first)
+        self.model.finish_current(first.entry_id)
+        self.assertFalse(self.model.failure_stop_pending)
+        self.assertIs(self.model.claim_next(), second)
+        self.model.finish_current(second.entry_id)
+        self.assertIsNone(self.model.claim_next())
 
     def test_add_before_empty_claim_joins_current_run(self):
         first = self.model.add_pending("first")

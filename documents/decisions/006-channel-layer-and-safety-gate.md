@@ -217,7 +217,7 @@ What a refused write does:
 | Source | Effect |
 | --- | --- |
 | scan | The readouts of that point are NaN (as today), and the refusal is written to the audit log |
-| queue | A warning line in the queue log with channel, value and reason; the queue continues (phase 2 decision 8; today the refusal is silent) |
+| queue | The manual set ends as failed, with channel, value and reason in the queue log. By default the queue then stops after that item and keeps the items after it pending; it continues with the next item only when "Stop on failure" in the scan list is unticked (experience update part 1, which replaces "the queue continues" of phase 2 decision 8) |
 | router | An error response with the reason (phase 2 decision 9; today the answer is "ok"), so a coordinator such as autofocus stops as for any failed write |
 | panel | The panel shows the reason; declarative devices only until their migration |
 
