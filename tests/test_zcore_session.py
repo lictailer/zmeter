@@ -276,6 +276,25 @@ class ConnectTests(SessionTestCase):
         self.host.last_report("a")(DeviceStatus.WRONG_INSTRUMENT, "wrong instrument")
         self.assertEqual(self.session.connect_all(), ())
 
+    def test_retry_after_a_wrong_instrument_is_the_checked_connect(self):
+        self.session.replace(config(entry("a", address="GPIB0::5::INSTR")))
+        self.session.connect("a")
+        self.host.last_report("a")(DeviceStatus.WRONG_INSTRUMENT, "wrong instrument")
+        builds = [c for c in self.host.calls if c[0] == "build"]
+        self.session.connect("a")  # Retry: same address, the identity is checked again
+        self.assertEqual(self.host.calls[-1], ("connect", "a", False))
+        self.assertEqual([c for c in self.host.calls if c[0] == "build"], builds)  # not rebuilt
+        self.assertEqual(self.session.device("a").address, "GPIB0::5::INSTR")
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTING)
+        self.assertEqual(self.session.device("a").reason, "")  # the old reason is gone
+        self.assertEqual(self.logs(WARNING), [])  # no override was logged
+        self.host.last_report("a")(DeviceStatus.WRONG_INSTRUMENT, "wrong instrument")
+        self.assertEqual(self.status("a"), DeviceStatus.WRONG_INSTRUMENT)
+        self.session.connect("a")
+        self.host.last_report("a")(DeviceStatus.CONNECTED, "", "the right one")
+        self.assertEqual(self.status("a"), DeviceStatus.CONNECTED)
+        self.assertEqual(self.session.device("a").identity, "the right one")
+
     def test_connect_anyway_is_logged_and_passed_to_the_host(self):
         self.session.replace(config(entry("a")))
         self.session.connect("a")

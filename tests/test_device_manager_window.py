@@ -19,7 +19,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PyQt6 import QtCore, QtGui, QtTest, QtWidgets
 
 import start_zmeter
 from core.device_management.device_manager_start import DeviceManagerStart
@@ -62,6 +62,33 @@ class OldStylePanel(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.connected = False
+
+
+def slow_registration(driver_id="slow_old"):
+    """Like keithley24xx: the connect call returns at once and the connection
+    is confirmed later by the is_connected probe. Until the test sets the
+    panel's ``connected`` (the connect succeeds) or ``broken`` (the connect
+    fails), the row stays "connecting"."""
+
+    def is_connected(panel):
+        if getattr(panel, "broken", False):
+            raise RuntimeError("the instrument does not answer")
+        return panel.connected
+
+    return DriverRegistration(
+        config_spec=DriverConfigSpec(
+            driver_id=driver_id, connection_fields={}, address_kind="vendor", address_hint="any text"
+        ),
+        factory=OldStylePanel,
+        terminate=lambda panel: None,
+        startup_connect=lambda panel, _connection, _timeout: None,
+        disconnect=lambda panel: setattr(panel, "connected", False),
+        is_connected=is_connected,
+    )
+
+
+# Words of the code that no message for the operator may use (rule 6).
+PROGRAMMER_WORDS = ("catalog", "mutation", "quiesce", "thread", "snapshot", "finalizer", "runtime", "session", "sealed")
 
 
 def old_style_registration(driver_id="old_style", probe=True):
@@ -342,7 +369,7 @@ class ConnectionTests(WindowTestCase):
         self.assertTrue(failed.reason)
         self.wait_status("mock_device_0", DeviceStatus.CONNECTED_NOT_VERIFIED, DeviceStatus.FAILED)
         self.assertFalse(self.window.has_entered)
-        self.assertTrue(any("sim_silent failed" in line for line in self.window.log_lines()))
+        self.assertTrue(any("sim_silent did not connect" in line for line in self.window.log_lines()))
         self.window.disconnect_all()
         self.wait_status("sim_a", DeviceStatus.DISCONNECTED)
 
@@ -358,6 +385,71 @@ class ConnectionTests(WindowTestCase):
         self.window.toggle_connection("sim")
         self.wait_status("sim", DeviceStatus.CONNECTED)
         self.assertTrue(any("Connect anyway" in line for line in self.window.log_lines()))
+
+    def test_retry_after_wrong_instrument_is_the_checked_connect(self):
+        from devices.sim_device.driver import SimDriver
+
+        self.make([
+            DeviceEntry(name="sim", driver="sim_device", address="SIM::WRONG"),
+            DeviceEntry(name="other", driver="sim_device", address="SIM::A"),
+        ])
+        retry = self.actions("sim").retry_button
+        self.assertTrue(retry.isHidden())  # only after a wrong instrument
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.WRONG_INSTRUMENT)
+        actions = self.actions("sim")
+        self.assertFalse(actions.retry_button.isHidden())
+        self.assertTrue(actions.retry_button.isEnabled())
+        self.assertEqual(actions.retry_button.text(), "Retry")
+        self.assertEqual(actions.connect_button.text(), "Connect anyway…")  # still offered, next to it
+        layout = actions.layout()
+        self.assertEqual(layout.indexOf(actions.connect_button) - layout.indexOf(actions.retry_button), 1)
+        self.assertTrue(self.actions("other").retry_button.isHidden())
+        self.assertTrue(any("click Retry" in line for line in self.window.log_lines()))
+
+        # Nothing was fixed: the checked connect runs again and ends the same
+        # way, at the same address and without a question.
+        actions.retry_button.click()
+        self.assertEqual(self.session.device("sim").status, DeviceStatus.CONNECTING)
+        device = self.wait_status("sim", DeviceStatus.WRONG_INSTRUMENT)
+        self.assertEqual(device.address, "SIM::WRONG")
+        self.assertFalse(self.actions("sim").retry_button.isHidden())
+
+        # The "cable is fixed": the instrument now answers as expected.
+        with mock.patch.object(SimDriver, "idn", lambda driver: "ZMeter,SimDevice,fixed,1.0"):
+            self.actions("sim").retry_button.click()
+            device = self.wait_status("sim", DeviceStatus.CONNECTED)
+        self.assertIn("SimDevice", device.identity)
+        self.assertEqual(self.questions, [])  # Retry never asks
+        self.assertFalse(any("Connect anyway:" in line for line in self.window.log_lines()))  # the check was not skipped
+        self.assertTrue(self.actions("sim").retry_button.isHidden())
+        self.assertEqual(self.actions("sim").connect_button.text(), "Disconnect")
+
+    def test_the_actions_column_makes_room_for_retry(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::WRONG")])
+        table = self.window.table
+        before = table.columnWidth(window_module.ACTIONS_COLUMN)
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.WRONG_INSTRUMENT)
+        actions = self.actions("sim")
+        self.assertGreater(table.columnWidth(window_module.ACTIONS_COLUMN), before)
+        self.assertGreaterEqual(table.columnWidth(window_module.ACTIONS_COLUMN), actions.sizeHint().width())
+
+    def test_connect_all_leaves_a_wrong_instrument_alone_and_says_so(self):
+        self.make([
+            DeviceEntry(name="sim_wrong", driver="sim_device", address="SIM::WRONG"),
+            DeviceEntry(name="sim_a", driver="sim_device", address="SIM::A"),
+        ])
+        self.window.toggle_connection("sim_wrong")
+        self.wait_status("sim_wrong", DeviceStatus.WRONG_INSTRUMENT)
+        self.window.connect_all()
+        self.assertEqual(self.session.device("sim_wrong").status, DeviceStatus.WRONG_INSTRUMENT)
+        self.wait_status("sim_a", DeviceStatus.CONNECTED)
+        line = next(line for line in reversed(self.window.log_lines()) if "Connect all" in line)
+        self.assertIn("Connect all: connecting sim_a.", line)
+        self.assertIn("Left alone (wrong instrument; use Retry or Connect anyway in the row): sim_wrong.", line)
+        self.window.connect_all()
+        self.assertIn("Connect all: no device is waiting to be connected.", self.window.log_lines()[-1])
 
     def test_panel_connect_and_disconnect_are_followed(self):
         registry = build_default_registry()
@@ -425,6 +517,166 @@ class ConnectionTests(WindowTestCase):
         self.window.open_panel("mock_device_0")
         self.assertTrue(self.start.manager.device_instance("mock_device_0").isVisible())
         self.start.manager.device_instance("mock_device_0").hide()
+
+
+class MessageTests(WindowTestCase):
+    """Rule 6: a refused action is one plain sentence in the log pane, and a
+    greyed-out control says why in its tooltip."""
+
+    def last_line(self):
+        self.app.processEvents()
+        return self.window.log_lines()[-1]
+
+    def test_refused_actions_are_one_plain_sentence_in_the_log(self):
+        self.make([
+            DeviceEntry(name="lockin", driver="sim_device", address="SIM::A"),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ])
+        window = self.window
+        self.assertFalse(window.log.isHidden())  # the message area is always in view
+        window.table.item(self.row("lockin"), window_module.NAME_COLUMN).setText("mock_device_0")
+        self.assertTrue(self.last_line().endswith(
+            "[WARNING] lockin was not renamed: the name 'mock_device_0' is already used."))
+        self.assertIsNone(window.add("mock_device", name="lockin"))
+        self.assertTrue(self.last_line().endswith("[WARNING] lockin was not added: the name 'lockin' is already used."))
+
+        window.toggle_connection("lockin")
+        self.wait_status("lockin", DeviceStatus.CONNECTED)
+        window.set_address("lockin", "SIM::B")
+        self.assertTrue(self.last_line().endswith(
+            "[WARNING] The address of lockin was not changed: disconnect lockin before changing its address."))
+        self.assertFalse(window.rename("lockin", "other"))
+        self.assertTrue(self.last_line().endswith(
+            "[WARNING] lockin was not renamed: disconnect lockin before renaming it."))
+
+        folder = Path(self.temp.name)
+        newer = folder / "newer.json"
+        newer.write_text('{"schema_version": 99, "devices": []}', encoding="utf-8")
+        self.assertFalse(window.load_path(newer))
+        self.assertIn("Nothing was loaded and the current list is kept: ", self.last_line())
+        self.assertIn("was written by a newer ZMeter", self.last_line())
+        self.assertFalse(window.load_path(folder / "missing.json"))
+        line = self.last_line()
+        self.assertIn(f"Nothing was loaded and the current list is kept: {folder / 'missing.json'}: ", line)
+        self.assertNotIn("Errno", line)
+        window.choose_folder = lambda *_: str(folder)
+        self.assertFalse(window.load_previous_folder())
+        self.assertIn(f"Nothing was loaded: {folder} has neither", self.last_line())
+        self.assertEqual(self.session.names, ("lockin", "mock_device_0"))  # the list stayed
+
+        # Every refusal ends as a sentence and uses no word of the code.
+        refusals = [line for line in window.log_lines() if "was not " in line or "Nothing was " in line]
+        self.assertEqual(len(refusals), 7)
+        for line in refusals:
+            self.assertTrue(line.endswith("."), line)
+            for word in PROGRAMMER_WORDS:
+                self.assertNotIn(word, line.casefold(), line)
+        self.assertEqual(self.questions, [])  # no new popup
+
+    def test_a_failed_connect_says_what_to_do(self):
+        self.make([DeviceEntry(name="sim_silent", driver="sim_device", address="SIM::NOREPLY")])
+        self.window.toggle_connection("sim_silent")
+        self.wait_status("sim_silent", DeviceStatus.FAILED)
+        line = next(line for line in reversed(self.window.log_lines()) if "did not connect" in line)
+        self.assertIn("[ERROR] sim_silent did not connect: ", line)
+        self.assertTrue(line.endswith("Check the address and that the instrument is on, then click Connect again."))
+
+    def test_a_failed_disconnect_is_not_called_a_failed_connect(self):
+        self.make([DeviceEntry(name="mock_device_0", driver="mock_device")])
+        self.window.toggle_connection("mock_device_0")
+        self.wait_status("mock_device_0", DeviceStatus.CONNECTED_NOT_VERIFIED)
+        with mock.patch.object(self.start.host, "disconnect", side_effect=RuntimeError("the device is busy")):
+            self.window.toggle_connection("mock_device_0")
+        self.wait_status("mock_device_0", DeviceStatus.FAILED)
+        line = self.last_line()
+        self.assertIn("[ERROR] mock_device_0 was not disconnected: the device is busy.", line)
+        self.assertIn("It may still be connected", line)
+        self.assertNotIn("did not connect", line)
+
+    def test_greyed_out_row_controls_say_why(self):
+        self.make()
+        path = Path(self.temp.name) / "list.json"
+        path.write_text(json.dumps({"schema_version": 1, "devices": [
+            {"name": "sim", "driver": "sim_device", "address": "SIM::A"},
+            {"name": "bad", "driver": "no_such_driver", "address": ""},
+        ]}), encoding="utf-8")
+        self.assertTrue(self.window.load_path(path))
+        table = self.window.table
+
+        # A row that cannot be used: every greyed-out control gives the reason.
+        actions = self.actions("bad")
+        reason = "This row cannot be used: the driver 'no_such_driver' is not registered."
+        for control in (actions.connect_button, actions.panel_button, actions.scan_button, self.address_box("bad")):
+            self.assertFalse(control.isEnabled())
+            self.assertTrue(control.toolTip().startswith(reason), control.toolTip())
+            self.assertIn("Remove it, or fix the file and load it again.", control.toolTip())
+        name_item = table.item(self.row("bad"), window_module.NAME_COLUMN)
+        self.assertFalse(name_item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
+        self.assertTrue(name_item.toolTip().startswith(reason))
+        self.assertTrue(actions.remove_button.isEnabled())
+        self.assertEqual(actions.remove_button.toolTip(), "")
+
+        # A working row: no reason while enabled, a reason while connected.
+        actions = self.actions("sim")
+        self.assertEqual(actions.connect_button.toolTip(), "")
+        self.assertEqual(self.address_box("sim").toolTip(), "")
+        self.assertEqual(actions.scan_button.toolTip(), window_module.SCAN_SETTINGS_TOOLTIP)
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.CONNECTED)
+        self.assertFalse(self.address_box("sim").isEnabled())
+        self.assertEqual(self.address_box("sim").toolTip(), "Disconnect the device to change its address")
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.DISCONNECTED)
+        self.assertTrue(self.address_box("sim").isEnabled())
+        self.assertEqual(self.address_box("sim").toolTip(), "")
+
+    def test_a_valid_device_that_fails_to_build_says_why(self):
+        registry = build_default_registry()
+
+        def no_library():
+            raise ImportError("No module named 'vendor_library'")
+
+        registry.register(dataclasses.replace(old_style_registration("needs_library"), factory=no_library))
+        self.make([DeviceEntry(name="camera", driver="needs_library")], registry=registry)
+        self.assertEqual(self.session.device("camera").status, DeviceStatus.BUILD_FAILED)
+        actions = self.actions("camera")
+        for button in (actions.connect_button, actions.panel_button, actions.scan_button):
+            self.assertFalse(button.isEnabled())
+            self.assertTrue(button.toolTip().startswith("Not available: camera could not be built ("), button.toolTip())
+            self.assertIn("vendor_library", button.toolTip())
+        # Its address can still be changed (that tries the build again).
+        self.assertTrue(self.address_box("camera").isEnabled())
+
+    def test_greyed_out_toolbar_buttons_say_why(self):
+        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        window = self.window
+        self.assertEqual(window.search_button.toolTip(), window_module.SEARCH_TOOLTIP)
+        self.assertTrue(window.start_search())
+        self.assertFalse(window.search_button.isEnabled())
+        self.assertEqual(window.search_button.toolTip(), "A search is running. Wait until it ends.")
+        self.wait_for(lambda: not window.searching, "the search")
+        self.assertTrue(window.search_button.isEnabled())
+        self.assertEqual(window.search_button.toolTip(), window_module.SEARCH_TOOLTIP)
+        for button in (window.add_button, window.load_button):
+            self.assertEqual(button.toolTip(), "")
+        self.assertTrue(window.enter())
+        self.app.processEvents()
+        window._refresh_controls()
+        for button in (window.add_button, window.load_button, window.search_button):
+            self.assertFalse(button.isEnabled())
+            self.assertEqual(button.toolTip(), "The device list is fixed after Enter ZMeter.")
+
+    def test_the_add_dialog_ok_button_says_why_it_is_greyed_out(self):
+        self.make([DeviceEntry(name="sr860_0", driver="sr860", address="GPIB0::6::INSTR")])
+        dialog = AddDeviceDialog([self.window.drivers["sr860"]], self.session.names, self.window.address_helper)
+        self.addCleanup(dialog.deleteLater)
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(ok.toolTip(), "")
+        dialog.name_edit.setText("sr860_0")
+        self.assertFalse(ok.isEnabled())
+        self.assertIn("already used", ok.toolTip())
+        self.assertEqual(ok.toolTip(), dialog.error_label.text())
 
 
 class SearchAndDefaultTests(WindowTestCase):
@@ -618,11 +870,102 @@ class EnterTests(WindowTestCase):
         with self.assertRaises(Exception):
             self.session.add("mock_device")
 
-    def test_enter_never_waits_for_a_connecting_device(self):
-        self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
-        self.window.toggle_connection("sim")
+    def slow_devices(self):
+        registry = build_default_registry()
+        registry.register(slow_registration())
+        return self.make([
+            DeviceEntry(name="slow_a", driver="slow_old"),
+            DeviceEntry(name="slow_b", driver="slow_old"),
+            DeviceEntry(name="mock_device_0", driver="mock_device"),
+        ], registry=registry)
+
+    def test_enter_waits_for_connecting_devices(self):
+        """Enter ZMeter is refused while a device is connecting, names the
+        devices, and comes back by itself when the last connect ends."""
+        self.slow_devices()
+        button = self.window.enter_button
+        entered = []
+        self.window.entered.connect(lambda: entered.append(True))
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(button.toolTip(), "")
+        self.window.toggle_connection("slow_a")
+        self.window.toggle_connection("slow_b")
+        self.assertEqual(self.window.connecting_names(), ("slow_a", "slow_b"))
+        self.app.processEvents()
+        self.assertFalse(button.isEnabled())
+        self.assertEqual(button.toolTip(), "Waiting for slow_a and slow_b to finish connecting.")
+
+        # Every way of entering: the method, a click, the Enter key (the
+        # button is the window's default button).
+        self.assertFalse(self.window.enter())
+        button.click()
+        for target in (self.window, button):
+            for key in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Space):
+                QtTest.QTest.keyClick(target, key)
+        self.app.processEvents()
+        self.assertEqual(entered, [])
+        self.assertFalse(self.session.frozen)
+        self.assertFalse(self.window.has_entered)
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(self.working.exists())  # a refused Enter saves nothing
+        line = self.window.log_lines()[-1]
+        self.assertIn("Enter ZMeter is not possible yet: waiting for slow_a and slow_b to finish connecting.", line)
+
+        # One connect succeeds: the other one still blocks.
+        self.start.manager.device_instance("slow_a").connected = True
+        self.wait_status("slow_a", DeviceStatus.CONNECTED_NOT_VERIFIED)
+        self.assertFalse(button.isEnabled())
+        self.assertEqual(button.toolTip(), "Waiting for slow_b to finish connecting.")
+        # The last one fails: enabled again through the status events, no click.
+        self.start.manager.device_instance("slow_b").broken = True
+        self.wait_status("slow_b", DeviceStatus.FAILED)
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(button.toolTip(), "")
+        button.click()
+        self.assertEqual(entered, [True])
+        self.assertTrue(self.session.frozen)
+
+    def test_disconnecting_a_connecting_device_frees_enter(self):
+        self.slow_devices()
+        self.window.toggle_connection("slow_a")
+        self.app.processEvents()
+        self.assertFalse(self.window.enter_button.isEnabled())
+        self.assertEqual(self.actions("slow_a").connect_button.text(), "Disconnect")
+        self.actions("slow_a").connect_button.click()
+        self.wait_status("slow_a", DeviceStatus.DISCONNECTED)
+        self.assertTrue(self.window.enter_button.isEnabled())
+
+    def test_removing_a_connecting_device_frees_enter(self):
+        self.slow_devices()
+        self.window.toggle_connection("slow_a")
+        self.app.processEvents()
+        self.assertFalse(self.window.enter_button.isEnabled())
+        self.actions("slow_a").remove_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.window.enter_button.isEnabled())
+        self.assertEqual(self.window.enter_button.toolTip(), "")
+
+    def test_failed_wrong_unbuilt_and_untouched_devices_do_not_block_enter(self):
+        self.make()
+        path = Path(self.temp.name) / "list.json"
+        path.write_text(json.dumps({"schema_version": 1, "devices": [
+            {"name": "sim_ok", "driver": "sim_device", "address": "SIM::A"},
+            {"name": "sim_silent", "driver": "sim_device", "address": "SIM::NOREPLY"},
+            {"name": "sim_wrong", "driver": "sim_device", "address": "SIM::WRONG"},
+            {"name": "never", "driver": "mock_device", "address": ""},
+            {"name": "bad", "driver": "no_such_driver", "address": ""},
+        ]}), encoding="utf-8")
+        self.assertTrue(self.window.load_path(path))
+        for name in ("sim_ok", "sim_silent", "sim_wrong"):
+            self.window.toggle_connection(name)
+        self.wait_status("sim_ok", DeviceStatus.CONNECTED)
+        self.wait_status("sim_silent", DeviceStatus.FAILED)
+        self.wait_status("sim_wrong", DeviceStatus.WRONG_INSTRUMENT)
+        self.assertEqual(self.session.device("never").status, DeviceStatus.DISCONNECTED)
+        self.assertEqual(self.session.device("bad").status, DeviceStatus.BUILD_FAILED)
+        self.assertTrue(self.window.enter_button.isEnabled())
+        self.assertEqual(self.window.enter_button.toolTip(), "")
         self.assertTrue(self.window.enter())
-        self.wait_status("sim", DeviceStatus.CONNECTED)
 
 
 class CatalogAfterEnterTests(WindowTestCase):
@@ -662,24 +1005,15 @@ class CatalogAfterEnterTests(WindowTestCase):
 
     def test_connect_that_finishes_after_enter(self):
         registry = build_default_registry()
-        # Like keithley24xx: the connect call returns at once and the
-        # connection is confirmed later by the is_connected probe.
-        registry.register(DriverRegistration(
-            config_spec=DriverConfigSpec(
-                driver_id="slow_old", connection_fields={}, address_kind="vendor", address_hint="any text"
-            ),
-            factory=OldStylePanel,
-            terminate=lambda panel: None,
-            startup_connect=lambda panel, _connection, _timeout: None,
-            disconnect=lambda panel: setattr(panel, "connected", False),
-            is_connected=lambda panel: panel.connected,
-        ))
+        registry.register(slow_registration())
         self.make([
             DeviceEntry(name="mock_device_0", driver="mock_device"),
             DeviceEntry(name="slow", driver="slow_old"),
         ], registry=registry)
-        self.window.toggle_connection("slow")
+        # Enter ZMeter waits for a connect started in the Device Manager, so
+        # this connect starts after Enter (the Session still allows it).
         self.assertTrue(self.window.enter())
+        self.session.connect("slow")
         main = self.main_window()
         self.assertEqual(self.states()["slow"], "connecting")
         self.start.manager.device_instance("slow").connected = True
