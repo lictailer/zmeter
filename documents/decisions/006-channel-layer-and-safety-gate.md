@@ -115,6 +115,10 @@ device of that phase has finished, as today.
 Scan point writes carry `scan_point=True`. A virtual channel may treat a sweep
 point differently from a one-off write: the artificial channel remembers the
 pending target of a pair that is split over two levels only for sweep points.
+A one-off write to the artificial channel (a queue manual set, the router)
+keeps the artificial channel's answer since the experience update, part 1: a
+value it refuses is a `refused` result, a ramp stopped by a force stop is
+`aborted`, and neither is recorded (before, both were reported as written).
 
 The service owns the record of the last value read or written per channel
 (today's `ChannelValueRecord`, moved to `zcore/channels/value_record.py`). It
