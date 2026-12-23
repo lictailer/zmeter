@@ -30,6 +30,14 @@ successful initialization. Known-serial reconnects use the cached initialized
 state; device integrations may request one serialized refresh after a direct
 connection failure.
 
+If the file check against `manifest.json` fails (a missing file, a wrong size
+or hash), nothing has been loaded yet: the connect fails with the reason, and
+the next connect checks the files again, so ZMeter does not need a restart
+after the folder is fixed. If a DLL or .NET assembly fails to load after the
+check passed, libraries may be partly loaded and cannot be unloaded; every
+Kinesis connect and the Kinesis part of Search are then refused until ZMeter
+is closed and started again, and the message says so.
+
 Device sessions own leases. Device disconnect closes/releases only its lease.
 The startup/profile boundary terminates devices first, then calls provider
 shutdown. Kinesis modules remain process-resident because native DLLs and

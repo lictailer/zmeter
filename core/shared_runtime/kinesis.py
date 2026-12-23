@@ -17,6 +17,11 @@ class KinesisRuntimeError(RuntimeError):
     """Base error raised by the shared Kinesis service."""
 
 
+_RESTART_ADVICE = (
+    "Close ZMeter and start it again; if it repeats, check the Kinesis installation."
+)
+
+
 class KinesisRuntimeInUseError(KinesisRuntimeError):
     """Raised when shutdown is requested while device owners remain."""
 
@@ -144,11 +149,7 @@ class KinesisRuntime:
                 self._prepare_locked()
                 library = self._native_loader(str(self.runtime_dir / filename))
             except Exception as exc:
-                self._mark_failed(component, exc)
-                raise KinesisRuntimeError(
-                    f"Could not load Kinesis native component {component!r}: {exc}. "
-                    "Restart Python before retrying with another runtime."
-                ) from exc
+                raise self._load_error(component, exc) from exc
             self._native[component] = library
             return library
 
@@ -165,11 +166,7 @@ class KinesisRuntime:
                 paths = tuple(self.runtime_dir / name for name in filenames)
                 bindings = self._managed_loader(self.runtime_dir, paths)
             except Exception as exc:
-                self._mark_failed(component, exc)
-                raise KinesisRuntimeError(
-                    f"Could not load Kinesis managed component {component!r}: {exc}. "
-                    "Restart Python before retrying with another runtime."
-                ) from exc
+                raise self._load_error(component, exc) from exc
             self._managed[component] = bindings
             return bindings
 
@@ -245,7 +242,7 @@ class KinesisRuntime:
     def _validate_manifest(self) -> dict[str, Any]:
         if self._process_bits != 64:
             raise KinesisRuntimeError(
-                f"Kinesis runtime requires 64-bit Python; found {self._process_bits}-bit"
+                f"Kinesis needs 64-bit Python; found {self._process_bits}-bit"
             )
         try:
             manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
@@ -283,6 +280,31 @@ class KinesisRuntime:
         import Thorlabs.MotionControl.GenericMotorCLI as GM
         return DM, GM, BM, Convert, Decimal
 
+    def _load_error(self, component: str, exc: Exception) -> KinesisRuntimeError:
+        """The error to raise after loading ``component`` failed with ``exc``.
+
+        The file check (``_validate_manifest``) runs before anything else. If
+        it failed, nothing was loaded, selected for the process or added to
+        the DLL search path, so this object is exactly as it was before the
+        call and the next connect may check the files again.
+
+        Any later failure (the DLL search path, the native DLL, pythonnet or
+        the .NET assemblies) may have left libraries partly loaded. They
+        cannot be unloaded, so a second attempt in the same process is not
+        known to be safe: the runtime stays failed until ZMeter is restarted.
+        """
+
+        if self._validated_manifest is None:
+            return KinesisRuntimeError(
+                f"The Thorlabs Kinesis libraries were not loaded: {exc}. "
+                "Fix this, then try again; ZMeter does not need a restart."
+            )
+        self._mark_failed(component, exc)
+        return KinesisRuntimeError(
+            f"The Thorlabs Kinesis libraries failed to load ({component}: {exc}). "
+            f"{_RESTART_ADVICE}"
+        )
+
     def _mark_failed(self, component: str, exc: Exception) -> None:
         self._failure = f"{component}: {exc}"
 
@@ -295,8 +317,8 @@ class KinesisRuntime:
             raise KinesisRuntimeError("Kinesis runtime has been shut down")
         if self._failure is not None:
             raise KinesisRuntimeError(
-                "Kinesis runtime is in a partial-load failure state; restart Python. "
-                f"Original failure: {self._failure}"
+                f"The Thorlabs Kinesis libraries failed to load earlier ({self._failure}). "
+                f"{_RESTART_ADVICE}"
             )
 
 

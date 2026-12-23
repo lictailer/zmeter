@@ -171,12 +171,98 @@ class KinesisRuntimeTests(unittest.TestCase):
         )
         self.assertTrue(runtime.diagnostics["validated"])
 
+    RESTART = "Close ZMeter and start it again; if it repeats, check the Kinesis installation."
+
     def test_partial_load_failure_is_terminal(self):
-        runtime, *_ = self.make_runtime(native_loader=lambda _path: (_ for _ in ()).throw(OSError("bad dll")))
-        with self.assertRaisesRegex(KinesisRuntimeError, "Restart Python"):
+        calls = []
+
+        def bad_loader(path):
+            calls.append(path)
+            raise OSError("bad dll")
+
+        runtime, _native, managed, _directories = self.make_runtime(native_loader=bad_loader)
+        with self.assertRaises(KinesisRuntimeError) as first:
             runtime.load_native("k10cr1")
-        with self.assertRaisesRegex(KinesisRuntimeError, "partial-load"):
+        self.assertEqual(
+            str(first.exception),
+            f"The Thorlabs Kinesis libraries failed to load (k10cr1: bad dll). {self.RESTART}",
+        )
+        later = f"The Thorlabs Kinesis libraries failed to load earlier (k10cr1: bad dll). {self.RESTART}"
+        for refused in (
+            lambda: runtime.load_managed("bbd30x"),
+            lambda: runtime.load_native("k10cr1"),
+            lambda: runtime.acquire("K10CR1:one"),
+        ):
+            with self.assertRaises(KinesisRuntimeError) as caught:
+                refused()
+            self.assertEqual(str(caught.exception), later)
+        # No second attempt reaches a loader in this process.
+        self.assertEqual((len(calls), managed), (1, []))
+        self.assertEqual(runtime.diagnostics["failed"], "k10cr1: bad dll")
+
+    def test_managed_load_failure_is_terminal_too(self):
+        def bad_loader(_base, _paths):
+            raise ImportError("no pythonnet")
+
+        runtime, native, *_ = self.make_runtime(managed_loader=bad_loader)
+        with self.assertRaisesRegex(KinesisRuntimeError, "failed to load \\(bbd30x: no pythonnet\\)"):
             runtime.load_managed("bbd30x")
+        with self.assertRaisesRegex(KinesisRuntimeError, "failed to load earlier"):
+            runtime.load_native("k10cr1")
+        self.assertEqual(native, [])
+
+    def test_failed_file_check_loads_nothing_and_the_next_attempt_checks_again(self):
+        missing = self.runtime_dir / "ftd2xx.dll"
+        content = missing.read_bytes()
+        missing.unlink()
+        guard = KinesisProcessSelection()
+        runtime, native, managed, directories = self.make_runtime(selection_guard=guard)
+        for attempt in (lambda: runtime.load_native("k10cr1"), lambda: runtime.load_managed("bbd30x")):
+            with self.assertRaises(KinesisRuntimeError) as caught:
+                attempt()
+            self.assertEqual(
+                str(caught.exception),
+                f"The Thorlabs Kinesis libraries were not loaded: Required Kinesis file is missing: {missing}. "
+                "Fix this, then try again; ZMeter does not need a restart.",
+            )
+        # Nothing was loaded, selected or added to the DLL search path.
+        self.assertEqual((native, managed, directories), ([], [], []))
+        self.assertIsNone(guard._runtime_dir)
+        diagnostics = runtime.diagnostics
+        self.assertIsNone(diagnostics["failed"])
+        self.assertFalse(diagnostics["validated"])
+        runtime.acquire("K10CR1:one").close()  # not refused
+
+        (self.runtime_dir / "ftd2xx.dll").write_bytes(b"changed")  # still wrong: refused again
+        with self.assertRaisesRegex(KinesisRuntimeError, "hash mismatch|size mismatch"):
+            runtime.load_native("k10cr1")
+        self.assertEqual((native, managed, directories), ([], [], []))
+
+        missing.write_bytes(content)  # the files are right again
+        library = runtime.load_native("k10cr1")
+        self.assertIs(library, runtime.load_native("k10cr1"))
+        self.assertEqual(runtime.load_managed("bbd30x"), (1, 2, 3, 4, 5))
+        self.assertEqual((len(native), len(managed), len(directories)), (1, 1, 1))
+        self.assertTrue(runtime.diagnostics["validated"])
+
+    def test_a_refused_process_selection_is_terminal(self):
+        # The files passed the check, so a later attempt would skip the
+        # selection check: this failure must not be retried.
+        guard = KinesisProcessSelection()
+        first, *_ = self.make_runtime(selection_guard=guard)
+        first.load_native("k10cr1")
+        with tempfile.TemporaryDirectory() as other_temp:
+            second = KinesisRuntime(
+                runtime_dir=make_runtime_dir(Path(other_temp)),
+                native_loader=lambda _path: self.fail("must not load from a second directory"),
+                managed_loader=lambda _base, _paths: self.fail("must not load from a second directory"),
+                dll_directory_loader=lambda _path: object(),
+                selection_guard=guard,
+            )
+            with self.assertRaisesRegex(KinesisRuntimeError, "already selected"):
+                second.load_native("k10cr1")
+            with self.assertRaisesRegex(KinesisRuntimeError, "failed to load earlier"):
+                second.load_native("k10cr1")
 
     def test_conflicting_process_directory_is_rejected(self):
         guard = KinesisProcessSelection()
