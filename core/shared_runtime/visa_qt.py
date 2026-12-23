@@ -1,4 +1,8 @@
-"""Qt worker/controller for automatic, off-UI-thread VISA discovery."""
+"""Qt worker/controller for off-UI-thread VISA listing.
+
+Nothing here lists by itself: a listing starts only when the user presses
+"Refresh VISA" (or code calls ``VisaDiscoveryController.refresh()``).
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,8 @@ from .visa import VisaRuntime
 ADDRESS_MINIMUM_WIDTH = 320
 ADDRESS_HORIZONTAL_PADDING = 48
 DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000
+IDLE_TOOLTIP = "List the VISA addresses this computer can see."
+BUSY_TOOLTIP = "Listing VISA addresses; available again when the listing ends."
 
 
 _retained_controllers: set["VisaDiscoveryController"] = set()
@@ -64,6 +70,12 @@ class VisaDiscoveryController(QtCore.QObject):
     @property
     def busy(self) -> bool:
         return self._busy
+
+    @property
+    def timed_out(self) -> bool:
+        """True from the moment the current (or last) listing ran past
+        ``timeout_ms`` until the next listing starts."""
+        return self._timed_out
 
     @QtCore.pyqtSlot()
     def refresh(self) -> bool:
@@ -133,7 +145,15 @@ class VisaDiscoveryController(QtCore.QObject):
 
 
 class VisaResourceRefresh(QtCore.QObject):
-    """Populate and size a VISA address combo without blocking the UI thread."""
+    """Populate and size a VISA address combo without blocking the UI thread.
+
+    Adds a "Refresh VISA" button below the address combo. The list is filled
+    only when the user presses it; building the panel lists nothing. An
+    address that is put into the combo from outside (the configured address
+    of the device) stays selected and usable without a listing, and is kept
+    when a listing replaces the other entries. A failed or timed-out listing
+    shows one sentence in ``status_label`` below the button.
+    """
 
     def __init__(
         self,
@@ -151,18 +171,27 @@ class VisaResourceRefresh(QtCore.QObject):
             self,
             timeout_ms=timeout_ms,
         )
+        self._result_tooltip = IDLE_TOOLTIP
         self.button = QtWidgets.QPushButton("Refresh VISA", parent)
         self.button.setObjectName("refresh_visa_button")
+        self.button.setToolTip(IDLE_TOOLTIP)
         self.button.clicked.connect(self.controller.refresh)
+        # Shown only after a listing failed or timed out.
+        self.status_label = QtWidgets.QLabel(parent)
+        self.status_label.setObjectName("refresh_visa_status")
+        self.status_label.setWordWrap(True)
+        self.status_label.hide()
         self.controller.resources.connect(self._replace_resources)
         self.controller.error.connect(self._show_error)
-        self.controller.busy_changed.connect(
-            lambda busy: self.button.setEnabled(not busy)
-        )
-        self._insert_button(parent)
+        self.controller.busy_changed.connect(self._on_busy_changed)
+        self._insert_below_address(self.button, parent)
+        self._insert_below_address(self.status_label, parent)
         self._resize_address_selector()
+        # An address added from outside (the device's configured address) is
+        # sized like a listed one, so a long address is readable without a
+        # listing.
+        self.combo_box.model().rowsInserted.connect(self._on_rows_inserted)
         parent.installEventFilter(self)
-        QtCore.QTimer.singleShot(0, self.controller.refresh)
 
     def eventFilter(self, watched, event):
         controller = getattr(self, "controller", None)
@@ -183,11 +212,48 @@ class VisaResourceRefresh(QtCore.QObject):
         if current:
             self.combo_box.setCurrentText(current)
         self._resize_address_selector()
-        self.button.setToolTip(f"Found {len(resources)} VISA resource(s)")
+        self.status_label.hide()
+        self._result_tooltip = f"Found {len(resources)} VISA address(es)."
+        self.button.setToolTip(self._result_tooltip)
 
     @QtCore.pyqtSlot(str)
     def _show_error(self, message: str) -> None:
-        self.button.setToolTip(f"VISA discovery failed: {message}")
+        """One plain sentence, visible without hovering: what failed, why,
+        and what to do. The same sentence is the button's tooltip."""
+        if self.controller.timed_out:
+            text = (
+                "The VISA address list was not updated because VISA did not "
+                f"answer within {self.controller.timeout_ms / 1000:g} s; wait "
+                "until Refresh VISA is available again, or restart ZMeter if "
+                "it stays grey."
+            )
+        else:
+            text = (
+                f"The VISA address list could not be read ({message}); check "
+                "the VISA installation and press Refresh VISA again."
+            )
+        self.status_label.setText(text)
+        if self.status_label.parentWidget().layout() is None:
+            self.status_label.adjustSize()
+        self.status_label.show()
+        self._result_tooltip = text
+        self.button.setToolTip(text)
+
+    @QtCore.pyqtSlot(bool)
+    def _on_busy_changed(self, busy: bool) -> None:
+        self.button.setEnabled(not busy)
+        if busy:
+            # A new listing started: the message of the last one is over, and
+            # the greyed button says why it is grey.
+            self.status_label.hide()
+            self._result_tooltip = IDLE_TOOLTIP
+            self.button.setToolTip(BUSY_TOOLTIP)
+        else:
+            self.button.setToolTip(self._result_tooltip)
+
+    @QtCore.pyqtSlot()
+    def _on_rows_inserted(self) -> None:
+        self._resize_address_selector()
 
     def _resize_address_selector(self) -> None:
         texts = [
@@ -206,23 +272,27 @@ class VisaResourceRefresh(QtCore.QObject):
         self.combo_box.view().setMinimumWidth(width)
         self.combo_box.view().setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
 
-    def _insert_button(self, parent: QtWidgets.QWidget) -> None:
+    def _insert_below_address(
+        self, widget: QtWidgets.QWidget, parent: QtWidgets.QWidget
+    ) -> None:
+        """Add ``widget`` at the end of the layout that holds the address
+        combo (a new full-width row in a grid)."""
         container = self.combo_box.parentWidget() or parent
         layout = container.layout() or parent.layout()
         if isinstance(layout, QtWidgets.QGridLayout):
             layout.addWidget(
-                self.button,
+                widget,
                 layout.rowCount(),
                 0,
                 1,
                 max(1, layout.columnCount()),
             )
         elif layout is not None:
-            layout.addWidget(self.button)
+            layout.addWidget(widget)
         else:
-            self.button.setParent(parent)
-            self.button.move(
-                self.combo_box.x(),
-                self.combo_box.y() + self.combo_box.height() + 4,
-            )
-            self.button.show()
+            # No layout: stack the button, then the message, under the combo.
+            below = self.combo_box if widget is self.button else self.button
+            widget.setParent(parent)
+            widget.move(below.x(), below.y() + below.height() + 4)
+            if widget is self.button:
+                widget.show()

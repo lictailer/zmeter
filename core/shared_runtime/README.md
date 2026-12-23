@@ -20,10 +20,12 @@ one complete, matching 64-bit release and verify against `manifest.json` before
 connecting. Do not mix files from device packages or installed releases.
 
 Constructing `RuntimeServices`, `VisaRuntime`, or `KinesisRuntime` is side-effect
-free. A widget with a shared VISA address selector schedules background
-enumeration for the next Qt event-loop turn and retains its manual refresh
-button; creating the runtime alone does not enumerate. The selector and its
-popup expand to show the longest discovered address. Kinesis is validated and
+free. A widget with a shared VISA address selector lists nothing by itself
+(changed 2026-12-23): the list is filled in the background only when the
+operator presses its Refresh VISA button, and a failed or timed-out listing
+shows one sentence under the button. The address set for the device is shown
+without a listing. The selector and its popup expand to show the longest
+address. Kinesis is validated and
 loaded only when a device explicitly asks for native or managed bindings.
 Each Kinesis API component builds its DeviceManager list once after a
 successful initialization. Known-serial reconnects use the cached initialized
