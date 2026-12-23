@@ -1,0 +1,2435 @@
+<!DOCTYPE html>
+<!--
+  ZMeter scan editor: view and edit ZMeter scan settings and queues in a browser.
+  One file, no installation, no network. See README.md in this folder.
+
+  The first script block holds ZMeter's scan rules and file formats;
+  tests/test_scan_editor.py compares it with ZMeter's own code.
+  The second block is the page.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>ZMeter scan editor</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f3f4f6; --panel: #ffffff; --sunk: #f7f8fa; --line: #d9dce1; --line-strong: #b4bac3;
+  --ink: #191c20; --ink-2: #59616c; --accent: #1f6fce; --accent-ink: #ffffff; --accent-soft: #e4eefb;
+  --series: #257de0; --bad: #c22b2c; --bad-soft: #fdecec; --note: #6d5300; --note-soft: #fdf5dc;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #131518; --panel: #1b1e22; --sunk: #22262b; --line: #343a42; --line-strong: #56606c;
+    --ink: #eceef1; --ink-2: #a3acb7; --accent: #4b9bf0; --accent-ink: #0c1520; --accent-soft: #1d3049;
+    --series: #338ced; --bad: #f28080; --bad-soft: #3a2123; --note: #e3c56a; --note-soft: #332c17;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, "Segoe UI", sans-serif;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--line-strong); background: var(--panel); border-radius: 6px; padding: 5px 11px;
+  cursor: pointer; white-space: nowrap;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.quiet { border-color: transparent; background: none; color: var(--ink-2); padding: 3px 7px; }
+button.quiet:hover:not(:disabled) { color: var(--ink); background: var(--sunk); border-color: var(--line); }
+button.add { border-style: dashed; color: var(--ink-2); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input, textarea, select {
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); padding: 5px 8px; min-width: 0;
+}
+input.bad, textarea.bad { border-color: var(--bad); background: var(--bad-soft); }
+textarea { width: 100%; resize: vertical; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 15px; font-weight: 650; }
+h2 { font-size: 14px; font-weight: 650; }
+.muted { color: var(--ink-2); }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.grow { flex: 1 1 0; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+header {
+  display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 9px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+header .group { display: flex; gap: 6px; align-items: center; }
+#system-state { max-width: 40ch; font-size: 12.5px; line-height: 1.3; color: var(--ink-2); }
+
+#body { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 0; }
+aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+aside .head { padding: 12px 14px 8px; }
+#queue { list-style: none; margin: 0; padding: 0 8px; overflow-y: auto; flex: 1 1 0; min-height: 60px; }
+#queue li {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 2px 6px; align-items: start;
+  padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer;
+}
+#queue li:hover { background: var(--sunk); }
+#queue li.selected { background: var(--accent-soft); border-color: var(--accent); }
+#queue li.over { box-shadow: 0 -2px 0 var(--accent); }
+#queue .number { color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; }
+#queue .name { overflow-wrap: anywhere; font-weight: 550; }
+#queue .manual .name { font-weight: 400; }
+#queue .sub { grid-column: 2 / 4; color: var(--ink-2); font-size: 12.5px; }
+aside .foot { padding: 10px 14px 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.badge {
+  display: inline-block; border-radius: 9px; padding: 0 7px; font-size: 12px; line-height: 18px;
+  background: var(--bad-soft); color: var(--bad); white-space: nowrap;
+}
+
+main { overflow-y: auto; padding: 18px 22px 60px; min-height: 0; }
+.sheet { max-width: 1080px; margin: 0 auto; display: grid; gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 12px; }
+.card > .title { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.card > .title .grow { min-width: 12ch; }
+.start { max-width: 640px; margin: 8vh auto 0; display: grid; gap: 22px; }
+.start h2 { font-size: 21px; font-weight: 600; }
+.start ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 16px; counter-reset: step; }
+.start li { display: grid; gap: 6px; padding-left: 38px; position: relative; counter-increment: step; }
+.start li::before {
+  content: counter(step); position: absolute; left: 0; top: 0; width: 25px; height: 25px; border-radius: 50%;
+  border: 1px solid var(--line-strong); text-align: center; line-height: 23px; font-size: 13px;
+}
+.start li.done::before { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+.field { display: grid; gap: 3px; }
+.field > span { font-size: 12.5px; color: var(--ink-2); }
+.field input.number, input.number { width: 9.5ch; font-variant-numeric: tabular-nums; }
+.scan-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 20px; align-items: end; }
+.scan-head > .field input { font-size: 17px; font-weight: 600; width: 100%; }
+.facts { display: flex; gap: 18px; align-items: end; }
+.facts b { display: block; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.problems { list-style: none; margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); display: grid; gap: 3px; }
+.problems.notes { background: var(--note-soft); }
+.problems li { overflow-wrap: anywhere; }
+.problems b { font-weight: 600; color: var(--bad); }
+.problems.notes b { color: var(--note); }
+
+.setter { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.setter:first-child { border-top: 0; padding-top: 0; }
+.setter:last-child { padding-bottom: 0; }
+.letter { font-weight: 650; line-height: 32px; text-align: center; }
+.setter .fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.setter .wide { grid-column: 2 / 4; }
+.channel {
+  font-family: var(--mono); font-size: 12.5px; text-align: left; overflow: hidden; text-overflow: ellipsis;
+  max-width: 100%; min-height: 32px;
+}
+.channel.bad { border-color: var(--bad); color: var(--bad); }
+.switch { display: inline-flex; }
+.switch button { border-radius: 0; min-height: 32px; }
+.switch button:first-child { border-radius: 6px 0 0 6px; }
+.switch button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.switch button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); position: relative; }
+
+.strip { display: grid; grid-template-columns: 9ch minmax(0, 1fr); gap: 8px; }
+.strip .ends { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 11.5px; line-height: 1.1; color: var(--ink-2); font-variant-numeric: tabular-nums; overflow: hidden; }
+.strip svg { display: block; width: 100%; height: 46px; background: var(--sunk); border-radius: 4px; }
+.strip path { fill: none; stroke: var(--series); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.strip path.points { stroke-width: 6; }
+.strip path.out { stroke: var(--bad); stroke-width: 7; }
+.strip line { stroke: var(--ink-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+.line { display: grid; grid-template-columns: 15ch minmax(0, 1fr); gap: 8px 10px; align-items: start; }
+.line > span:first-child { color: var(--ink-2); line-height: 30px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--sunk); padding: 2px 3px 2px 9px; min-height: 30px; max-width: 100%;
+}
+.chip .mono { overflow-wrap: anywhere; }
+.chip.bad { border-color: var(--bad); color: var(--bad); }
+.chip button { padding: 0 6px; }
+.chip input { width: 9ch; padding: 1px 6px; }
+.chip .channel { min-height: 0; padding: 1px 6px; }
+.plot { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.plot select { max-width: 34ch; font-family: var(--mono); font-size: 12.5px; }
+.plot .kind { width: 10ch; line-height: 32px; }
+
+#picker {
+  position: fixed; z-index: 20; width: 340px; max-height: 380px; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 8px 28px rgb(0 0 0 / .22);
+}
+#picker input { margin: 8px; }
+#picker .options { overflow-y: auto; padding: 0 6px 8px; }
+#picker h3 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); padding: 8px 6px 2px; }
+#picker .option { display: flex; width: 100%; gap: 8px; border: 0; background: none; text-align: left; padding: 4px 6px; border-radius: 4px; }
+#picker .option span:first-child { overflow-wrap: anywhere; white-space: normal; }
+#picker .option span:last-child { margin-left: auto; color: var(--ink-2); font-size: 12px; }
+#picker .option.active, #picker .option:hover { background: var(--accent-soft); }
+#picker .empty { padding: 8px; color: var(--ink-2); }
+
+dialog { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 20px; width: min(640px, 92vw); max-height: 84vh; }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog form, dialog .content { display: grid; gap: 14px; }
+dialog h2 { font-size: 17px; }
+dialog .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+dialog .scroll { overflow: auto; max-height: 52vh; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+th { font-weight: 600; font-size: 12.5px; color: var(--ink-2); }
+td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+
+#tip { position: fixed; z-index: 30; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 9px; font-size: 12.5px; box-shadow: 0 4px 14px rgb(0 0 0 / .18); }
+#messages { position: fixed; right: 16px; bottom: 16px; z-index: 40; display: grid; gap: 8px; width: min(420px, calc(100vw - 32px)); }
+#messages div { display: flex; gap: 10px; align-items: start; background: var(--panel); border: 1px solid var(--line-strong); border-left: 4px solid var(--accent); border-radius: 6px; padding: 9px 8px 9px 12px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); overflow-wrap: anywhere; }
+#messages div.bad { border-left-color: var(--bad); }
+#messages span { flex: 1; min-width: 0; }
+#drop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: var(--accent-soft); opacity: .94; font-size: 19px; font-weight: 600; pointer-events: none; }
+[hidden] { display: none !important; }
+@media (max-width: 860px) {
+  html, body { height: auto; }
+  body { display: block; }
+  #body { grid-template-columns: minmax(0, 1fr); }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  #queue { flex: none; max-height: 40vh; }
+  main { padding: 14px 12px 40px; overflow: visible; }
+  .scan-head { grid-template-columns: minmax(0, 1fr); }
+  .line { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>ZMeter scan editor</h1>
+  <div class="group"><button id="load-system">Load system</button><span id="system-state"></span></div>
+  <div class="group"><button id="open-scan">Open scan</button><button id="open-queue">Open queue</button></div>
+  <span class="grow"></span>
+  <div class="group"><button id="undo" class="quiet">Undo</button><button id="redo" class="quiet">Redo</button></div>
+  <div class="group"><button id="export-scan">Export scan</button><button id="export-queue">Export queue</button></div>
+</header>
+<div id="body">
+  <aside aria-label="Queue">
+    <div class="head"><h2>Queue</h2><span id="queue-total" class="muted"></span></div>
+    <ol id="queue"></ol>
+    <div class="foot">
+      <button id="fix-channels" hidden></button>
+      <div class="row"><button id="item-up" class="quiet">Up</button><button id="item-down" class="quiet">Down</button><button id="item-copy" class="quiet">Copy</button><button id="item-delete" class="quiet">Delete</button></div>
+      <div class="row"><button id="add-scan" class="add">Add scan</button><button id="add-manual" class="add" data-key="add-manual">Add manual set</button></div>
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+<dialog id="dialog"></dialog>
+<div id="tip" hidden></div>
+<div id="messages"></div>
+<div id="drop" hidden>Drop a system file, scans or a queue folder</div>
+<script id="zmeter-core">
+// ZMeter's scan rules without Qt or a browser: file reading and writing, linear
+// sweeps, setting arrays, fixed array levels, plot choices and checks.
+//
+// Every function names the ZMeter code it copies. tests/test_scan_editor.py
+// runs this script block next to that code and fails when a result differs.
+// It runs in Qt's JavaScript engine there, so keep it to ES2016: no object
+// spread, optional chaining, async or browser objects.
+var ZM = (function () {
+  "use strict";
+
+  const VERSION = "1";
+  const FORMAT_VERSION = 2;                         // core/scan_file_info.py
+  const QUEUE_FILE = "queue.json";                  // core/queue_files.py
+  const QUEUE_FORMAT = "zmeter_queue";
+  const QUEUE_VERSION = 1;
+  const FIXED = "fixed_axis";                       // core/array_levels.py
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const PLOT_LAYOUTS = ["2x1", "2x2", "2x4", "3x3", "3x4"];
+  const PLOT_PAGES = 3;
+  const MAX_ARRAY_VALUES = 100000000;               // core/channel_check.py
+
+  const AVERAGE = /^level(\d+)_average_(.+)$/;
+  const LEVEL_TOKEN = /^level(\d+)$/;
+  const PLOT_TOKEN = /^L(\d+)([SG])(\d+)_(.*)$/;
+
+  function has(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function isObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+  function isNumber(value) { return typeof value === "number" && isFinite(value); }
+
+  function clone(value) {
+    if (Array.isArray(value)) return value.map(clone);
+    if (isObject(value)) {
+      const out = {};
+      Object.keys(value).forEach(function (key) { out[key] = clone(value[key]); });
+      return out;
+    }
+    return value;
+  }
+
+  // ---------------------------------------------------------------- JSON --
+
+  // Python writes NaN and Infinity as bare words, which JSON.parse refuses.
+  function parseJson(text) {
+    text = text.replace(/^\uFEFF/, "");
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      const quoted = text.replace(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"|-?Infinity|NaN/g, function (part) {
+        if (part[0] === '"') return part;
+        return part === "NaN" ? '"NaN"' : (part[0] === "-" ? "-1e999" : "1e999");
+      });
+      return JSON.parse(quoted);
+    }
+  }
+
+  // core/scan.py _restore_nan
+  function restoreNan(value) {
+    if (value === "NaN") return NaN;
+    if (Array.isArray(value)) return value.map(restoreNan);
+    if (isObject(value)) {
+      Object.keys(value).forEach(function (key) { value[key] = restoreNan(value[key]); });
+    }
+    return value;
+  }
+
+  function Float(value) { this.value = value; }
+
+  // Mark every number below value as a Python float, so 0 is written as 0.0.
+  function floats(value) {
+    if (typeof value === "number") return new Float(value);
+    if (Array.isArray(value)) return value.map(floats);
+    return value;
+  }
+
+  function writeNumber(value, asFloat) {
+    if (value !== value) return "NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    let text = Object.is(value, -0) ? "-0" : String(value);
+    if (asFloat && /^-?\d+$/.test(text)) text += ".0";
+    return text;
+  }
+
+  // ASCII only, as Python's json.dump: ZMeter reads scan files with the
+  // Windows default encoding, which would garble UTF-8 text.
+  function writeString(text) {
+    return JSON.stringify(text).replace(/[\u007f-\uffff]/g, function (character) {
+      return "\\u" + ("000" + character.charCodeAt(0).toString(16)).slice(-4);
+    });
+  }
+
+  function writeJson(value) {
+    if (value instanceof Float) return writeNumber(value.value, true);
+    if (typeof value === "number") return writeNumber(value, false);
+    if (typeof value === "string") return writeString(value);
+    if (Array.isArray(value)) return "[" + value.map(writeJson).join(",") + "]";
+    if (isObject(value)) {
+      return "{" + Object.keys(value).filter(function (key) {
+        return value[key] !== undefined;
+      }).map(function (key) {
+        return writeString(key) + ":" + writeJson(value[key]);
+      }).join(",") + "}";
+    }
+    return value === true ? "true" : value === false ? "false" : "null";
+  }
+
+  // ------------------------------------------------------- linear sweeps --
+
+  // numpy.linspace
+  function linspace(start, end, points) {
+    if (points < 1) return [];
+    if (points === 1) return [start];
+    const step = (end - start) / (points - 1);
+    const out = [];
+    for (let i = 0; i < points; i++) {
+      out.push(step === 0 ? i / (points - 1) * (end - start) + start : i * step + start);
+    }
+    out[points - 1] = end;
+    return out;
+  }
+
+  // Python's round(): halves go to the even neighbour.
+  function roundHalfEven(value) {
+    const low = Math.floor(value);
+    const rest = value - low;
+    if (rest < 0.5) return low;
+    if (rest > 0.5) return low + 1;
+    return low % 2 === 0 ? low : low + 1;
+  }
+
+  // Number() accepts "" and hex; Python's float() does not.
+  function parseNumber(text) {
+    const trimmed = String(text).trim();
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    return isFinite(value) ? value : null;
+  }
+
+  function newLinear(start, end, points) {
+    const span = end - start;
+    return {
+      start: start, end: end, step: points > 1 ? span / (points - 1) : 0,
+      mid: (start + end) / 2, span: span, points: points,
+      destinations: linspace(start, end, points)
+    };
+  }
+
+  // core/individual_setter.py LinearSetting. Returns a message and changes
+  // nothing when the text cannot be used. ZMeter divides by zero when start,
+  // end or span is edited on a one-point sweep; here the step stays 0.
+  function editLinear(linear, field, text) {
+    const value = parseNumber(text);
+    if (value === null) return "\"" + String(text).trim() + "\" is not a number";
+    const next = clone(linear);
+    function restep() { next.step = next.points > 1 ? next.span / (next.points - 1) : 0; }
+    if (field === "start" || field === "end") {
+      next[field] = value;
+      next.mid = (next.start + next.end) / 2;
+      next.span = next.end - next.start;
+      restep();
+    } else if (field === "mid" || field === "span") {
+      next[field] = value;
+      next.start = next.mid - next.span / 2;
+      next.end = next.mid + next.span / 2;
+      if (field === "span") restep();
+    } else if (field === "step") {
+      if (value === 0) return "the step cannot be 0";
+      const points = roundHalfEven(next.span / value + 1);
+      if (points < 1) return "the step has the wrong sign for this start and end";
+      if (points > 10000000) return "this step gives too many points";
+      next.points = points;
+      restep();
+    } else if (field === "points") {
+      if (value < 1 || value !== Math.floor(value)) return "points must be a whole number, 1 or more";
+      if (value > 10000000) return "too many points";
+      next.points = value;
+      restep();
+    }
+    next.destinations = linspace(next.start, next.end, next.points);
+    Object.keys(next).forEach(function (key) { linear[key] = next[key]; });
+    return null;
+  }
+
+  // ExplicitSetting.csv_text_to_array; spaces and line breaks also separate.
+  function parseValues(text) {
+    const parts = String(text).split(/[\s,;]+/).filter(function (part) { return part !== ""; });
+    const values = [];
+    for (let i = 0; i < parts.length; i++) {
+      const value = parseNumber(parts[i]);
+      if (value === null) return { error: "\"" + parts[i] + "\" is not a number", values: [] };
+      values.push(value);
+    }
+    return { error: null, values: values };
+  }
+
+  function setterValues(setter) {
+    return setter.explicit ? setter.explicit_setting : setter.linear_setting.destinations;
+  }
+
+  // ------------------------------------------------------ setting method --
+
+  // core/brakets.py: "A+B,C" -> [["A", "B"], ["C"]]
+  function parseMethod(text) {
+    return String(text).trim().split(",").map(function (chunk) {
+      return chunk.split("+").map(function (part) { return part.trim().toUpperCase(); })
+        .filter(function (part) { return part !== ""; });
+    }).filter(function (segment) { return segment.length > 0; });
+  }
+
+  // Brakets.output: one row per setter, one column per point, NaN where a
+  // setter is not written. An empty method runs the setters one by one.
+  function settingArray(method, destinations) {
+    const segments = String(method || "") === ""
+      ? destinations.map(function (_values, index) { return [LETTERS[index]]; })
+      : parseMethod(method);
+    function valuesOf(letter) {
+      const index = letter.length === 1 ? LETTERS.indexOf(letter) : -1;
+      return index >= 0 && index < destinations.length ? destinations[index] : [];
+    }
+    const rows = destinations.map(function () { return []; });
+    let start = 0;
+    segments.forEach(function (segment) {
+      let length = 0;
+      segment.forEach(function (letter) { length = Math.max(length, valuesOf(letter).length); });
+      rows.forEach(function (row) { for (let i = 0; i < length; i++) row.push(NaN); });
+      segment.forEach(function (letter) {
+        const values = valuesOf(letter);
+        for (let i = 0; i < values.length; i++) rows[LETTERS.indexOf(letter)][start + i] = values[i];
+      });
+      start += length;
+    });
+    return rows;
+  }
+
+  function levelArray(level) {
+    return settingArray(level.setting_method, setterList(level).map(setterValues));
+  }
+
+  function pointCount(level) {
+    const rows = levelArray(level);
+    return rows.length ? rows[0].length : 0;
+  }
+
+  // The method after setter `index` is deleted: its letter goes, later ones move up.
+  function methodWithoutSetter(method, index) {
+    if (String(method || "").trim() === "") return "";
+    return parseMethod(method).map(function (segment) {
+      return segment.filter(function (letter) { return letter !== LETTERS[index]; }).map(function (letter) {
+        const position = letter.length === 1 ? LETTERS.indexOf(letter) : -1;
+        return position > index ? LETTERS[position - 1] : letter;
+      }).join("+");
+    }).filter(function (segment) { return segment !== ""; }).join(",");
+  }
+
+  // -------------------------------------------------------------- levels --
+
+  function numbered(object, prefix) {
+    return Object.keys(object || {}).map(function (key, position) {
+      const match = new RegExp("^" + prefix + "(\\d+)$").exec(key);
+      return { order: match ? Number(match[1]) : position, value: object[key] };
+    }).sort(function (a, b) { return a.order - b.order; }).map(function (entry) { return entry.value; });
+  }
+
+  function levelList(levels) { return numbered(levels, "level"); }
+  function setterList(level) { return numbered(level.setters, "setter"); }
+
+  function keyed(list, prefix) {
+    const out = {};
+    list.forEach(function (value, index) { out[prefix + index] = value; });
+    return out;
+  }
+
+  function isFixed(level) { return isObject(level) && isObject(level[FIXED]); }
+  function fixedCount(list) {
+    let count = 0;
+    while (count < list.length && isFixed(list[count])) count++;
+    return count;
+  }
+  function realGetters(level) {
+    return (level.getters || []).filter(function (getter) {
+      return typeof getter === "string" && getter !== "none";
+    });
+  }
+  function directGetters(level) {
+    return realGetters(level).filter(function (getter) { return !AVERAGE.test(getter); });
+  }
+
+  function newSetter(channel) {
+    const linear = newLinear(0, 1, 11);
+    return {
+      channel: channel || "none", explicit: false, linear_setting: linear,
+      explicit_setting: [0, 1], destinations: linear.destinations.slice()
+    };
+  }
+
+  function newLevel() {
+    return {
+      setters: { setter0: newSetter() }, setting_method: "", getters: [], setting_array: [],
+      settle_time: 0, start_wait_time: 0, manual_set_before: [], manual_set_after: []
+    };
+  }
+
+  function newScan(name) {
+    return {
+      levels: { level0: newLevel() }, data: {}, plots: { line_plots: {}, image_plots: {} },
+      name: name || "scan", plots_per_page: "2x2", comments: "", scan_log: []
+    };
+  }
+
+  // core/scan.py plots_per_page_choice
+  function plotLayout(value) {
+    const text = String(value).trim();
+    if (PLOT_LAYOUTS.indexOf(text) >= 0) return text;
+    if (!/^[+-]?\d+$/.test(text) || Number(text) < 1) return null;
+    for (let i = 0; i < PLOT_LAYOUTS.length; i++) {
+      if (layoutSize(PLOT_LAYOUTS[i]) >= Number(text)) return PLOT_LAYOUTS[i];
+    }
+    return PLOT_LAYOUTS[PLOT_LAYOUTS.length - 1];
+  }
+  function layoutSize(layout) {
+    return layout.split("x").reduce(function (product, part) { return product * Number(part); }, 1);
+  }
+
+  function numberList(value) {
+    return (Array.isArray(value) ? value : []).map(function (item) {
+      return typeof item === "number" ? item : NaN;
+    });
+  }
+
+  function readSetter(setter, place) {
+    if (!isObject(setter)) throw new Error(place + " is not a setter");
+    setter.channel = String(setter.channel === undefined || setter.channel === null ? "none" : setter.channel);
+    setter.explicit = Boolean(setter.explicit);     // Qt check boxes store 2
+    setter.explicit_setting = numberList(setter.explicit_setting);
+    const linear = isObject(setter.linear_setting) ? setter.linear_setting : {};
+    if (!isNumber(linear.start) || !isNumber(linear.end)) {
+      if (!setter.explicit) throw new Error(place + " has no start and end");
+      linear.start = 0;
+      linear.end = 1;
+    }
+    if (!isNumber(linear.points)) linear.points = Array.isArray(linear.destinations) ? linear.destinations.length : 1;
+    linear.points = Math.max(1, Math.round(linear.points));
+    if (!isNumber(linear.span)) linear.span = linear.end - linear.start;
+    if (!isNumber(linear.mid)) linear.mid = (linear.start + linear.end) / 2;
+    if (!isNumber(linear.step)) linear.step = linear.points > 1 ? linear.span / (linear.points - 1) : 0;
+    linear.destinations = linspace(linear.start, linear.end, linear.points);
+    setter.linear_setting = linear;
+    setter.destinations = setterValues(setter).slice();
+    return setter;
+  }
+
+  function readManualSets(value) {
+    const out = [];
+    (Array.isArray(value) ? value : []).forEach(function (mapping) {
+      if (!isObject(mapping)) return;
+      Object.keys(mapping).forEach(function (channel) {
+        const entry = {};
+        entry[channel] = Number(mapping[channel]);
+        out.push(entry);
+      });
+    });
+    return out;
+  }
+
+  // core/scan.py read_scan_file and load_info, without the measured data.
+  // Returns {info, hadData}; throws with a readable message.
+  function readScan(text) {
+    let info;
+    try {
+      info = parseJson(text);
+    } catch (error) {
+      throw new Error("not a JSON file (" + error.message + ")");
+    }
+    return prepareScan(info);
+  }
+
+  function prepareScan(info) {
+    if (isObject(info) && info.format === QUEUE_FORMAT) {
+      throw new Error("this is a queue list; open the whole queue folder instead");
+    }
+    if (!isObject(info) || !isObject(info.levels)) throw new Error("this is not a ZMeter scan file");
+    const version = has(info, "format_version") ? info.format_version : 1;
+    if (typeof version !== "number" || version < 1 || version !== Math.floor(version)) {
+      throw new Error("invalid scan format_version " + JSON.stringify(version));
+    }
+    if (version > FORMAT_VERSION) {
+      throw new Error("this file uses scan format_version " + version + ", written by a newer ZMeter; this tool reads up to " + FORMAT_VERSION);
+    }
+    const hadData = isObject(info.data) && Object.keys(info.data).length > 0 ||
+      Array.isArray(info.data) && info.data.length > 0;
+    info.data = {};
+    info.scan_log = [];
+    delete info.setup;
+    restoreNan(info);
+    info.levels = keyed(levelList(info.levels).map(function (level, index) {
+      const place = "level" + index;
+      if (!isObject(level) || !isObject(level.setters)) throw new Error(place + " has no setters");
+      level.setters = keyed(setterList(level).map(function (setter, position) {
+        return readSetter(setter, place + " setter " + LETTERS[position]);
+      }), "setter");
+      level.setting_method = typeof level.setting_method === "string" ? level.setting_method : "";
+      level.getters = realGetters(level);
+      level.settle_time = Number(level.settle_time) || 0;
+      level.start_wait_time = Number(level.start_wait_time) || 0;
+      level.manual_set_before = readManualSets(level.manual_set_before);
+      level.manual_set_after = readManualSets(level.manual_set_after);
+      return level;
+    }), "level");
+    const plots = isObject(info.plots) ? info.plots : {};
+    ["line_plots", "image_plots"].forEach(function (kind) {
+      plots[kind] = keyed(numbered(plots[kind], "").filter(isObject), "");
+    });
+    info.plots = plots;
+    info.name = String(info.name === undefined || info.name === null ? "" : info.name);
+    info.comments = typeof info.comments === "string" ? info.comments : "";
+    info.plots_per_page = plotLayout(info.plots_per_page) || "2x2";
+    return { info: info, hadData: hadData };
+  }
+
+  // core/scan.py setting_payload and stamp_scan_payload
+  function scanPayload(info, asPlainNumbers) {
+    const mark = asPlainNumbers ? function (value) { return value; } : floats;
+    const out = {
+      format_version: FORMAT_VERSION,
+      software: { source: "zmeter-scan-editor", version: VERSION }
+    };
+    Object.keys(info).forEach(function (key) {
+      if (!has(out, key) && key !== "setup") out[key] = clone(info[key]);
+    });
+    out.levels = keyed(levelList(out.levels).map(function (level) {
+      const rows = levelArray(level);
+      setterList(level).forEach(function (setter) {
+        const linear = setter.linear_setting;
+        setter.destinations = mark(setterValues(setter).slice());
+        setter.explicit_setting = mark(setter.explicit_setting);
+        Object.keys(linear).forEach(function (key) { if (key !== "points") linear[key] = mark(linear[key]); });
+      });
+      level.setting_array = mark(rows);
+      level.getters = level.getters.length ? level.getters : ["none"];
+      level.settle_time = mark(level.settle_time);
+      level.start_wait_time = mark(level.start_wait_time);
+      ["manual_set_before", "manual_set_after"].forEach(function (key) {
+        level[key].forEach(function (mapping) {
+          Object.keys(mapping).forEach(function (channel) { mapping[channel] = mark(mapping[channel]); });
+        });
+      });
+      return level;
+    }), "level");
+    out.data = {};
+    out.scan_log = [];
+    if (has(out, "questionnaire")) {
+      if (isObject(out.questionnaire) && out.questionnaire.enabled) {
+        out.questionnaire = { enabled: true, record: null };
+      } else {
+        delete out.questionnaire;
+      }
+    }
+    return out;
+  }
+
+  function scanText(info) { return writeJson(scanPayload(info)); }
+
+  // ------------------------------------------------------- system export --
+
+  // skills/zmeter-scan-planner build_plan.read_system
+  function readSystem(text) {
+    text = text.replace(/\r\n/g, "\n");
+    const blocks = [];
+    const pattern = /```json\s*\n([\s\S]*?)\n```/g;
+    let match;
+    while ((match = pattern.exec(text)) !== null) blocks.push(match[1]);
+    blocks.push(text);
+    for (let i = 0; i < blocks.length; i++) {
+      let info;
+      try { info = parseJson(blocks[i]); } catch (error) { continue; }
+      if (isObject(info) && info.format === "zmeter_system") return prepareSystem(info);
+    }
+    throw new Error("this is not a ZMeter system file; write it with \"Export system info\" in ZMeter's Setup capture window");
+  }
+
+  function prepareSystem(info) {
+    const system = {
+      exported_at: String(info.exported_at || ""), profile: String(info.profile || ""),
+      devices: Array.isArray(info.devices) ? info.devices : [],
+      setters: isObject(info.setter_channels) ? info.setter_channels : {},
+      getters: isObject(info.getter_channels) ? info.getter_channels : {},
+      setterNames: {}, getterNames: {}, limits: {}, arrays: {}
+    };
+    Object.keys(system.setters).forEach(function (device) {
+      system.setters[device].forEach(function (name) { system.setterNames[name] = true; });
+    });
+    Object.keys(system.getters).forEach(function (device) {
+      system.getters[device].forEach(function (name) { system.getterNames[name] = true; });
+    });
+    (info.limits || []).forEach(function (limit) {
+      system.limits[limit.channel] = [
+        isNumber(limit.low) ? limit.low : -Infinity, isNumber(limit.high) ? limit.high : Infinity
+      ];
+    });
+    (info.array_getters || []).forEach(function (entry) {
+      if (!isObject(entry) || !entry.channel) return;
+      const shape = Array.isArray(entry.shape) ? entry.shape : [];
+      const usable = shape.length >= 1 && shape.length <= 2 && shape.every(function (count) {
+        return isNumber(count) && count > 0 && count === Math.floor(count);
+      });
+      const axes = shape.map(function (_count, index) {
+        return String((entry.axes || [])[index] || "axis" + index);
+      });
+      system.arrays[entry.channel] = {
+        channel: entry.channel, axes: axes, shape: usable ? shape : null, units: String(entry.units || "")
+      };
+    });
+    return system;
+  }
+
+  // ------------------------------------------- fixed levels and renaming --
+
+  function shapeText(array) { return array.channel + " (" + array.shape.join(" x ") + ")"; }
+
+  function fillFixedLevel(level, array, axis) {
+    const count = array.shape[axis];
+    const values = [];
+    for (let i = 0; i < count; i++) values.push(i);
+    const last = Math.max(count - 1, 0);
+    level.setters = {
+      setter0: {
+        channel: "none", explicit: true,
+        linear_setting: {
+          start: 0, end: last, step: 1, mid: last / 2, span: last, points: count, destinations: values.slice()
+        },
+        explicit_setting: values.slice(), destinations: values.slice()
+      }
+    };
+    level.setting_method = "";
+    level.getters = [];
+    level.settle_time = 0;
+    level.start_wait_time = 0;
+    level.manual_set_before = [];
+    level.manual_set_after = [];
+    level.setting_array = [values.slice()];
+    level[FIXED] = { channel: array.channel, axis: axis, name: array.axes[axis], units: array.units };
+    return level;
+  }
+
+  // core/array_levels.py sync_fixed_levels, on a list of levels. User levels
+  // keep their identity so that updateLevels can follow them. Pixel numbers
+  // stand in for calibrated axis values; ZMeter replaces them at scan start.
+  function syncFixedLevels(list, arrays) {
+    const warnings = [];
+    const oldFixed = list.filter(isFixed);
+    const user = list.filter(function (level) { return !isFixed(level); });
+    const misplaced = fixedCount(list) !== oldFixed.length;
+    let tokens = [];
+    oldFixed.forEach(function (level) {
+      realGetters(level).forEach(function (token) { if (tokens.indexOf(token) < 0) tokens.push(token); });
+    });
+    const original = user.length ? user[0].getters.slice() : [];
+    user.forEach(function (level, position) {
+      level.getters = level.getters.filter(function (getter) {
+        if (!has(arrays, getter)) return true;
+        if (position === 0) {
+          if (tokens.indexOf(getter) < 0) tokens.push(getter);
+        } else {
+          warnings.push(getter + " returns an array, so it can only be recorded on the innermost level. It was removed from an outer level.");
+        }
+        return false;
+      });
+    });
+    let reference = null;
+    tokens = tokens.filter(function (token) {
+      const array = has(arrays, token) && arrays[token].shape ? arrays[token] : null;
+      if (!array) return true;                      // shape unknown: keep the file's levels
+      if (!reference) {
+        reference = array;
+        return true;
+      }
+      if (array.axes.join("\n") === reference.axes.join("\n") && array.shape.join() === reference.shape.join()) return true;
+      warnings.push(shapeText(array) + " does not match " + shapeText(reference) + ". All array getters of one scan must have the same shape, so it was not added.");
+      return false;
+    });
+    let fixed = [];
+    if (tokens.length && !reference) {
+      fixed = oldFixed;
+      if (!fixed.length && user.length) {
+        user[0].getters = original;
+        warnings.push("The system file has no shape for " + tokens.join(", ") + ". Connect the device in ZMeter and export the system again.");
+        tokens = [];
+      }
+    } else if (tokens.length) {
+      const same = !misplaced && oldFixed.length === reference.shape.length && oldFixed.every(function (level, index) {
+        const axis = reference.shape.length - 1 - index;
+        return level[FIXED].axis === axis && level[FIXED].name === reference.axes[axis] &&
+          setterValues(setterList(level)[0]).length === reference.shape[axis];
+      });
+      fixed = same ? oldFixed : reference.shape.map(function (_count, index) {
+        return fillFixedLevel(oldFixed[index] || {}, reference, reference.shape.length - 1 - index);
+      });
+    }
+    fixed.forEach(function (level, index) { level.getters = index === 0 ? tokens : []; });
+    return { list: fixed.concat(user), warnings: warnings };
+  }
+
+  // Run change(list) on the scan's levels, then renumber every averaged getter
+  // and plot that points at a level, setter or getter which moved. ZMeter does
+  // this for fixed levels only (remap_level_getters, remap_plots); its editor
+  // resets a plot to the first choice after any other move.
+  function updateLevels(info, arrays, change) {
+    const before = levelList(info.levels);
+    function averageRef(getter) {
+      const match = AVERAGE.exec(getter);
+      return match ? { source: before[Number(match[1])], index: match[1], channel: match[2] } : null;
+    }
+    const averages = [];
+    before.forEach(function (level) {
+      level.getters.forEach(function (getter) {
+        const ref = averageRef(getter);
+        if (ref) averages.push({ text: getter, ref: ref });
+      });
+    });
+    const refs = [];
+    ["line_plots", "image_plots"].forEach(function (kind) {
+      Object.keys(info.plots[kind]).forEach(function (key) {
+        const plot = info.plots[kind][key];
+        Object.keys(plot).forEach(function (axis) {
+          const token = plot[axis];
+          const levelMatch = LEVEL_TOKEN.exec(token);
+          const match = PLOT_TOKEN.exec(token);
+          if (levelMatch) {
+            refs.push({ plot: plot, axis: axis, kind: "L", level: before[Number(levelMatch[1])] });
+          } else if (match) {
+            const level = before[Number(match[1])];
+            const setter = match[2] === "S" && level ? setterList(level)[Number(match[3])] : null;
+            refs.push({
+              plot: plot, axis: axis, kind: match[2], level: level, position: Number(match[3]), setter: setter,
+              channel: match[4], average: match[2] === "G" ? averageRef(match[4]) : null,
+              broken: match[2] === "S" ? !setter || setter.channel !== match[4] : !level || level.getters[Number(match[3])] !== match[4]
+            });
+          }
+        });
+      });
+    });
+
+    // An image shows its getter's level against the next level; keep it so.
+    const images = Object.keys(info.plots.image_plots).map(function (key) {
+      return info.plots.image_plots[key];
+    }).filter(function (plot) {
+      const level = tokenLevel(plot.z);
+      return level !== null && plot.x === "level" + level && plot.y === "level" + (level + 1);
+    });
+
+    const changed = change(before.slice());
+    const synced = syncFixedLevels(changed || before.slice(), arrays || {});
+    const after = synced.list;
+
+    function averageText(ref) {
+      const position = after.indexOf(ref.source);
+      return ref.source && position >= 0 ? "level" + position + "_average_" + ref.channel : null;
+    }
+    const renamed = {};
+    averages.forEach(function (entry) {
+      renamed[entry.text] = entry.ref.source ? averageText(entry.ref) : entry.text;
+    });
+    after.forEach(function (level) {
+      // An average picked during this change already uses the new numbers only
+      // when no level moved, and picking a getter never moves user levels
+      // except through the fixed levels, which `renamed` follows.
+      level.getters = level.getters.map(function (getter) {
+        return has(renamed, getter) ? renamed[getter] : getter;
+      }).filter(function (getter) { return getter !== null; });
+    });
+    refs.forEach(function (ref) {
+      const position = after.indexOf(ref.level);
+      if (ref.kind === "L") {
+        ref.plot[ref.axis] = position < 0 ? "" : "level" + position;
+      } else if (ref.kind === "S") {
+        if (position < 0) { ref.plot[ref.axis] = ""; return; }
+        const setters = setterList(after[position]);
+        let index = setters.indexOf(ref.setter);
+        if (index < 0 && isFixed(after[position])) index = ref.position;
+        if (index < 0) { ref.plot[ref.axis] = ""; return; }
+        if (!ref.broken) ref.plot[ref.axis] = "L" + position + "S" + index + "_" + setters[index].channel;
+      } else {
+        const channel = ref.average && ref.average.source ? averageText(ref.average) : ref.channel;
+        if (channel === null) { ref.plot[ref.axis] = ""; return; }
+        const search = (position >= 0 ? [position] : []).concat(after.map(function (_level, index) { return index; }));
+        for (let i = 0; i < search.length; i++) {
+          const index = after[search[i]].getters.indexOf(channel);
+          if (index >= 0) {
+            ref.plot[ref.axis] = "L" + search[i] + "G" + index + "_" + channel;
+            return;
+          }
+        }
+        ref.plot[ref.axis] = position < 0 ? "" : "L" + position + "G" + ref.position + "_" + channel;
+      }
+    });
+    images.forEach(function (plot) {
+      const level = tokenLevel(plot.z);
+      if (level === null) return;
+      plot.x = "level" + level;
+      plot.y = "level" + (level + 1);
+    });
+    info.levels = keyed(after, "level");
+    return synced.warnings;
+  }
+
+  // core/channel_check.py replace_channels
+  function replaceChannels(info, setterMap, getterMap) {
+    function setterName(name) { return has(setterMap, name) ? setterMap[name] : name; }
+    function getterName(name) {
+      const match = AVERAGE.exec(name);
+      if (match && has(getterMap, match[2])) return "level" + match[1] + "_average_" + getterMap[match[2]];
+      return has(getterMap, name) ? getterMap[name] : name;
+    }
+    levelList(info.levels).forEach(function (level) {
+      setterList(level).forEach(function (setter) { setter.channel = setterName(setter.channel); });
+      level.getters = level.getters.map(getterName);
+      ["manual_set_before", "manual_set_after"].forEach(function (key) {
+        level[key] = level[key].map(function (mapping) {
+          const out = {};
+          Object.keys(mapping).forEach(function (channel) { out[setterName(channel)] = mapping[channel]; });
+          return out;
+        });
+      });
+    });
+    ["line_plots", "image_plots"].forEach(function (kind) {
+      Object.keys(info.plots[kind]).forEach(function (key) {
+        const plot = info.plots[kind][key];
+        Object.keys(plot).forEach(function (axis) {
+          const match = PLOT_TOKEN.exec(plot[axis]);
+          if (!match) return;
+          const channel = match[2] === "S" ? setterName(match[4]) : getterName(match[4]);
+          plot[axis] = "L" + match[1] + match[2] + match[3] + "_" + channel;
+        });
+      });
+    });
+  }
+
+  // --------------------------------------------------------------- plots --
+
+  // core/all_plot_settings.py calculate_choices
+  function lineChoices(list) {
+    const x = [], y = [];
+    list.forEach(function (level, index) {
+      x.push("level" + index);
+      setterList(level).forEach(function (setter, position) { x.push("L" + index + "S" + position + "_" + setter.channel); });
+      realGetters(level).forEach(function (getter, position) { y.push("L" + index + "G" + position + "_" + getter); });
+    });
+    return { x: x, y: y };
+  }
+  function imageChoices(list) {
+    const x = [], y = [], z = [];
+    list.forEach(function (level, index) {
+      if (index < list.length - 1) {
+        x.push("level" + index);
+        realGetters(level).forEach(function (getter, position) { z.push("L" + index + "G" + position + "_" + getter); });
+      }
+      if (index > 0) y.push("level" + index);
+    });
+    return { x: x, y: y, z: z };
+  }
+  function tokenLevel(token) {
+    const match = /^(?:level|L)(\d+)/.exec(String(token));
+    return match ? Number(match[1]) : null;
+  }
+
+  // -------------------------------------------------------------- checks --
+
+  function isSentinel(channel) {
+    return typeof channel !== "string" || ["", "none", "void"].indexOf(channel.trim().toLowerCase()) >= 0;
+  }
+
+  // core/channel_check.py find_unresolved: [{kind, channel, place}]
+  function findUnresolved(info, system) {
+    const list = levelList(info.levels);
+    const uses = [];
+    list.forEach(function (level, index) {
+      const place = "level" + index;
+      setterList(level).forEach(function (setter, position) {
+        if (!isSentinel(setter.channel) && !has(system.setterNames, setter.channel)) {
+          uses.push({ kind: "setter", channel: setter.channel, place: place + " setter " + LETTERS[position] });
+        }
+      });
+      level.getters.forEach(function (getter) {
+        if (isSentinel(getter)) return;
+        const average = AVERAGE.exec(getter);
+        const found = average
+          ? Number(average[1]) < index && directGetters(list[Number(average[1])]).indexOf(average[2]) >= 0
+          : has(system.getterNames, getter);
+        if (!found) uses.push({ kind: "getter", channel: getter, place: place + " getter" });
+      });
+      ["manual_set_before", "manual_set_after"].forEach(function (key) {
+        level[key].forEach(function (mapping) {
+          Object.keys(mapping).forEach(function (channel) {
+            if (!isSentinel(channel) && !has(system.setterNames, channel)) {
+              uses.push({ kind: "setter", channel: channel, place: place + " " + key.replace(/_/g, " ") });
+            }
+          });
+        });
+      });
+    });
+    return uses;
+  }
+
+  // core/channel_check.py level_problems: [[place, problem]]
+  function levelProblems(info) {
+    const list = levelList(info.levels);
+    if (!list.length) return [["scan", "has no levels"]];
+    const problems = [];
+    const counts = list.map(pointCount);
+    list.forEach(function (level, index) {
+      if (!isFixed(level) && setterList(level).every(function (setter) { return isSentinel(setter.channel); })) {
+        problems.push(["level" + index, "no setter channel"]);
+      }
+      if (!counts[index]) problems.push(["level" + index, "setting array is empty"]);
+    });
+    if (isFixed(list[0]) && counts.every(Boolean)) {
+      const values = counts.reduce(function (product, count) { return product * count; }, realGetters(list[0]).length);
+      if (values > MAX_ARRAY_VALUES) problems.push(["scan", "array getters would store " + values + " values; use fewer points, binning or a smaller read area"]);
+    }
+    return problems;
+  }
+
+  function boundText(bounds) {
+    return "[" + (bounds[0] === -Infinity ? "no limit" : bounds[0]) + ", " + (bounds[1] === Infinity ? "no limit" : bounds[1]) + "]";
+  }
+  function outside(value, bounds) { return Boolean(bounds) && (value < bounds[0] || value > bounds[1]); }
+
+  function limitProblem(channel, values, system) {
+    const bounds = system && has(system.limits, channel) ? system.limits[channel] : null;
+    const bad = values.filter(function (value) { return outside(value, bounds); });
+    if (!bad.length) return null;
+    return channel + ": " + bad.length + (bad.length === 1 ? " value" : " values") + " outside the scan range " +
+      boundText(bounds) + ", for example " + Number(bad[0].toPrecision(6));
+  }
+
+  function derivedNote(channel) {
+    if (/^artificial_channel_/.test(channel)) return channel + ": the system file has no formula for artificial channels, so the raw channels behind it are not range checked.";
+    if (/^compensated_/.test(channel)) return channel + ": the Shift Compensation correction is not in the system file, so the corrected values are not range checked.";
+    return null;
+  }
+
+  function add(out, seen, level, place, text, severity) {
+    const key = place + "|" + text;
+    if (seen[key]) return;
+    seen[key] = true;
+    out.push({ level: level, place: place, text: text, severity: severity || "problem" });
+  }
+
+  // Everything the page lists for one scan: [{level, place, text, severity}],
+  // level null for the scan itself and "plots" for a plot.
+  function scanProblems(info, system) {
+    const out = [], seen = {};
+    const list = levelList(info.levels);
+    if (!info.name.trim()) add(out, seen, null, "scan", "has no name");
+    levelProblems(info).forEach(function (entry) {
+      const level = tokenLevel(entry[0]);
+      add(out, seen, level, entry[0], entry[1] === "setting array is empty" ? "has no points" : entry[1]);
+    });
+    if (system) {
+      findUnresolved(info, system).forEach(function (use) {
+        add(out, seen, tokenLevel(use.place), use.place, AVERAGE.test(use.channel)
+          ? use.channel + " needs that getter on a lower level" : use.channel + " is not in the system file");
+      });
+    }
+    list.forEach(function (level, index) {
+      const place = "level" + index;
+      const setters = setterList(level);
+      const method = level.setting_method.trim();
+      if (method) {
+        const used = {};
+        parseMethod(method).forEach(function (segment) {
+          segment.forEach(function (letter) { used[letter] = true; });
+        });
+        Object.keys(used).forEach(function (letter) {
+          if (letter.length !== 1 || LETTERS.indexOf(letter) < 0 || LETTERS.indexOf(letter) >= setters.length) {
+            add(out, seen, index, place, "the setting method names " + letter + ", which this level does not have");
+          }
+        });
+        setters.forEach(function (_setter, position) {
+          if (!used[LETTERS[position]]) add(out, seen, index, place, "setter " + LETTERS[position] + " is not in the setting method, so it is never set");
+        });
+      }
+      if (isFixed(level)) return;
+      const rows = levelArray(level);
+      setters.forEach(function (setter, position) {
+        const where = place + " setter " + LETTERS[position];
+        const text = limitProblem(setter.channel, rows[position], system);
+        if (text) add(out, seen, index, where, text);
+        const note = system && derivedNote(setter.channel);
+        if (note) add(out, seen, index, place, note, "note");
+      });
+      ["manual_set_before", "manual_set_after"].forEach(function (key) {
+        level[key].forEach(function (mapping) {
+          Object.keys(mapping).forEach(function (channel) {
+            const where = place + " " + key.replace(/_/g, " ");
+            if (!isNumber(mapping[channel])) add(out, seen, index, where, channel + " has no number to set");
+            const text = limitProblem(channel, [mapping[channel]], system);
+            if (text) add(out, seen, index, where, text);
+          });
+        });
+      });
+    });
+    const line = lineChoices(list), image = imageChoices(list);
+    [["line_plots", "line plot", line], ["image_plots", "image plot", image]].forEach(function (group) {
+      Object.keys(info.plots[group[0]]).forEach(function (key) {
+        const plot = info.plots[group[0]][key];
+        Object.keys(group[2]).forEach(function (axis) {
+          if (group[2][axis].indexOf(plot[axis]) >= 0) return;
+          const token = plot[axis] && plot[axis] !== "None" ? plot[axis] + " does not exist in this scan" : "is not chosen";
+          add(out, seen, "plots", group[1] + " " + (Number(key) + 1), axis + " " + token);
+        });
+      });
+    });
+    const plotCount = Object.keys(info.plots.line_plots).length + Object.keys(info.plots.image_plots).length;
+    const room = PLOT_PAGES * layoutSize(info.plots_per_page);
+    if (plotCount > room) add(out, seen, "plots", "plots", "ZMeter shows only the first " + room + " of " + plotCount + " plots with this layout");
+    return out;
+  }
+
+  function manualSetProblems(item, system) {
+    const out = [], seen = {};
+    if (isSentinel(item.channel)) add(out, seen, null, "manual set", "no channel is chosen");
+    else if (system && !has(system.setterNames, item.channel)) add(out, seen, null, "manual set", item.channel + " is not in the system file");
+    if (!isNumber(item.value)) add(out, seen, null, "manual set", "the value is not a number");
+    const text = limitProblem(item.channel, [item.value], system);
+    if (text) add(out, seen, null, "manual set", text);
+    const note = system && derivedNote(item.channel);
+    if (note) add(out, seen, null, "manual set", note, "note");
+    return out;
+  }
+
+  // ------------------------------------------------------ points and time --
+
+  // core/scan_logic.py total_points: every point of every user level.
+  function totalPoints(info) {
+    const list = levelList(info.levels);
+    let runs = 1, total = 0;
+    for (let index = list.length - 1; index >= fixedCount(list); index--) {
+      runs *= pointCount(list[index]);
+      total += runs;
+    }
+    return total;
+  }
+
+  // Seconds from the wait times, default_wait values and `perPoint` seconds of
+  // instrument time per point. The start wait runs once per level loop and the
+  // settle time only on levels that read something, as in ScanLogic.
+  function estimateSeconds(info, perPoint) {
+    const list = levelList(info.levels);
+    const fixed = fixedCount(list);
+    function manual(entries) {
+      return entries.reduce(function (sum, mapping) {
+        return sum + (isNumber(mapping.default_wait) ? mapping.default_wait : 0);
+      }, 0);
+    }
+    let below = 0;
+    for (let index = fixed; index < list.length; index++) {
+      const level = list[index];
+      const rows = levelArray(level);
+      const count = rows.length ? rows[0].length : 0;
+      const reads = realGetters(level).length > 0 || index === fixed && fixed > 0;
+      let waits = 0;
+      setterList(level).forEach(function (setter, position) {
+        if (setter.channel !== "default_wait") return;
+        rows[position].forEach(function (value) { if (value > 0) waits += value; });
+      });
+      below = count * (below + perPoint + (reads ? level.settle_time : 0)) + waits +
+        (count ? level.start_wait_time : 0) + manual(level.manual_set_before) + manual(level.manual_set_after);
+    }
+    return below;
+  }
+
+  // --------------------------------------------------------------- queue --
+
+  // core/queue_files.py _file_stem
+  function fileStem(name) {
+    const stem = String(name || "").replace(/[<>:"\/\\|?*\x00-\x1f]/g, "_").replace(/^[ .]+|[ .]+$/g, "");
+    return stem || "scan";
+  }
+
+  // The files of a queue folder: [{name, text}]. items are {scan: info, entry}
+  // or {manual_set: {channel, value}, entry}; `entry` and `extra` keep keys of
+  // a loaded queue.json that this tool does not know.
+  function queueFiles(items, extra) {
+    const width = Math.max(2, String(items.length).length);
+    const files = [];
+    const entries = items.map(function (item, index) {
+      const entry = clone(item.entry || {});
+      if (item.scan) {
+        const position = ("0".repeat(width) + (index + 1)).slice(-width);
+        const name = position + "_" + fileStem(item.scan.name) + ".json";
+        files.push({ name: name, text: scanText(item.scan) });
+        entry.scan = name;
+      } else {
+        entry.manual_set = clone(item.manual_set);
+        entry.manual_set.value = new Float(item.manual_set.value);
+      }
+      return entry;
+    });
+    const queue = clone(extra || {});
+    queue.format = QUEUE_FORMAT;
+    queue.version = QUEUE_VERSION;
+    queue.items = entries;
+    files.push({ name: QUEUE_FILE, text: writeJson(queue) });
+    return files;
+  }
+
+  // core/queue_files.py read_queue. readFile(name) returns the text of a scan
+  // file; returns {items, extra} in queue order.
+  function readQueueList(text) {
+    const queue = parseJson(text);
+    if (!isObject(queue) || queue.format !== QUEUE_FORMAT || queue.version !== QUEUE_VERSION) {
+      throw new Error(QUEUE_FILE + " is not a version " + QUEUE_VERSION + " ZMeter queue");
+    }
+    const extra = clone(queue);
+    delete extra.items;
+    const entries = (queue.items || []).map(function (entry) {
+      const rest = clone(entry);
+      if (isObject(entry) && has(entry, "scan")) {
+        delete rest.scan;
+        return { file: String(entry.scan), entry: rest };
+      }
+      if (isObject(entry) && isObject(entry.manual_set)) {
+        const value = Number(entry.manual_set.value);
+        if (value !== value) throw new Error("a manual set of " + entry.manual_set.channel + " has no number");
+        rest.manual_set.channel = String(entry.manual_set.channel);
+        rest.manual_set.value = value;
+        const manual = rest.manual_set;
+        delete rest.manual_set;
+        return { manual_set: manual, entry: rest };
+      }
+      throw new Error("unknown queue item: " + JSON.stringify(entry));
+    });
+    return { entries: entries, extra: extra };
+  }
+
+  return {
+    VERSION: VERSION, FORMAT_VERSION: FORMAT_VERSION, QUEUE_FILE: QUEUE_FILE, LETTERS: LETTERS, FIXED: FIXED,
+    PLOT_LAYOUTS: PLOT_LAYOUTS, AVERAGE: AVERAGE,
+    clone: clone, has: has, isNumber: isNumber, parseJson: parseJson, writeJson: writeJson, parseNumber: parseNumber,
+    linspace: linspace, newLinear: newLinear, editLinear: editLinear, parseValues: parseValues,
+    setterValues: setterValues, parseMethod: parseMethod, settingArray: settingArray, levelArray: levelArray,
+    pointCount: pointCount, methodWithoutSetter: methodWithoutSetter,
+    levelList: levelList, setterList: setterList, keyed: keyed, isFixed: isFixed, fixedCount: fixedCount,
+    directGetters: directGetters, realGetters: realGetters,
+    newSetter: newSetter, newLevel: newLevel, newScan: newScan, plotLayout: plotLayout,
+    readScan: readScan, prepareScan: prepareScan, scanPayload: scanPayload, scanText: scanText,
+    readSystem: readSystem, updateLevels: updateLevels, replaceChannels: replaceChannels,
+    lineChoices: lineChoices, imageChoices: imageChoices, tokenLevel: tokenLevel, isSentinel: isSentinel,
+    findUnresolved: findUnresolved, levelProblems: levelProblems, scanProblems: scanProblems,
+    manualSetProblems: manualSetProblems, outside: outside, boundText: boundText,
+    totalPoints: totalPoints, estimateSeconds: estimateSeconds,
+    fileStem: fileStem, queueFiles: queueFiles, readQueueList: readQueueList
+  };
+})();
+</script>
+<script id="zmeter-page">
+(function () {
+  "use strict";
+
+  // One entry per queue item: {id, scan: info} or {id, manual_set: {channel, value}},
+  // plus `entry` (unknown queue.json keys) and `source` (the opened file's name).
+  // Items are never changed in place: edit() replaces them, which makes undo and
+  // the per-scan caches simple.
+  const state = {
+    system: null, systemFile: "", items: [], extra: {}, selected: null, nextId: 1,
+    undo: [], redo: [], unsaved: false, perPoint: 0.1
+  };
+  try { state.perPoint = ZM.parseNumber(localStorage.getItem("zmeter-editor-per-point") || "") ?? 0.1; } catch { /* private window */ }
+
+  const $ = (id) => document.getElementById(id);
+
+  function h(tag, attributes, ...children) {
+    const node = tag === "svg" || tag === "path" || tag === "line"
+      ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+    for (const [name, value] of Object.entries(attributes || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+      else if (name === "value") node.value = value;
+      else node.setAttribute(name, value === true ? "" : value);
+    }
+    for (const child of children.flat()) {
+      if (child !== null && child !== undefined && child !== false) node.append(child);
+    }
+    return node;
+  }
+
+  function say(text, bad) {
+    const box = h("div", { class: bad ? "bad" : "", role: bad ? "alert" : "status" }, h("span", {}, text),
+      h("button", { class: "quiet", "aria-label": "Dismiss", onclick: () => box.remove() }, "×"));
+    $("messages").append(box);
+    while ($("messages").children.length > 2) $("messages").firstChild.remove();
+    setTimeout(() => box.remove(), bad ? 12000 : 5000);
+  }
+
+  const show = (value) => Number.isFinite(value) ? String(Number(value.toPrecision(12))) : "";
+  const short = (value) => String(Number(value.toPrecision(5)));
+  const plural = (count, noun) => `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
+  function duration(seconds) {
+    if (seconds > 0 && seconds < 1) return "1 s";
+    if (seconds < 60) return `${Math.round(seconds)} s`;
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.floor(minutes / 60);
+    return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  }
+
+  // ------------------------------------------------------------- editing --
+
+  const current = () => state.items.find((item) => item.id === state.selected) || null;
+  const arrays = () => state.system ? state.system.arrays : {};
+
+  function remember() {
+    state.undo.push({ items: state.items, extra: state.extra, selected: state.selected });
+    if (state.undo.length > 100) state.undo.shift();
+    state.redo = [];
+    state.unsaved = true;
+  }
+  function travel(from, to) {
+    if (!from.length) return;
+    to.push({ items: state.items, extra: state.extra, selected: state.selected });
+    Object.assign(state, from.pop());
+    state.unsaved = true;
+    scheduleRender();
+  }
+
+  function setItems(items, selected) {
+    remember();
+    state.items = items;
+    state.selected = selected !== undefined ? selected : state.selected;
+    if (!current()) state.selected = items.length ? items[0].id : null;
+    scheduleRender();
+  }
+
+  // Change a copy of the selected scan. change() returns a message to refuse.
+  function editScan(change, input) {
+    const item = current();
+    if (!item || !item.scan) return;
+    const scan = ZM.clone(item.scan);
+    const refused = change(scan);
+    if (typeof refused === "string") {
+      if (input) input.classList.add("bad");
+      say(refused, true);
+      return;
+    }
+    setItems(state.items.map((other) => other === item ? { ...item, scan } : other));
+  }
+  const editLevel = (index, change, input) =>
+    editScan((scan) => change(ZM.levelList(scan.levels)[index]), input);
+  // For changes that can move or rename levels, setters or getters.
+  function editLevels(change) {
+    editScan((scan) => {
+      ZM.updateLevels(scan, arrays(), change).forEach((text) => say(text, true));
+    });
+  }
+  function editManual(change, input) {
+    const item = current();
+    const manual = { ...item.manual_set };
+    const refused = change(manual);
+    if (typeof refused === "string") {
+      input.classList.add("bad");
+      say(refused, true);
+      return;
+    }
+    setItems(state.items.map((other) => other === item ? { ...item, manual_set: manual } : other));
+  }
+
+  function addItems(items, opened) {
+    const unsaved = state.unsaved || !opened;       // opening a file is not a change
+    const added = items.map((item) => ({ entry: {}, ...item, id: state.nextId++ }));
+    setItems(state.items.concat(added), added.length ? added[0].id : undefined);
+    state.unsaved = unsaved;
+  }
+  function moveItem(from, to) {
+    if (from < 0 || to < 0 || to >= state.items.length || from === to) return;
+    const items = state.items.slice();
+    items.splice(to, 0, ...items.splice(from, 1));
+    setItems(items);
+  }
+
+  // Checks and sizes are kept per scan object; an edit makes a new object.
+  let cache = new WeakMap();
+  function facts(item) {
+    const key = item.scan || item.manual_set;
+    if (!cache.has(key)) {
+      const all = item.scan ? ZM.scanProblems(item.scan, state.system) : ZM.manualSetProblems(item.manual_set, state.system);
+      cache.set(key, {
+        problems: all.filter((entry) => entry.severity === "problem"),
+        notes: all.filter((entry) => entry.severity === "note"),
+        points: item.scan ? ZM.totalPoints(item.scan) : 0,
+        seconds: item.scan ? ZM.estimateSeconds(item.scan, state.perPoint)
+          : item.manual_set.channel === "default_wait" ? Math.max(0, item.manual_set.value) || 0 : 0,
+        missing: state.system && item.scan ? ZM.findUnresolved(item.scan, state.system) : []
+      });
+    }
+    return cache.get(key);
+  }
+
+  // ----------------------------------------------------------- rendering --
+
+  // A field commits on "change", which fires while the pointer is still going
+  // down on the next control. Rendering waits for the click to finish, or the
+  // button under the pointer would be replaced before it is clicked.
+  let pointerDown = false, renderTimer = 0;
+  addEventListener("pointerdown", () => { pointerDown = true; }, true);
+  for (const name of ["pointerup", "pointercancel", "dragend"]) {
+    addEventListener(name, () => { pointerDown = false; if (renderTimer) scheduleRender(); }, true);
+  }
+  function scheduleRender() {
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => {
+      if (pointerDown) return;
+      renderTimer = 0;
+      render();
+    }, 0);
+  }
+
+  // Focus is restored by data-key. Controls without one get a key from their
+  // card and label.
+  function addKeys() {
+    const seen = {};
+    for (const control of $("main").querySelectorAll("button:not([data-key])")) {
+      const card = control.closest("[data-level]");
+      const name = `${card ? card.dataset.level : ""}|${control.getAttribute("aria-label") || control.textContent}`;
+      seen[name] = (seen[name] || 0) + 1;
+      control.dataset.key = `${name}|${seen[name]}`;
+    }
+  }
+
+  function render() {
+    const active = document.activeElement;
+    const key = active && active.dataset ? active.dataset.key : null;
+    const range = key && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+    renderHeader();
+    renderQueue();
+    renderMain();
+    addKeys();
+    if (key) {
+      const again = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (again) {
+        again.focus({ preventScroll: true });
+        if (range && range[0] !== null) { try { again.setSelectionRange(...range); } catch { /* not a text field */ } }
+      }
+    }
+  }
+
+  function renderHeader() {
+    const system = state.system;
+    $("load-system").classList.toggle("primary", !system);
+    $("system-state").textContent = system
+      ? `${state.systemFile}, exported ${system.exported_at.replace("T", " ") || "at an unknown time"}, ${plural(system.devices.length, "device")}`
+      : "No system loaded: channels and ranges are not checked.";
+    $("undo").disabled = !state.undo.length;
+    $("redo").disabled = !state.redo.length;
+    $("export-scan").disabled = !(current() && current().scan);
+    $("export-queue").disabled = !state.items.length;
+  }
+
+  function itemTitle(item) {
+    return item.scan ? item.scan.name || "(no name)" : `${item.manual_set.channel} = ${show(item.manual_set.value)}`;
+  }
+
+  let dragged = null;
+  function renderQueue() {
+    const total = state.items.reduce((sum, item) => sum + facts(item).seconds, 0);
+    $("queue-total").textContent = state.items.length ? `${plural(state.items.length, "item")}, about ${duration(total)}` : "Empty";
+    const top = $("queue").scrollTop;
+    $("queue").replaceChildren(...state.items.map((item, index) => {
+      const info = facts(item);
+      const clear = (event) => event.currentTarget.classList.remove("over");
+      return h("li", {
+        class: `${item.scan ? "scan" : "manual"}${item.id === state.selected ? " selected" : ""}`,
+        tabindex: 0, draggable: "true", "data-key": `item${item.id}`,
+        "aria-current": item.id === state.selected ? "true" : null,
+        onclick: () => { state.selected = item.id; $("main").scrollTop = 0; scheduleRender(); },
+        onkeydown: (event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.currentTarget.click(); }
+          if (event.altKey && event.key === "ArrowUp") { event.preventDefault(); moveItem(index, index - 1); }
+          if (event.altKey && event.key === "ArrowDown") { event.preventDefault(); moveItem(index, index + 1); }
+          if (event.key === "Delete") removeItem(item);
+        },
+        ondragstart: (event) => { dragged = item.id; event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", itemTitle(item)); },
+        ondragend: () => { dragged = null; },
+        ondragover: (event) => { if (dragged !== null) { event.preventDefault(); event.currentTarget.classList.add("over"); } },
+        ondragleave: clear,
+        ondrop: (event) => {
+          clear(event);
+          if (dragged === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const from = state.items.findIndex((other) => other.id === dragged);
+          moveItem(from, from < index ? index - 1 : index);
+          dragged = null;
+        }
+      },
+      h("span", { class: "number" }, index + 1),
+      h("span", { class: "name" }, itemTitle(item)),
+      info.problems.length ? h("span", { class: "badge" }, plural(info.problems.length, "problem")) : h("span"),
+      h("span", { class: "sub" }, item.scan ? `${plural(info.points, "point")}, about ${duration(info.seconds)}` : "Manual set"));
+    }));
+    $("queue").scrollTop = top;
+    const index = state.items.indexOf(current());
+    $("item-up").disabled = index <= 0;
+    $("item-down").disabled = index < 0 || index === state.items.length - 1;
+    $("item-copy").disabled = $("item-delete").disabled = index < 0;
+    const missing = missingChannels();
+    $("fix-channels").hidden = !missing.size;
+    $("fix-channels").textContent = `Replace ${plural(missing.size, "missing channel")}`;
+  }
+
+  function removeItem(item) {
+    const index = state.items.indexOf(item);
+    const items = state.items.filter((other) => other !== item);
+    setItems(items, items.length ? items[Math.min(index, items.length - 1)].id : null);
+  }
+
+  function renderMain() {
+    const item = current();
+    const top = $("main").scrollTop;
+    $("main").replaceChildren(item ? (item.scan ? scanSheet(item) : manualSheet(item)) : startSheet());
+    $("main").scrollTop = top;
+  }
+
+  function startSheet() {
+    return h("div", { class: "start" },
+      h("h2", {}, "View and edit ZMeter scans without ZMeter"),
+      h("ol", {},
+        h("li", { class: state.system ? "done" : "" },
+          h("b", {}, "Load the system"),
+          h("span", { class: "muted" }, "On the lab PC, open Setup capture in ZMeter and click \"Export system info\". The file lists the real devices, channels and scan ranges."),
+          h("div", {}, h("button", { class: state.system ? "" : "primary", onclick: openSystem }, state.system ? "Load another system file" : "Load system file"))),
+        h("li", {},
+          h("b", {}, "Open a scan or a queue"),
+          h("span", { class: "muted" }, "A scan setting, a finished scan, or a saved queue folder. You can also drop them on this page."),
+          h("div", { class: "row" },
+            h("button", { onclick: openScans }, "Open scan"), h("button", { onclick: openQueue }, "Open queue folder"),
+            h("button", { onclick: addScan }, "New scan"))),
+        h("li", {}, h("b", {}, "Edit and export"),
+          h("span", { class: "muted" }, "The opened files stay as they are. Export writes new files for Load and Load queue in ZMeter."))));
+  }
+
+  function problemLists(info) {
+    const list = (entries, notes) => entries.length
+      ? h("ul", { class: `problems${notes ? " notes" : ""}`, "aria-label": notes ? "Notes" : "Problems" },
+        entries.map((entry) => h("li", {}, h("b", {}, entry.place), " ", entry.text)))
+      : null;
+    return [list(info.problems, false), list(info.notes, true)];
+  }
+
+  function numberInput(key, value, label, commit, width) {
+    return h("input", {
+      class: "number", value: show(value), "data-key": key, "aria-label": label, inputmode: "decimal",
+      style: width ? `width:${width}` : null, autocomplete: "off", spellcheck: "false",
+      onchange: (event) => commit(event.target.value, event.target)
+    });
+  }
+  const field = (label, control) => h("label", { class: "field" }, h("span", {}, label), control);
+
+  // A number typed for a plain value; refuses text that is not a number.
+  function plainNumber(text, minimum) {
+    const value = ZM.parseNumber(text);
+    if (value === null) return [null, `"${text.trim()}" is not a number`];
+    if (minimum !== undefined && value < minimum) return [null, `the value must be ${minimum} or more`];
+    return [value, null];
+  }
+
+  function channelButton(key, channel, known, choose) {
+    const none = ZM.isSentinel(channel);
+    return h("button", {
+      class: `channel${none || known && !ZM.has(known, channel) ? " bad" : ""}`, "data-key": key, title: channel,
+      onclick: (event) => choose(event.currentTarget)
+    }, none ? "Choose a channel" : channel);
+  }
+
+  function manualSheet(item) {
+    const manual = item.manual_set;
+    return h("div", { class: "sheet" },
+      h("section", { class: "card" },
+        h("div", { class: "title" }, h("h2", { class: "grow" }, "Manual set"),
+          h("span", { class: "muted" }, "One channel is set to one value between scans")),
+        h("div", { class: "row" },
+          channelButton("manual-channel", manual.channel, state.system && state.system.setterNames, (anchor) =>
+            pickSetter(anchor, manual.channel, (name) => editManual((copy) => { copy.channel = name; }))),
+          h("span", {}, "="),
+          numberInput("manual-value", manual.value, "Value", (text, input) => editManual((copy) => {
+            const [value, error] = plainNumber(text);
+            if (error) return error;
+            copy.value = value;
+          }, input), "14ch"))),
+      problemLists(facts(item)));
+  }
+
+  function scanSheet(item) {
+    const scan = item.scan, info = facts(item);
+    const list = ZM.levelList(scan.levels);
+    return h("div", { class: "sheet" },
+      h("section", { class: "card" },
+        h("div", { class: "scan-head" },
+          field("Scan name", h("input", {
+            value: scan.name, "data-key": "name", autocomplete: "off", spellcheck: "false",
+            onchange: (event) => editScan((copy) => { copy.name = event.target.value.trim(); })
+          })),
+          h("div", { class: "facts" },
+            h("div", {}, h("span", { class: "muted" }, "Points"), h("b", { id: "fact-points" }, info.points.toLocaleString("en-US"))),
+            h("div", {}, h("span", { class: "muted" }, "Estimated time"), h("b", { id: "fact-time" }, duration(info.seconds))),
+            field("Read time per point (s)", numberInput("per-point", state.perPoint, "Read time per point in seconds", (text, input) => {
+              const [value, error] = plainNumber(text, 0);
+              if (error) { input.classList.add("bad"); say(error, true); return; }
+              state.perPoint = value;
+              try { localStorage.setItem("zmeter-editor-per-point", String(value)); } catch { /* private window */ }
+              cache = new WeakMap();
+              scheduleRender();
+            })))),
+        field("Comments", h("textarea", {
+          rows: Math.min(6, Math.max(2, Math.ceil(scan.comments.length / 110))), "data-key": "comments",
+          onchange: (event) => editScan((copy) => { copy.comments = event.target.value; })
+        }, scan.comments)),
+        item.source ? h("p", { class: "muted" }, `Opened from ${item.source}${item.hadData ? ". It is a finished scan: only its settings are used here, not the measured data." : ""}`) : null),
+      problemLists(info),
+      list.map((level, index) => levelCard(scan, list, index)),
+      h("div", {}, h("button", { class: "add", "data-key": "add-level", onclick: () => editLevels((levels) => levels.concat(ZM.newLevel())) },
+        `Add level ${list.length} (slower loop around all of these)`)),
+      plotsCard(scan, list));
+  }
+
+  function levelCard(scan, list, index) {
+    const level = list[index], key = `L${index}`, fixed = ZM.fixedCount(list);
+    const count = ZM.pointCount(level);
+    if (ZM.isFixed(level)) {
+      const marker = level[ZM.FIXED];
+      return h("section", { class: "card", "data-level": index },
+        h("div", { class: "title" }, h("h2", {}, `Level ${index}`),
+          h("span", { class: "muted grow" }, `fixed: ${marker.name} axis of ${marker.channel}, added by ZMeter for the array getter`),
+          h("span", {}, plural(count, "point"))),
+        index === 0 ? getterLine(level, index, key, list) : null);
+    }
+    const setters = ZM.setterList(level);
+    const users = list.length - fixed;
+    const place = users === 1 ? "" : index === fixed ? "innermost loop, fastest" : index === list.length - 1 ? "outermost loop, slowest" : "";
+    const swap = (to) => editLevels((levels) => {
+      const copy = levels.slice();
+      [copy[index], copy[to]] = [copy[to], copy[index]];
+      return copy;
+    });
+    return h("section", { class: "card", "data-level": index },
+      h("div", { class: "title" }, h("h2", {}, `Level ${index}`), h("span", { class: "muted grow" }, place),
+        h("span", {}, plural(count, "point")),
+        h("button", { class: "quiet", onclick: () => showValues(level, index) }, "Values"),
+        users > 1 ? [
+          h("button", { class: "quiet", "data-key": `${key}-up`, disabled: index === fixed, title: "Make this loop faster", onclick: () => swap(index - 1) }, "Move in"),
+          h("button", { class: "quiet", "data-key": `${key}-down`, disabled: index === list.length - 1, title: "Make this loop slower", onclick: () => swap(index + 1) }, "Move out"),
+          h("button", { class: "quiet", onclick: () => editLevels((levels) => levels.filter((_level, position) => position !== index)) }, "Delete level")
+        ] : null),
+      h("div", {}, sweeps(level, index, key, setters)),
+      h("div", { class: "row" },
+        h("button", {
+          class: "add", "data-key": `${key}-add-setter`, disabled: setters.length >= ZM.LETTERS.length,
+          onclick: (event) => pickSetter(event.currentTarget, "", (name) => editLevels((levels) => {
+            levels[index].setters[`setter${setters.length}`] = ZM.newSetter(name);
+          }))
+        }, "Add setter"),
+        setters.length > 1 || level.setting_method ? [
+          h("label", { class: "row" }, "Setting method",
+            h("input", {
+              value: level.setting_method, "data-key": `${key}-method`, placeholder: setters.map((_s, i) => ZM.LETTERS[i]).join(","),
+              style: "width:16ch", spellcheck: "false", autocomplete: "off",
+              onchange: (event) => editLevel(index, (copy) => {
+                if (!/^[A-Za-z+,\s]*$/.test(event.target.value)) return "the setting method may hold only setter letters, + and ,";
+                copy.setting_method = event.target.value.trim();
+              }, event.target)
+            })),
+          h("span", { class: "muted" }, "+ moves setters together, a comma runs them one after another")
+        ] : null),
+      getterLine(level, index, key, list),
+      h("div", { class: "line" }, h("span", {}, "Wait"),
+        h("div", { class: "row" },
+          ["settle_time", "start_wait_time"].map((name) => h("label", { class: "row" },
+            name === "settle_time" ? "settle before each reading (s)" : "once at the start of the level (s)",
+            numberInput(`${key}-${name}`, level[name], name, (text, input) => editLevel(index, (copy) => {
+              const [value, error] = plainNumber(text, 0);
+              if (error) return error;
+              copy[name] = value;
+            }, input)))))),
+      manualLine(level, index, key, "manual_set_before", "Set before"),
+      manualLine(level, index, key, "manual_set_after", "Set after"));
+  }
+
+  function sweeps(level, index, key, setters) {
+    const rows = ZM.levelArray(level);
+    const strips = [];
+    const nodes = setters.map((setter, position) => {
+      const letter = ZM.LETTERS[position], id = `${key}-${letter}`;
+      const edit = (change, input) => editLevel(index, (copy) => {
+        const target = ZM.setterList(copy)[position];
+        const refused = change(target);
+        target.destinations = ZM.setterValues(target).slice();
+        return refused;
+      }, input);
+      const linear = setter.linear_setting;
+      const strip = sweepStrip(rows[position], state.system && state.system.limits[setter.channel]);
+      strips.push(strip);
+      return h("div", { class: "setter", "data-setter": letter },
+        h("span", { class: "letter" }, letter),
+        h("div", { class: "row" },
+          channelButton(`${id}-channel`, setter.channel, state.system && state.system.setterNames, (anchor) =>
+            pickSetter(anchor, setter.channel, (name) => editLevels((levels) => { ZM.setterList(levels[index])[position].channel = name; }))),
+          h("span", { class: "switch", role: "group", "aria-label": "Sweep type" },
+            [["Linear", false], ["List", true]].map(([text, explicit]) => h("button", {
+              "aria-pressed": String(setter.explicit === explicit), "data-key": `${id}-${text}`,
+              onclick: () => { if (setter.explicit !== explicit) edit((target) => { target.explicit = explicit; }); }
+            }, text)))),
+        setters.length > 1 ? h("button", {
+          class: "quiet", "aria-label": `Delete setter ${letter}`,
+          onclick: () => editLevels((levels) => {
+            const target = levels[index];
+            target.setters = ZM.keyed(ZM.setterList(target).filter((_s, i) => i !== position), "setter");
+            target.setting_method = ZM.methodWithoutSetter(target.setting_method, position);
+          })
+        }, "Delete") : h("span"),
+        setter.explicit
+          ? h("textarea", {
+            class: "wide mono", rows: Math.min(5, Math.max(2, Math.ceil(setter.explicit_setting.length / 16))), "aria-label": `Values of setter ${letter}`,
+            "data-key": `${id}-list`, spellcheck: "false",
+            onchange: (event) => edit((target) => {
+              const parsed = ZM.parseValues(event.target.value);
+              if (parsed.error) return parsed.error;
+              target.explicit_setting = parsed.values;
+            }, event.target)
+          }, setter.explicit_setting.map(show).join(", "))
+          : h("div", { class: "fields wide" },
+            ["start", "end", "step", "mid", "span", "points"].map((name) => field(name,
+              numberInput(`${id}-${name}`, linear[name], `${name} of setter ${letter}`, (text, input) =>
+                edit((target) => ZM.editLinear(target.linear_setting, name, text) || undefined, input))))),
+        h("div", { class: "wide" }, strip.node));
+    });
+    // One crosshair for all setters of the level: they share the point axis.
+    const count = rows.length ? rows[0].length : 0;
+    strips.forEach((strip) => {
+      strip.svg.addEventListener("pointermove", (event) => {
+        if (!count) return;
+        const box = strip.svg.getBoundingClientRect();
+        const point = Math.min(count - 1, Math.max(0, Math.floor((event.clientX - box.left) / box.width * count)));
+        strips.forEach((other) => other.cross(point));
+        tip(event, [`Point ${point + 1} of ${count}`].concat(setters.map((setter, position) =>
+          `${ZM.LETTERS[position]}: ${Number.isNaN(rows[position][point]) ? "not set" : short(rows[position][point])}`)));
+      });
+      strip.svg.addEventListener("pointerleave", () => { strips.forEach((other) => other.cross(null)); tip(null); });
+    });
+    return nodes;
+  }
+
+  // The values one setter takes over the level's points, on its own scale.
+  function sweepStrip(values, bounds) {
+    const count = values.length;
+    let low = Infinity, high = -Infinity;
+    for (const value of values) { if (value < low) low = value; if (value > high) high = value; }
+    const written = low <= high;
+    const y = (value) => high === low ? 50 : 88 - 76 * (value - low) / (high - low);
+    const x = (point) => (point + 0.5) / count * 1000;
+    const step = Math.max(1, Math.floor(count / 1500));
+    let line = "", points = "", out = "", open = false;
+    for (let i = 0; i < count; i++) {
+      const value = values[i];
+      if (Number.isNaN(value)) { open = false; continue; }
+      const spot = `${x(i).toFixed(2)} ${y(value).toFixed(2)}`;
+      if (i % step === 0 || i === count - 1 || Number.isNaN(values[i + 1])) { line += `${open ? "L" : "M"}${spot}`; open = true; }
+      if (count <= 80) points += `M${spot}h0.01`;
+      if (bounds && ZM.outside(value, bounds) && i % step === 0) out += `M${spot}h0.01`;
+    }
+    const cross = h("line", { y1: 0, y2: 100, hidden: true });
+    cross.style.display = "none";
+    const svg = h("svg", {
+      viewBox: "0 0 1000 100", preserveAspectRatio: "none", role: "img",
+      "aria-label": written ? `Values from ${short(low)} to ${short(high)} over ${count} points` : "Never set"
+    }, h("path", { d: line }), points ? h("path", { class: "points", d: points }) : null, out ? h("path", { class: "out", d: out }) : null, cross);
+    cross.removeAttribute("hidden");
+    return {
+      svg,
+      node: h("div", { class: "strip" },
+        h("div", { class: "ends" }, written ? [h("span", {}, high === low ? "" : short(high)), h("span", {}, short(low))] : h("span", {}, "never set")), svg),
+      cross(point) {
+        cross.style.display = point === null ? "none" : "";
+        if (point !== null) { cross.setAttribute("x1", x(point)); cross.setAttribute("x2", x(point)); }
+      }
+    };
+  }
+
+  function tip(event, lines) {
+    $("tip").hidden = !event;
+    if (!event) return;
+    $("tip").replaceChildren(...lines.map((line) => h("div", {}, line)));
+    const box = $("tip").getBoundingClientRect();
+    $("tip").style.left = `${Math.min(event.clientX + 14, innerWidth - box.width - 8)}px`;
+    $("tip").style.top = `${Math.min(event.clientY + 14, innerHeight - box.height - 8)}px`;
+  }
+
+  function getterKnown(list, index, getter) {
+    const average = ZM.AVERAGE.exec(getter);
+    if (average) return Number(average[1]) < index && ZM.directGetters(list[Number(average[1])]).includes(average[2]);
+    return !state.system || ZM.has(state.system.getterNames, getter);
+  }
+
+  function getterLine(level, index, key, list) {
+    const remove = (getter) => editLevels((levels) => {
+      levels[index].getters = levels[index].getters.filter((other) => other !== getter);
+    });
+    return h("div", { class: "line" }, h("span", {}, "Record"),
+      h("div", { class: "row" },
+        level.getters.map((getter) => h("span", { class: `chip${getterKnown(list, index, getter) ? "" : " bad"}` },
+          h("span", { class: "mono" }, getter),
+          h("button", { class: "quiet", "aria-label": `Stop recording ${getter}`, onclick: () => remove(getter) }, "×"))),
+        ZM.isFixed(level) ? null : h("button", {
+          class: "add", "data-key": `${key}-add-getter`, onclick: (event) => pickGetters(event.currentTarget, index)
+        }, "Add getter")));
+  }
+
+  function manualLine(level, index, key, name, label) {
+    const change = (position, update) => (input) => editLevel(index, (copy) => {
+      const [channel] = Object.keys(copy[name][position]);
+      return update(copy[name], position, channel, copy[name][position][channel]);
+    }, input);
+    return h("div", { class: "line" }, h("span", {}, label),
+      h("div", { class: "row" },
+        level[name].map((mapping, position) => {
+          const [channel] = Object.keys(mapping);
+          return h("span", { class: "chip" },
+            channelButton(`${key}-${name}-${position}`, channel, state.system && state.system.setterNames, (anchor) =>
+              pickSetter(anchor, channel, (picked) => change(position, (entries, at, _old, value) => { entries[at] = { [picked]: value }; })())),
+            "=",
+            numberInput(`${key}-${name}-${position}-value`, mapping[channel], `Value of ${channel}`, (text, input) =>
+              change(position, (entries, at, old) => {
+                const [value, error] = plainNumber(text);
+                if (error) return error;
+                entries[at] = { [old]: value };
+              })(input)),
+            h("button", { class: "quiet", "aria-label": `Remove ${channel}`, onclick: () => change(position, (entries, at) => { entries.splice(at, 1); })() }, "×"));
+        }),
+        h("button", {
+          class: "add", "data-key": `${key}-${name}-add`,
+          onclick: (event) => pickSetter(event.currentTarget, "", (picked) => editLevel(index, (copy) => { copy[name].push({ [picked]: 0 }); }))
+        }, "Add")));
+  }
+
+  function plotsCard(scan, list) {
+    const line = ZM.lineChoices(list), image = ZM.imageChoices(list);
+    const edit = (change) => editScan((copy) => change(copy.plots));
+    const chooser = (kind, position, axis, choices, value, update) => field(axis, h("select", {
+      "data-key": `plot-${kind}-${position}-${axis}`, "aria-label": `${axis} of the plot`,
+      onchange: (event) => edit((plots) => update(plots[kind][position], event.target.value))
+    }, choices.includes(value) ? null : h("option", { value: value || "", selected: true }, value ? `${value} (missing)` : "Choose"),
+      choices.map((choice) => h("option", { value: choice, selected: choice === value }, choice))));
+    const remove = (kind, position) => h("button", {
+      class: "quiet", onclick: () => edit((plots) => {
+        plots[kind] = ZM.keyed(Object.keys(plots[kind]).filter((other) => other !== position).map((other) => plots[kind][other]), "");
+      })
+    }, "Delete");
+    const sameLevel = (tokens, token) => tokens.filter((other) => ZM.tokenLevel(other) === ZM.tokenLevel(token));
+    const lines = Object.entries(scan.plots.line_plots).map(([position, plot]) => h("div", { class: "plot" },
+      h("span", { class: "kind" }, "Line"),
+      // As in ZMeter, y must be read on the level of x.
+      chooser("line_plots", position, "x", line.x, plot.x, (target, value) => {
+        target.x = value;
+        const possible = sameLevel(line.y, value);
+        if (!possible.includes(target.y)) target.y = possible[0] || "";
+      }),
+      chooser("line_plots", position, "y", ZM.tokenLevel(plot.x) === null ? line.y : sameLevel(line.y, plot.x), plot.y, (target, value) => { target.y = value; }),
+      remove("line_plots", position)));
+    const images = Object.entries(scan.plots.image_plots).map(([position, plot]) => h("div", { class: "plot" },
+      h("span", { class: "kind" }, "Image"),
+      chooser("image_plots", position, "z", image.z, plot.z, (target, value) => {
+        const level = ZM.tokenLevel(value);
+        Object.assign(target, { x: `level${level}`, y: `level${level + 1}`, z: value });
+      }),
+      h("span", { class: "muted", style: "line-height:32px" }, `x: ${plot.x || "not chosen"}, y: ${plot.y || "not chosen"}`),
+      remove("image_plots", position)));
+    const addPlot = (kind, plot) => edit((plots) => { plots[kind][Object.keys(plots[kind]).length] = plot; });
+    return h("section", { class: "card", "data-plots": true },
+      h("div", { class: "title" }, h("h2", { class: "grow" }, "Plots"),
+        h("label", { class: "row" }, "Plots per page", h("select", {
+          "data-key": "plots-per-page",
+          onchange: (event) => editScan((copy) => { copy.plots_per_page = event.target.value; })
+        }, ZM.PLOT_LAYOUTS.map((layout) => h("option", { value: layout, selected: layout === scan.plots_per_page }, layout))))),
+      lines, images,
+      h("div", { class: "row" },
+        h("button", {
+          class: "add", "data-key": "add-line", disabled: !line.y.length,
+          onclick: () => addPlot("line_plots", { x: `level${ZM.tokenLevel(line.y[0])}`, y: line.y[0] })
+        }, "Add line plot"),
+        h("button", {
+          class: "add", "data-key": "add-image", disabled: !image.z.length, title: image.z.length ? null : "An image needs a getter with a level above it",
+          onclick: () => { const level = ZM.tokenLevel(image.z[0]); addPlot("image_plots", { x: `level${level}`, y: `level${level + 1}`, z: image.z[0] }); }
+        }, "Add image plot")));
+  }
+
+  // ------------------------------------------------------ channel picker --
+
+  let closePicker = () => {};
+  // groups: [{title, options: [{name, label, hint}]}]. chosen(name) marks picked
+  // options; with `many` the list stays open.
+  function openPicker(anchor, groups, { chosen, pick, many, typed }) {
+    closePicker();
+    const input = h("input", { placeholder: "Search channels", "aria-label": "Search channels", spellcheck: "false", autocomplete: "off" });
+    const options = h("div", { class: "options" });
+    const box = h("div", { id: "picker", role: "dialog", "aria-label": "Channels" }, input, options);
+    let active = 0;
+    function matches() {
+      const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      return groups.map((group) => ({
+        title: group.title,
+        options: group.options.filter((option) => words.every((word) => option.name.toLowerCase().includes(word)))
+      })).filter((group) => group.options.length);
+    }
+    function draw() {
+      const found = matches();
+      const text = input.value.trim();
+      if (typed && text && !groups.some((group) => group.options.some((option) => option.name === text))) {
+        found.push({ title: "Not in a file", options: [{ name: text, label: text, hint: "use this name" }] });
+      }
+      const flat = found.flatMap((group) => group.options);
+      active = Math.max(0, Math.min(active, flat.length - 1));
+      let position = 0;
+      options.replaceChildren(...found.flatMap((group) => [h("h3", {}, group.title), ...group.options.map((option) => {
+        const at = position++;
+        return h("button", {
+          class: `option${at === active ? " active" : ""}`, tabindex: -1, title: option.name, "data-name": option.name,
+          onclick: () => choose(option.name)
+        }, h("span", { class: "mono" }, option.label), h("span", {}, chosen(option.name) ? "✓ chosen" : option.hint || ""));
+      })]));
+      if (!flat.length) options.replaceChildren(h("p", { class: "empty" }, typed ? "Type a channel name." : "No channel matches."));
+      const shown = options.querySelector(".active");
+      if (shown) shown.scrollIntoView({ block: "nearest" });
+      return flat;
+    }
+    function choose(name) {
+      pick(name);
+      if (many) setTimeout(draw, 0); else closePicker();
+    }
+    input.addEventListener("input", () => { active = 0; draw(); });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        active += event.key === "ArrowDown" ? 1 : -1;
+        draw();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        const option = draw()[active];
+        if (option) choose(option.name);
+      } else if (event.key === "Escape" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePicker();
+      }
+    });
+    const key = anchor.dataset.key;
+    const outside = (event) => { if (!box.contains(event.target)) closePicker(); };
+    closePicker = () => {
+      closePicker = () => {};
+      removeEventListener("pointerdown", outside, true);
+      box.remove();
+      const again = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (again) again.focus({ preventScroll: true });
+    };
+    // Inside an open dialog the page behind is inert, so the list goes there.
+    (anchor.closest("dialog") || document.body).append(box);
+    draw();
+    const at = anchor.getBoundingClientRect();
+    box.style.left = `${Math.max(8, Math.min(at.left, innerWidth - 348))}px`;
+    if (innerHeight - at.bottom >= 260 || at.top < 260) {
+      box.style.top = `${at.bottom + 4}px`;
+      box.style.maxHeight = `${Math.max(180, Math.min(380, innerHeight - at.bottom - 12))}px`;
+    } else {
+      box.style.bottom = `${innerHeight - at.top + 4}px`;
+      box.style.maxHeight = `${Math.min(380, at.top - 12)}px`;
+    }
+    addEventListener("pointerdown", outside, true);
+    input.focus({ preventScroll: true });
+  }
+
+  function groupsOf(channels, hint) {
+    return Object.entries(channels).filter(([, names]) => names.length).map(([device, names]) => ({
+      title: device,
+      options: names.map((name) => ({ name, label: name.startsWith(`${device}_`) ? name.slice(device.length + 1) : name, hint: hint ? hint(name) : "" }))
+    }));
+  }
+
+  // Without a system file, offer the channels the opened files already use.
+  function usedChannels(kind) {
+    const names = new Set();
+    state.items.forEach((item) => {
+      if (item.manual_set) { if (kind === "setter") names.add(item.manual_set.channel); return; }
+      ZM.findUnresolved(item.scan, { setterNames: {}, getterNames: {} })
+        .filter((use) => use.kind === kind && !ZM.AVERAGE.test(use.channel)).forEach((use) => names.add(use.channel));
+    });
+    return { "Used in the opened files": [...names].filter((name) => !ZM.isSentinel(name)).sort() };
+  }
+
+  function rangeHint(name) {
+    const bounds = state.system && state.system.limits[name];
+    return bounds ? ZM.boundText(bounds) : "";
+  }
+  function pickSetter(anchor, channel, pick) {
+    openPicker(anchor, groupsOf(state.system ? state.system.setters : usedChannels("setter"), rangeHint),
+      { chosen: (name) => name === channel, pick, many: false, typed: !state.system });
+  }
+
+  function pickGetters(anchor, index) {
+    const list = ZM.levelList(current().scan.levels);
+    const fixed = ZM.fixedCount(list);
+    const isArray = (name) => ZM.has(arrays(), name);
+    const source = state.system ? state.system.getters : usedChannels("getter");
+    const offered = {};
+    for (const [device, names] of Object.entries(source)) {
+      offered[device] = names.filter((name) => index === fixed || !isArray(name));
+    }
+    const averages = list.slice(0, index).map((level, position) => ({
+      title: `Average over level ${position}`,
+      options: ZM.directGetters(level).map((name) => ({ name: `level${position}_average_${name}`, label: name, hint: "average" }))
+    })).filter((group) => group.options.length);
+    // Picking an array getter shifts the levels, so the level is found again
+    // by its position above the fixed ones.
+    const above = index - fixed;
+    const now = () => {
+      const levels = ZM.levelList(current().scan.levels);
+      const count = ZM.fixedCount(levels);
+      return { levels, at: count + above, count };
+    };
+    const holds = (name) => {
+      const { levels, at, count } = now();
+      return levels[at].getters.includes(name) || count > 0 && above === 0 && levels[0].getters.includes(name);
+    };
+    openPicker(anchor, averages.concat(groupsOf(offered, (name) => isArray(name) ? `array ${(arrays()[name].shape || []).join(" x ")}` : "")), {
+      chosen: holds, many: true, typed: !state.system,
+      pick(name) {
+        const { at, count } = now();
+        const shiftsLevels = isArray(name);
+        editLevels((levels) => {
+          for (const target of [levels[at]].concat(count > 0 && above === 0 ? [levels[0]] : [])) {
+            if (target.getters.includes(name)) {
+              target.getters = target.getters.filter((other) => other !== name);
+              return;
+            }
+          }
+          levels[at].getters = levels[at].getters.concat(name);
+        });
+        // The averages offered here would point at the old level numbers.
+        if (shiftsLevels) closePicker();
+      }
+    });
+  }
+
+  // ------------------------------------------------------------- dialogs --
+
+  function openDialog(content) {
+    closePicker();
+    const dialog = $("dialog");
+    dialog.replaceChildren(content);
+    if (!dialog.open) dialog.showModal();
+    return dialog;
+  }
+  const closeDialog = () => $("dialog").close();
+
+  function showValues(level, index) {
+    const rows = ZM.levelArray(level), setters = ZM.setterList(level);
+    const count = rows.length ? rows[0].length : 0, shown = Math.min(count, 2000);
+    openDialog(h("div", { class: "content" }, h("h2", {}, `Level ${index}: ${plural(count, "point")}`),
+      h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { class: "number" }, "Point"), setters.map((setter, i) => h("th", { class: "number" }, `${ZM.LETTERS[i]}: ${setter.channel}`)))),
+        h("tbody", {}, Array.from({ length: shown }, (_unused, point) => h("tr", {}, h("td", { class: "number" }, point + 1),
+          rows.map((row) => h("td", { class: "number" }, Number.isNaN(row[point]) ? "" : show(row[point])))))))),
+      count > shown ? h("p", { class: "muted" }, `The first ${shown} points are shown.`) : null,
+      h("div", { class: "actions" }, h("button", { onclick: closeDialog }, "Close"))));
+  }
+
+  // {"setter|name": {kind, channel, places}} over the whole queue.
+  function missingChannels() {
+    const missing = new Map();
+    if (!state.system) return missing;
+    const note = (kind, channel, place) => {
+      const key = `${kind}|${channel}`;
+      if (!missing.has(key)) missing.set(key, { kind, channel, places: [] });
+      missing.get(key).places.push(place);
+    };
+    state.items.forEach((item, index) => {
+      if (item.scan) {
+        facts(item).missing.filter((use) => !ZM.AVERAGE.test(use.channel))
+          .forEach((use) => note(use.kind, use.channel, `#${index + 1} ${item.scan.name}, ${use.place}`));
+      } else if (!ZM.isSentinel(item.manual_set.channel) && !ZM.has(state.system.setterNames, item.manual_set.channel)) {
+        note("setter", item.manual_set.channel, `#${index + 1} manual set`);
+      }
+    });
+    return missing;
+  }
+
+  function fixChannels() {
+    const missing = [...missingChannels().values()];
+    const maps = { setter: {}, getter: {} };
+    const rows = missing.map((entry, index) => {
+      const button = h("button", {
+        class: "channel", "data-key": `fix-${index}`,
+        onclick: () => openPicker(button, groupsOf(entry.kind === "setter" ? state.system.setters : state.system.getters, entry.kind === "setter" ? rangeHint : null), {
+          chosen: (name) => maps[entry.kind][entry.channel] === name, many: false,
+          pick(name) { maps[entry.kind][entry.channel] = name; button.textContent = name; }
+        })
+      }, "Keep as it is");
+      return h("tr", {}, h("td", { class: "mono" }, entry.channel, h("div", { class: "muted" }, `${entry.kind}: ${entry.places.slice(0, 3).join("; ")}${entry.places.length > 3 ? ` and ${entry.places.length - 3} more` : ""}`)), h("td", {}, button));
+    });
+    openDialog(h("div", { class: "content" }, h("h2", {}, "Replace missing channels"),
+      h("p", { class: "muted" }, "These channels are not in the loaded system file. A replacement is used in every scan and manual set of the queue."),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Missing channel"), h("th", {}, "Replace with"))), h("tbody", {}, rows))),
+      h("div", { class: "actions" }, h("button", { onclick: closeDialog }, "Cancel"),
+        h("button", {
+          class: "primary",
+          onclick() {
+            closeDialog();
+            if (!Object.keys(maps.setter).length && !Object.keys(maps.getter).length) return;
+            setItems(state.items.map((item) => {
+              if (item.manual_set) {
+                const channel = item.manual_set.channel;
+                return ZM.has(maps.setter, channel) ? { ...item, manual_set: { ...item.manual_set, channel: maps.setter[channel] } } : item;
+              }
+              const scan = ZM.clone(item.scan);
+              ZM.replaceChannels(scan, maps.setter, maps.getter);
+              ZM.updateLevels(scan, arrays(), (levels) => levels).forEach((text) => say(`${scan.name}: ${text}`, true));
+              return { ...item, scan };
+            }));
+          }
+        }, "Replace"))));
+  }
+
+  // ------------------------------------------------------- opening files --
+
+  function chooseFiles(attributes) {
+    return new Promise((resolve) => {
+      const input = h("input", { type: "file", ...attributes, onchange: () => resolve([...input.files]), oncancel: () => resolve([]) });
+      if (attributes.webkitdirectory) input.webkitdirectory = true;
+      input.click();
+    });
+  }
+  const failed = (name) => (error) => { if (error.name !== "AbortError") say(`${name}: ${error.message}`, true); };
+
+  async function readSystemFile(file) {
+    const system = ZM.readSystem(await file.text());
+    state.system = system;
+    state.systemFile = file.name;
+    cache = new WeakMap();
+    scheduleRender();
+    const missing = missingChannels().size;
+    say(`System loaded: ${plural(Object.keys(system.setterNames).length, "setter channel")}, ${plural(Object.keys(system.getterNames).length, "getter channel")}.${missing ? ` ${plural(missing, "channel")} in the opened files ${missing === 1 ? "is" : "are"} not in it.` : ""}`);
+  }
+  async function readScanFile(file) {
+    const { info, hadData } = ZM.readScan(await file.text());
+    return { scan: info, hadData, source: file.name };
+  }
+  async function readScanFiles(files) {
+    const items = [];
+    for (const file of files) {
+      try { items.push(await readScanFile(file)); } catch (error) { failed(file.name)(error); }
+    }
+    if (items.length) addItems(items, true);
+  }
+
+  // getFile(name) returns a File of the folder. Every file is read before any
+  // item is added, as ZMeter does, so a bad file adds nothing.
+  async function readQueueFolder(name, getFile) {
+    let list;
+    try { list = await getFile(ZM.QUEUE_FILE); } catch { throw new Error(`this folder has no ${ZM.QUEUE_FILE}, so it is not a saved ZMeter queue`); }
+    const { entries, extra } = ZM.readQueueList(await list.text());
+    const items = [];
+    for (const entry of entries) {
+      if (!entry.file) { items.push(entry); continue; }
+      let file;
+      try { file = await getFile(entry.file); } catch { throw new Error(`${entry.file} is missing from the folder`); }
+      try { items.push({ ...await readScanFile(file), source: `${name}/${entry.file}`, entry: entry.entry }); } catch (error) { throw new Error(`${entry.file}: ${error.message}`); }
+    }
+    const first = !state.items.length;
+    addItems(items, true);
+    if (first) state.extra = extra;
+    say(`Queue opened: ${name}, ${plural(items.length, "item")}${first ? "" : ", added at the end"}.`);
+  }
+  const fromHandle = (folder) => async (name) => (await folder.getFileHandle(name)).getFile();
+
+  async function openSystem() {
+    const [file] = await chooseFiles({ accept: ".md,.json,.txt" });
+    if (file) await readSystemFile(file).catch(failed(file.name));
+  }
+  async function openScans() { await readScanFiles(await chooseFiles({ accept: ".json", multiple: true })); }
+  async function openQueue() {
+    if (window.showDirectoryPicker) {
+      try {
+        const folder = await showDirectoryPicker({ id: "zmeter-queue" });
+        await readQueueFolder(folder.name, fromHandle(folder));
+      } catch (error) { failed("Open queue")(error); }
+      return;
+    }
+    const files = await chooseFiles({ webkitdirectory: true });
+    if (!files.length) return;
+    const folder = files[0].webkitRelativePath.split("/")[0];
+    await readQueueFolder(folder, async (name) => {
+      const file = files.find((other) => other.webkitRelativePath === `${folder}/${name}`);
+      if (!file) throw new Error("missing");
+      return file;
+    }).catch(failed(folder));
+  }
+
+  function fromEntry(folder) {
+    return (name) => new Promise((resolve, reject) => folder.getFile(name, {}, (entry) => entry.file(resolve, reject), reject));
+  }
+  async function dropped(transfer) {
+    // The transfer is empty after the first await, so take everything now.
+    const taken = [...transfer.items].filter((item) => item.kind === "file").map((item) => ({
+      file: item.getAsFile(),
+      handle: item.getAsFileSystemHandle ? item.getAsFileSystemHandle() : null,
+      entry: item.webkitGetAsEntry ? item.webkitGetAsEntry() : null
+    }));
+    const scans = [];
+    for (const { file, handle, entry } of taken) {
+      const real = await handle;
+      try {
+        if (real ? real.kind === "directory" : entry && entry.isDirectory) {
+          await readQueueFolder((real || entry).name, real ? fromHandle(real) : fromEntry(entry));
+        } else if (/\.(md|txt)$/i.test(file.name)) await readSystemFile(file);
+        else scans.push(file);
+      } catch (error) { failed((real || entry || file).name)(error); }
+    }
+    await readScanFiles(scans);
+  }
+
+  // ----------------------------------------------------------- exporting --
+
+  function download(name, blob) {
+    const link = h("a", { href: URL.createObjectURL(blob), download: name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+  async function writeFile(handle, text) {
+    const stream = await handle.createWritable();
+    await stream.write(text);
+    await stream.close();
+  }
+  function exported(text) {
+    state.unsaved = false;
+    say(text);
+  }
+
+  async function exportScan() {
+    const { scan } = current();
+    const name = `scan_setting_${ZM.fileStem(scan.name)}.json`;
+    const text = ZM.scanText(scan);
+    if (!window.showSaveFilePicker) {
+      download(name, new Blob([text], { type: "application/json" }));
+      exported(`Downloaded ${name}. Open it with Load in a ZMeter scan window.`);
+      return;
+    }
+    try {
+      const handle = await showSaveFilePicker({ id: "zmeter-scan", suggestedName: name, types: [{ description: "ZMeter scan", accept: { "application/json": [".json"] } }] });
+      await writeFile(handle, text);
+      exported(`Saved ${handle.name}. Open it with Load in a ZMeter scan window.`);
+    } catch (error) { failed("Export scan")(error); }
+  }
+
+  // A zip without compression: enough to carry a queue folder.
+  function zip(files) {
+    const table = Array.from({ length: 256 }, (_unused, n) => {
+      for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+      return n >>> 0;
+    });
+    const encoder = new TextEncoder(), parts = [], central = [];
+    let offset = 0;
+    const record = (signature, fields) => {
+      const view = new DataView(new ArrayBuffer(4 + fields.reduce((sum, [size]) => sum + size, 0)));
+      view.setUint32(0, signature, true);
+      let at = 4;
+      for (const [size, value] of fields) {
+        if (size === 2) view.setUint16(at, value, true); else view.setUint32(at, value, true);
+        at += size;
+      }
+      return new Uint8Array(view.buffer);
+    };
+    const now = new Date();
+    const time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+    const day = now.getFullYear() - 1980 << 9 | now.getMonth() + 1 << 5 | now.getDate();
+    for (const file of files) {
+      const name = encoder.encode(file.name), data = encoder.encode(file.text);
+      let crc = 0xFFFFFFFF;
+      for (const byte of data) crc = table[(crc ^ byte) & 255] ^ (crc >>> 8);
+      crc = (crc ^ 0xFFFFFFFF) >>> 0;
+      const common = [[2, 0x0800], [2, 0], [2, time], [2, day], [4, crc], [4, data.length], [4, data.length], [2, name.length], [2, 0]];
+      const local = record(0x04034B50, [[2, 20], ...common]);
+      parts.push(local, name, data);
+      central.push(record(0x02014B50, [[2, 20], [2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]]), name);
+      offset += local.length + name.length + data.length;
+    }
+    const size = central.reduce((sum, part) => sum + part.length, 0);
+    const end = record(0x06054B50, [[2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, offset], [2, 0]]);
+    return new Blob([...parts, ...central, end], { type: "application/zip" });
+  }
+
+  async function saveQueueFolder(parent, folderName, files) {
+    let exists = true;
+    try { await parent.getDirectoryHandle(folderName); } catch (error) {
+      if (error.name === "NotFoundError") exists = false;
+      else if (error.name !== "TypeMismatchError") throw error;
+    }
+    if (exists) throw new Error(`"${folderName}" already exists in ${parent.name}. Choose another folder name.`);
+    const folder = await parent.getDirectoryHandle(folderName, { create: true });
+    try {
+      for (const file of files) await writeFile(await folder.getFileHandle(file.name, { create: true }), file.text);
+    } catch (error) {
+      await parent.removeEntry(folderName, { recursive: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  function exportQueue() {
+    const now = new Date(), two = (value) => String(value).padStart(2, "0");
+    const input = h("input", { value: `queue_${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}_${two(now.getHours())}${two(now.getMinutes())}`, spellcheck: "false", autocomplete: "off" });
+    const problem = h("p", { role: "alert", style: "color:var(--bad)" });
+    const count = state.items.reduce((sum, item) => sum + facts(item).problems.length, 0);
+    const files = () => ZM.queueFiles(state.items, state.extra);
+    const canPick = Boolean(window.showDirectoryPicker);
+    async function toFolder(event) {
+      event.preventDefault();
+      if (!canPick) { toZip(); return; }
+      problem.textContent = "";
+      const name = ZM.fileStem(input.value);
+      try {
+        const parent = await showDirectoryPicker({ id: "zmeter-export", mode: "readwrite" });
+        await saveQueueFolder(parent, name, files());
+        closeDialog();
+        exported(`Saved the folder ${parent.name}/${name}. Open it with Load queue in the ZMeter Scan List.`);
+      } catch (error) { if (error.name !== "AbortError") problem.textContent = error.message; }
+    }
+    function toZip() {
+      const name = ZM.fileStem(input.value);
+      download(`${name}.zip`, zip(files().map((file) => ({ name: `${name}/${file.name}`, text: file.text }))));
+      closeDialog();
+      exported(`Downloaded ${name}.zip. Unpack it, then open the folder with Load queue in the ZMeter Scan List.`);
+    }
+    openDialog(h("form", { onsubmit: toFolder }, h("h2", {}, `Export ${plural(state.items.length, "queue item")}`),
+      field("Folder name", input),
+      h("p", { class: "muted" }, canPick ? "Next, choose where to put the new folder, for example your ZMeter data folder." : "This browser cannot write folders, so the queue is saved as a zip. Unpack it before loading it in ZMeter."),
+      count ? h("p", {}, h("span", { class: "badge" }, plural(count, "problem")), " The queue is exported as it is. Check the items marked in the list.") : null,
+      problem,
+      h("div", { class: "actions" }, h("button", { type: "button", onclick: closeDialog }, "Cancel"),
+        canPick ? h("button", { type: "button", onclick: toZip }, "Save as zip") : null,
+        h("button", { class: "primary", type: "submit" }, canPick ? "Choose where to save" : "Save as zip"))));
+    input.select();
+  }
+
+  // ------------------------------------------------------------- wiring --
+
+  function addScan() {
+    addItems([{ scan: ZM.newScan("new_scan") }]);
+  }
+  $("load-system").addEventListener("click", openSystem);
+  $("open-scan").addEventListener("click", openScans);
+  $("open-queue").addEventListener("click", openQueue);
+  $("export-scan").addEventListener("click", exportScan);
+  $("export-queue").addEventListener("click", exportQueue);
+  $("undo").addEventListener("click", () => travel(state.undo, state.redo));
+  $("redo").addEventListener("click", () => travel(state.redo, state.undo));
+  $("add-scan").addEventListener("click", addScan);
+  $("add-manual").addEventListener("click", (event) => pickSetter(event.currentTarget, "", (channel) => addItems([{ manual_set: { channel, value: 0 } }])));
+  $("item-up").addEventListener("click", () => { const at = state.items.indexOf(current()); moveItem(at, at - 1); });
+  $("item-down").addEventListener("click", () => { const at = state.items.indexOf(current()); moveItem(at, at + 1); });
+  $("item-delete").addEventListener("click", () => removeItem(current()));
+  $("item-copy").addEventListener("click", () => {
+    const item = current(), at = state.items.indexOf(item);
+    const copy = { ...ZM.clone(item), id: state.nextId++ };
+    setItems([...state.items.slice(0, at + 1), copy, ...state.items.slice(at + 1)], copy.id);
+  });
+  // Below the last item: move to the end.
+  $("queue").addEventListener("dragover", (event) => { if (dragged !== null) event.preventDefault(); });
+  $("queue").addEventListener("drop", (event) => {
+    if (dragged === null) return;
+    event.preventDefault();
+    moveItem(state.items.findIndex((other) => other.id === dragged), state.items.length - 1);
+    dragged = null;
+  });
+  $("fix-channels").addEventListener("click", fixChannels);
+
+  addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || $("dialog").open) return;
+    const typing = /^(INPUT|TEXTAREA)$/.test(event.target.tagName);
+    const key = event.key.toLowerCase();
+    if (typing || key !== "z" && key !== "y") return;
+    event.preventDefault();
+    if (key === "y" || event.shiftKey) travel(state.redo, state.undo); else travel(state.undo, state.redo);
+  });
+  const carriesFiles = (event) => event.dataTransfer && [...event.dataTransfer.types].includes("Files");
+  addEventListener("dragover", (event) => { if (carriesFiles(event)) { event.preventDefault(); $("drop").hidden = false; } });
+  addEventListener("dragleave", (event) => { if (!event.relatedTarget) $("drop").hidden = true; });
+  addEventListener("drop", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    $("drop").hidden = true;
+    dropped(event.dataTransfer);
+  });
+  $("main").addEventListener("scroll", () => closePicker());
+  addEventListener("beforeunload", (event) => { if (state.unsaved && state.items.length) event.preventDefault(); });
+
+  render();
+})();
+</script>
+</body>
+</html>
