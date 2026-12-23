@@ -9,6 +9,7 @@ channel service. Offscreen Qt; no device is contacted.
 import copy
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -16,8 +17,10 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np
 from PyQt6 import QtCore, QtWidgets
 
+import core.scan as scan_module
 from core.queue_model import LiveQueueModel, QueueItemState
 from core.scan_info import ScanInfo
 from core.scanlist import (
@@ -30,6 +33,7 @@ from core.scanlist import (
     queue_error_text,
 )
 from core.slack_notify.messages import queue_text
+from tests.fake_channel_service import FakeChannelService
 from tests.test_scan_persistence import _PersistenceMainWindow
 from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
 from zcore.channels.service import ChannelService
@@ -336,6 +340,9 @@ class RealQueueRunHidesTheScanWindowTests(unittest.TestCase):
         def start_run():
             # What a started scan looks like to the queue: files not saved yet.
             item.scan._outputs_finalized = False
+            # The simulated run writes its data file (the real save is in
+            # RealScansRunByTheQueueTests).
+            item.scan._saved_this_run = True
             return True
 
         item.scan.when_scan_clicked = start_run
@@ -412,6 +419,10 @@ class QueueScanWindowTests(unittest.TestCase):
             getter_equipment_info=GETTERS,
         )
         self.addCleanup(self._cleanup_widgets)
+        # The run of these tests saved its data file unless a test says no.
+        self.item.scan._saved_this_run = True
+        self.warnings = []
+        self.main_window.scanlist._log_warning = self.warnings.append
         self.item.scan.show()
         self.app.processEvents()
 
@@ -488,6 +499,42 @@ class QueueScanWindowTests(unittest.TestCase):
             scan._scan_state = "idle"
         self.assertTrue(scan.isVisible())
 
+    def test_window_stays_and_one_line_is_written_when_the_data_was_not_saved(self):
+        scan = self.item.scan
+        self.item._started_by_queue = True
+        scan._saved_this_run = False
+
+        self.assertFalse(self.item.hide_window_after_queue_run())
+
+        self.assertTrue(scan.isVisible())
+        self.assertEqual(
+            self.warnings,
+            [
+                "The data of scan 'map1' was not saved normally, so its window "
+                "was left open; look there for the reason."
+            ],
+        )
+        # The mark is used up: no second line for the same run.
+        self.assertFalse(self.item.hide_window_after_queue_run())
+        self.assertEqual(len(self.warnings), 1)
+
+    def test_window_stays_when_the_scans_own_questionnaire_is_enabled(self):
+        scan = self.item.scan
+        scan.questionnaire_tab.enabled_checkBox.setChecked(True)
+        self.assertTrue(scan.questionnaire_tab.enabled)
+
+        self.item._started_by_queue = True
+        self.assertFalse(self.item.hide_window_after_queue_run())
+        self.assertTrue(scan.isVisible())
+        self.assertEqual(self.warnings, [])
+
+        # The queue questionnaire (one dialog for the whole queue) ticks the
+        # same box but asks nothing in the scan window: that window is hidden.
+        scan.queue_questionnaire_active = True
+        self.item._started_by_queue = True
+        self.assertTrue(self.item.hide_window_after_queue_run())
+        self.assertFalse(scan.isVisible())
+
     def test_hidden_scan_in_past_scans_keeps_its_queue_state(self):
         model = LiveQueueModel()
         entry = model.add_pending(self.item)
@@ -502,6 +549,246 @@ class QueueScanWindowTests(unittest.TestCase):
         self.assertTrue(self.item.queue_cloneable())
         self.item._show_and_focus_scan_window()
         self.assertTrue(self.item.scan.isVisible())
+
+
+class _RealRunMainWindow(_PersistenceMainWindow):
+    """What a scan window and the scan engine ask of the main window, over a
+    fake channel service (plain functions, no device)."""
+
+    def __init__(self, output_root):
+        super().__init__(output_root)
+        self.equips = {}
+        self.writes = []
+        self.read_gate = None
+        self.prepare_gate = None
+        self.restore_error = None
+        self.channel_service = FakeChannelService(
+            ("nidaq_0", "default"), self._write, self._read
+        )
+
+    def _write(self, value, full):
+        self.writes.append((full, value))
+        return True
+
+    def _read(self, full):
+        if self.read_gate is not None:
+            self.read_gate.wait(5.0)
+        return 1.0
+
+    def reserve_runtime_activity(self, kind, description):
+        return mock.Mock()
+
+    def stop_equipments_for_scanning(self, device_ids):
+        if self.prepare_gate is not None:
+            self.prepare_gate.wait(5.0)
+
+    def start_equipments(self, device_ids):
+        error, self.restore_error = self.restore_error, None
+        if error is not None:
+            raise error
+
+    def force_stop_equipments(self, device_ids):
+        return None
+
+
+def _three_point_scan_info():
+    info = _scan_info()
+    for level in info["levels"].values():
+        for setter in level["setters"].values():
+            setter["linear_setting"].update(
+                points=3, step=0.5, start=0.0, end=1.0, mid=0.5, span=1.0
+            )
+            setter["linear_setting"]["destinations"] = np.linspace(0, 1, 3)
+            setter["destinations"] = np.linspace(0, 1, 3)
+    return info
+
+
+class RealScansRunByTheQueueTests(unittest.TestCase):
+    """The real scan list, queue worker, scan windows and scan engine run
+    short scans on a fake channel service, with the real finalization (device
+    restore, JSON file)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        # The queue worker's whole-second waits, shortened.
+        sleep_patch = mock.patch.object(
+            QtCore.QThread, "sleep", side_effect=lambda _seconds: time.sleep(0.01)
+        )
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
+        self.temp_directory = tempfile.TemporaryDirectory(prefix="zmeter_queue_run_")
+        self.addCleanup(self.temp_directory.cleanup)
+        self.main_window = _RealRunMainWindow(Path(self.temp_directory.name))
+        self.scan_list = ScanList(
+            info=_three_point_scan_info(),
+            setter_equipment_info=SETTERS,
+            getter_equipment_info=GETTERS,
+            main_window=self.main_window,
+        )
+        self.main_window.scanlist = self.scan_list
+        self.addCleanup(self._cleanup_widgets)
+
+    def _cleanup_widgets(self):
+        for gate in (self.main_window.read_gate, self.main_window.prepare_gate):
+            if gate is not None:
+                gate.set()
+        self.scan_list.shutdown(timeout_ms=5_000)
+        self.scan_list.close()
+        self.scan_list.deleteLater()
+        self.main_window.close()
+        self.main_window.deleteLater()
+        self.app.processEvents()
+
+    def _wait_until(self, predicate, message, timeout=20.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            if predicate():
+                return
+            time.sleep(0.005)
+        self.fail(message)
+
+    def _run_queue_to_its_end(self):
+        self._wait_until(
+            lambda: not self.scan_list.logic.isRunning()
+            and self.scan_list._queue_completion_delivered,
+            "the queue did not end",
+        )
+
+    def _queued_scan(self, name):
+        template = self.scan_list.list_available.get_widgets()[0]
+        item = self.scan_list.list_queue.clone_scan_item(template)
+        item.scan.lineEdit.setText(name)
+        self.assertTrue(self.scan_list.list_queue.add_item(item))
+        return item
+
+    def _state(self, item):
+        return self.scan_list.queue_model.entry_for_item(item).state
+
+    def _log_text(self):
+        return self.scan_list.logStatus_textEdit.toPlainText()
+
+    def _saved_files(self):
+        return sorted(
+            name
+            for name in os.listdir(self.temp_directory.name)
+            if name.endswith(".json")
+        )
+
+    def test_saved_scans_are_hidden_one_after_another(self):
+        first = self._queued_scan("first")
+        second = self._queued_scan("second")
+
+        self.scan_list.start_queue()
+        self._run_queue_to_its_end()
+
+        for item in (first, second):
+            self.assertIs(self._state(item), QueueItemState.COMPLETED)
+            self.assertTrue(item.scan._saved_this_run)
+            self.assertFalse(item.scan.isVisible())
+        self.assertEqual(len(self._saved_files()), 2)
+        self.assertNotIn("was not saved normally", self._log_text())
+
+    def test_window_stays_open_when_the_json_write_failed(self):
+        first = self._queued_scan("first")
+        second = self._queued_scan("second")
+        real_write = scan_module._write_json_payload
+        calls = []
+
+        def failing_first_write(path, payload):
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError("disk full")  # the first scan's data file
+            return real_write(path, payload)  # recovery file, second scan
+
+        with mock.patch.object(
+            scan_module, "_write_json_payload", failing_first_write
+        ):
+            self.scan_list.start_queue()
+            self._run_queue_to_its_end()
+
+        # No scan error: the item is completed and the queue went on, but the
+        # only place that names the failed save is the scan window.
+        self.assertIs(self._state(first), QueueItemState.COMPLETED)
+        self.assertFalse(first.scan._saved_this_run)
+        self.assertTrue(first.scan.isVisible())
+        self.assertIs(self._state(second), QueueItemState.COMPLETED)
+        self.assertFalse(second.scan.isVisible())
+        self.assertEqual(
+            self._log_text().count(
+                "[WARNING] The data of scan 'first' was not saved normally, so "
+                "its window was left open; look there for the reason."
+            ),
+            1,
+        )
+        self.assertNotIn("The data of scan 'second'", self._log_text())
+
+    def test_hand_stop_followed_by_a_real_error_stops_the_queue(self):
+        first = self._queued_scan("first")
+        second = self._queued_scan("second")
+        self.main_window.read_gate = threading.Event()
+        self.main_window.restore_error = RuntimeError("laser shutter did not answer")
+
+        self.scan_list.start_queue()
+        self._wait_until(first.scan.logic.isRunning, "the first scan did not start")
+        first.scan.when_stop_clicked()
+        self.main_window.read_gate.set()
+        self._run_queue_to_its_end()
+
+        self.assertEqual(first.scan._run_stop_reason, "user_stop")
+        self.assertIs(self._state(first), QueueItemState.FAILED)
+        self.assertTrue(first.scan.isVisible())
+        self.assertIs(self._state(second), QueueItemState.PENDING)
+        self.assertEqual(self.scan_list.queue_model.run_stop_reason, "item failed")
+        self.assertIn("Queue stopped: scan 'first' failed", self._log_text())
+        self.assertIn("laser shutter did not answer", self._log_text())
+
+    def test_hand_stop_without_an_error_lets_the_queue_go_on(self):
+        first = self._queued_scan("first")
+        second = self._queued_scan("second")
+        self.main_window.read_gate = threading.Event()
+
+        self.scan_list.start_queue()
+        self._wait_until(first.scan.logic.isRunning, "the first scan did not start")
+        first.scan.when_stop_clicked()
+        self.main_window.read_gate.set()
+        self._run_queue_to_its_end()
+
+        self.assertIs(self._state(first), QueueItemState.COMPLETED)
+        self.assertTrue(first.scan.isVisible())  # stopped: its window stays
+        self.assertIs(self._state(second), QueueItemState.COMPLETED)
+        self.assertFalse(second.scan.isVisible())
+        self.assertEqual(self.scan_list.queue_model.run_stop_reason, "completed")
+
+    def test_start_cancelled_with_stop_fails_the_item_and_the_queue_goes_on(self):
+        first = self._queued_scan("first")
+        second = self._queued_scan("second")
+        gate = self.main_window.prepare_gate = threading.Event()
+
+        with mock.patch("core.scanlist.traceback.print_exc"):
+            self.scan_list.start_queue()
+            self._wait_until(
+                lambda: first.scan.scan_state == "preparing",
+                "the first scan did not begin its preparation",
+            )
+            first.scan.when_stop_clicked()
+            gate.set()
+            self._run_queue_to_its_end()
+
+        entry = self.scan_list.queue_model.entry_for_item(first)
+        self.assertIs(entry.state, QueueItemState.FAILED)
+        self.assertEqual(
+            entry.error_message,
+            "its start was cancelled with Stop in the scan window; nothing "
+            "was measured",
+        )
+        self.assertTrue(first.scan.isVisible())
+        self.assertIs(self._state(second), QueueItemState.COMPLETED)
+        self.assertEqual(self.scan_list.queue_model.run_stop_reason, "completed")
+        self.assertNotIn("Queue stopped", self._log_text())
 
 
 class SlackQueueMessageTests(unittest.TestCase):

@@ -52,6 +52,14 @@ class QueueItemRefusedError(RuntimeError):
     """
 
 
+class QueueScanStartCancelledError(QueueItemRefusedError):
+    """The operator pressed Stop before a queued scan really started.
+
+    The item ends as failed (nothing was measured), but this is the
+    operator's own stop, not a failure for "Stop on failure".
+    """
+
+
 def queue_error_text(exc):
     """The error text of a failed queue item, as the queue log shows it."""
 
@@ -130,6 +138,12 @@ SCAN_NOT_STARTED_TEXT = (
 NOT_DRAGGABLE_TEXT = (
     "This queue item is running and cannot be dragged, copied or deleted. "
     "Wait until it ends, or stop the queue."
+)
+# The error text of the scan window (core/scan.py) for a start the operator
+# cancelled with Stop while the devices were being prepared.
+SCAN_START_CANCELLED_ERROR = "scan start canceled before execution"
+SCAN_START_CANCELLED_TEXT = (
+    "its start was cancelled with Stop in the scan window; nothing was measured"
 )
 
 
@@ -374,8 +388,15 @@ class ScanItem(QtWidgets.QLabel):
 
         start_error = getattr(self.scan, "_last_start_error", None)
         if start_error is not None and not self.scan.logic.isRunning():
+            if (
+                bool(getattr(self.scan, "_start_cancel_requested", False))
+                and str(start_error) == SCAN_START_CANCELLED_ERROR
+            ):
+                raise QueueScanStartCancelledError(SCAN_START_CANCELLED_TEXT)
+            # The scan window's plain sentence when it has one.
             raise QueueItemRefusedError(
-                f"the scan could not be started: {start_error}"
+                getattr(self.scan, "_run_error_notice", None)
+                or f"the scan could not be started: {start_error}"
             )
 
         while self.scan.logic.isRunning():
@@ -448,8 +469,10 @@ class ScanItem(QtWidgets.QLabel):
         """Hide the window of a scan the queue started and that ended normally.
 
         Call on the GUI thread after the queue has finished this item, which
-        is after the scan's files are completely saved. The window is only
-        hidden: a double-click on the item shows it again with its plots.
+        is after the scan's outputs are finalized. The window is only hidden:
+        a double-click on the item shows it again with its plots. It stays
+        open when the run's data file was not saved (one warning line goes to
+        the scan-list log) and when the scan's own questionnaire is enabled.
         Returns whether the window was hidden.
         """
 
@@ -469,6 +492,22 @@ class ScanItem(QtWidgets.QLabel):
             scan, "_run_stop_reason", None
         ):
             # Failed or stopped: the window stays, so the reason is visible.
+            return False
+        if not bool(getattr(scan, "_saved_this_run", False)):
+            # The data file of this run was not written (or only a recovery
+            # file was): the window carries the notice, so it stays.
+            _tell_scan_list(
+                self,
+                f"The data of scan '{self.name}' was not saved normally, so "
+                "its window was left open; look there for the reason.",
+            )
+            return False
+        questionnaire = getattr(scan, "questionnaire_tab", None)
+        if bool(getattr(questionnaire, "enabled", False)) and not bool(
+            getattr(scan, "queue_questionnaire_active", False)
+        ):
+            # The scan's own questionnaire asked its questions during this
+            # run; the answers are given in this window.
             return False
         scan.hide()
         return True
@@ -1234,11 +1273,13 @@ class ScanListLogic(QtCore.QThread):
             start_ts = time.perf_counter()
             failed = False
             error_message = ""
+            cancelled_start = False
             self.sig_item_started.emit(w)
             try:
                 w.start_queue()
             except Exception as exc:
                 failed = True
+                cancelled_start = isinstance(exc, QueueScanStartCancelledError)
                 name = getattr(w, "name", None)
                 if name is None and hasattr(w, "text"):
                     name = w.text()
@@ -1246,28 +1287,25 @@ class ScanListLogic(QtCore.QThread):
                 print(f"[Queue] Item failed ({type(w).__name__}): {name}. Error: {exc}")
                 traceback.print_exc()
             finally:
-                stopped_by_hand = False
                 if isinstance(w, ScanItem):
                     run_error = getattr(w.scan, "_run_error_message", None)
                     if run_error:
                         failed = True
                         if error_message == "":
-                            error_message = str(run_error)
-                    # A scan the operator stopped in its own window is not a
-                    # failure for "Stop on failure": the queue goes on as
-                    # before (the queue's own stop button stops it anyway).
-                    # Only a start this run accepted counts, so a stop reason
-                    # left over from an earlier run of that window is ignored.
-                    stopped_by_hand = bool(
-                        getattr(w, "_scan_start_accepted", False)
-                    ) and (
-                        getattr(w.scan, "_run_stop_reason", None) == "user_stop"
-                    )
+                            # The scan window's plain sentence when it has one.
+                            error_message = str(
+                                getattr(w.scan, "_run_error_notice", None)
+                                or run_error
+                            )
+                # A start the operator cancelled with Stop in the scan window
+                # is the only failure that is exempt from "Stop on failure".
+                # A scan stopped by hand while it ran is a failure when it
+                # ends with a real error, and no failure when it does not.
                 self.queue_model.finish_current(
                     entry.entry_id,
                     failed=failed,
                     error_message=error_message,
-                    stops_run=not stopped_by_hand,
+                    stops_run=not cancelled_start,
                 )
                 # Keep existing behavior: completed/processed item moves to past.
                 self.sig_scan_done.emit(w)
@@ -1913,9 +1951,13 @@ class ScanList(QtWidgets.QWidget):
             "an item",
             "",
         )
-        cause = f" ({error})" if error else ""
+        if error[:1].isupper() and error.endswith("."):
+            # A full sentence of the scan window.
+            cause = f". {error}"
+        else:
+            cause = f" ({error})." if error else "."
         return (
-            f"Queue stopped: {name} failed{cause}. Fix it and start the queue "
+            f"Queue stopped: {name} failed{cause} Fix it and start the queue "
             f"again, or untick '{STOP_ON_FAILURE_LABEL}' to continue past "
             "failures."
         )

@@ -75,6 +75,7 @@ class _FakeQueuedScan:
         self.scan_state = "idle"
         self._run_error_message = None
         self._run_stop_reason = None
+        self._saved_this_run = False
         self.start_calls = 0
         self.hide_calls = 0
         self.lock_states = []
@@ -102,6 +103,8 @@ class _FakeQueuedScan:
             return False
         self.start_calls += 1
         self.logic.running = True
+        # The fake run "saves" its data file unless a test says otherwise.
+        self._saved_this_run = True
         return True
 
     def when_stop_clicked(self):
@@ -1191,6 +1194,19 @@ class ScanListLiveQueueIntegrationTests(unittest.TestCase):
         self.assertTrue(self.queue.insert_queue_item(scan_item))
         return scan_item
 
+    def _hold_in_preparation(self, scan_item):
+        """The scan accepts its start and stays in device preparation (as the
+        real scan window does) until the test sets ``scan_state`` to idle."""
+
+        scan = scan_item.scan
+
+        def accept_and_prepare():
+            scan.start_calls += 1
+            scan.scan_state = "preparing"
+            return True
+
+        scan.when_scan_clicked = accept_and_prepare
+
     def _wait_for_scan_start(self, scan_item):
         self._wait_until(
             lambda: scan_item.scan.start_calls == 1,
@@ -1271,26 +1287,162 @@ class ScanListLiveQueueIntegrationTests(unittest.TestCase):
         scan_item = self._queue_scan_item()
         following = self._item("following")
         self.assertTrue(self.queue.insert_queue_item(following))
+        self._hold_in_preparation(scan_item)
         self.queue.start_queue()
         self._wait_for_scan_start(scan_item)
 
-        # Stop pressed while the scan prepared its devices: the scan reports
-        # an error (as before), but the operator stopped it by hand.
+        # Stop pressed while the scan prepared its devices: the scan window
+        # reports an error (as before), but the operator cancelled the start.
         scan_item.scan._run_stop_reason = "user_stop"
+        scan_item.scan._start_cancel_requested = True
+        scan_item.scan._last_start_error = RuntimeError(
+            "scan start canceled before execution"
+        )
         scan_item.scan._run_error_message = (
             "Scan start failed: RuntimeError: scan start canceled before execution"
         )
-        scan_item.scan.logic.running = False
+        scan_item.scan.scan_state = "idle"
         with mock.patch("core.scanlist.traceback.print_exc"):
             self._wait_for_queue_completion()
+
+        self.assertEqual(scan_item.scan.hide_calls, 0)
+        entry = self.queue.queue_model.entry_for_item(scan_item)
+        self.assertIs(entry.state, QueueItemState.FAILED)
+        self.assertEqual(
+            entry.error_message,
+            "its start was cancelled with Stop in the scan window; nothing "
+            "was measured",
+        )
+        self.assertEqual(self.run_order, ["following"])
+        self.assertEqual(self.queue.queue_model.run_stop_reason, "completed")
+
+    def test_scan_stopped_by_hand_that_ends_with_an_error_stops_the_queue(self):
+        scan_item = self._queue_scan_item()
+        following = self._item("following")
+        self.assertTrue(self.queue.insert_queue_item(following))
+        self.queue.start_queue()
+        self._wait_for_scan_start(scan_item)
+
+        # Stop pressed in the scan window while it ran, then a real error
+        # (the devices could not be switched back from scan mode).
+        scan_item.scan._run_stop_reason = "user_stop"
+        scan_item.scan._run_error_message = (
+            "Equipment restart failed: RuntimeError: shutter did not answer"
+        )
+        scan_item.scan.logic.running = False
+        self._wait_for_queue_completion()
 
         self.assertEqual(scan_item.scan.hide_calls, 0)
         self.assertIs(
             self.queue.queue_model.entry_for_item(scan_item).state,
             QueueItemState.FAILED,
         )
+        self.assertEqual(self.run_order, [])
+        self.assertEqual(self._pending_names(), ["following"])
+        self.assertEqual(self.queue.queue_model.run_stop_reason, "item failed")
+        self.assertIn(
+            "Queue stopped: scan 'queued-scan' failed (Equipment restart "
+            "failed: RuntimeError: shutter did not answer). Fix it",
+            self._log_text(),
+        )
+
+    def test_start_with_a_real_error_stops_the_queue_also_after_stop_was_pressed(self):
+        scan_item = self._queue_scan_item()
+        following = self._item("following")
+        self.assertTrue(self.queue.insert_queue_item(following))
+        self._hold_in_preparation(scan_item)
+        self.queue.start_queue()
+        self._wait_for_scan_start(scan_item)
+
+        # Stop pressed during the preparation, which then failed by itself.
+        scan_item.scan._run_stop_reason = "user_stop"
+        scan_item.scan._start_cancel_requested = True
+        scan_item.scan._last_start_error = RuntimeError("lock-in did not answer")
+        scan_item.scan._run_error_message = (
+            "Scan preparation failed: RuntimeError: lock-in did not answer"
+        )
+        scan_item.scan.scan_state = "idle"
+        with mock.patch("core.scanlist.traceback.print_exc"):
+            self._wait_for_queue_completion()
+
+        entry = self.queue.queue_model.entry_for_item(scan_item)
+        self.assertIs(entry.state, QueueItemState.FAILED)
+        self.assertEqual(
+            entry.error_message,
+            "the scan could not be started: lock-in did not answer",
+        )
+        self.assertEqual(self.run_order, [])
+        self.assertEqual(self.queue.queue_model.run_stop_reason, "item failed")
+
+    def test_queue_lines_use_the_plain_sentence_of_the_scan_window(self):
+        scan_item = self._queue_scan_item()
+        following = self._item("following")
+        self.assertTrue(self.queue.insert_queue_item(following))
+        self.queue.start_queue()
+        self._wait_for_scan_start(scan_item)
+
+        scan_item.scan._run_error_message = (
+            "RuntimeError: operation=write; level=0; target_index=0; "
+            "channel=nidaq_0_AO0; value=0.5; cause=RuntimeError: device said no"
+        )
+        # The scan window's sentence for the same error (experience update
+        # part 1, scan window package); absent on older scan windows.
+        scan_item.scan._run_error_notice = (
+            "The scan stopped: writing nidaq_0_AO0 failed (device said no)."
+        )
+        scan_item.scan.logic.running = False
+        self._wait_for_queue_completion()
+
+        entry = self.queue.queue_model.entry_for_item(scan_item)
+        self.assertEqual(
+            entry.error_message,
+            "The scan stopped: writing nidaq_0_AO0 failed (device said no).",
+        )
+        self.assertEqual(
+            scan_item.toolTip(),
+            "Failed: The scan stopped: writing nidaq_0_AO0 failed (device said no).",
+        )
+        stop_lines = [
+            line for line in self._log_text().splitlines() if "Queue stopped" in line
+        ]
+        self.assertEqual(len(stop_lines), 1)
+        self.assertTrue(
+            stop_lines[0].endswith(
+                "Queue stopped: scan 'queued-scan' failed. The scan stopped: "
+                "writing nidaq_0_AO0 failed (device said no). Fix it and start "
+                "the queue again, or untick 'Stop on failure' to continue past "
+                "failures."
+            ),
+            stop_lines[0],
+        )
+        self.assertNotIn("operation=write", stop_lines[0])
+
+    def test_window_stays_and_one_line_is_written_when_the_data_was_not_saved(self):
+        scan_item = self._queue_scan_item()
+        following = self._item("following")
+        self.assertTrue(self.queue.insert_queue_item(following))
+        self.queue.start_queue()
+        self._wait_for_scan_start(scan_item)
+
+        # The scan ended without an error, but its data file was not written.
+        scan_item.scan._saved_this_run = False
+        scan_item.scan.logic.running = False
+        self._wait_for_queue_completion()
+
+        self.assertEqual(scan_item.scan.hide_calls, 0)
+        self.assertIs(
+            self.queue.queue_model.entry_for_item(scan_item).state,
+            QueueItemState.COMPLETED,
+        )
         self.assertEqual(self.run_order, ["following"])
-        self.assertEqual(self.queue.queue_model.run_stop_reason, "completed")
+        self.assertEqual(
+            self._log_text().count(
+                "[WARNING] The data of scan 'queued-scan' was not saved "
+                "normally, so its window was left open; look there for the "
+                "reason."
+            ),
+            1,
+        )
 
     def test_scan_that_did_not_start_stops_the_queue_despite_an_old_stop_mark(self):
         scan_item = self._queue_scan_item()

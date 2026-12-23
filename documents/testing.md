@@ -248,9 +248,14 @@ ending as failed with a plain reason, the window of a queue-started scan being
 hidden only after a normal end with saved files, and the plain sentences for
 refused scan-list actions. `tests.test_queue_experience` checks the same
 against the real scan-list window (its `.ui` file), a real scan window and the
-real channel service. `tests.test_zcore_channel_artificial_write` (Qt-free)
+real channel service; its `RealScansRunByTheQueueTests` run two short scans
+with the real scan engine and the real finalization on a fake channel service
+(a failed JSON write keeps the window open, a hand stop followed by a real
+error stops the queue, a cancelled start does not).
+`tests.test_zcore_channel_artificial_write` (no widgets)
 checks that the channel service reports the artificial channel's refusal of a
-write that is not a sweep point and does not record it. Not proven: how the tick box and the hidden and
+write that is not a sweep point and does not record it, and that Shift
+Compensation with an artificial source then writes no target correction. Not proven: how the tick box and the hidden and
 re-shown windows look on a Windows screen, and a queue run with real devices.
 
 Manager teardown and Main Window shutdown coverage is available independently with:

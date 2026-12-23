@@ -387,7 +387,7 @@ class LiveQueueModelTests(unittest.TestCase):
         self.assertFalse(self.model.failure_stop_pending)
 
     def test_failure_exempt_from_stop_on_failure_lets_the_run_continue(self):
-        # A scan the operator stopped by hand is passed with stops_run=False.
+        # A scan start the operator cancelled is passed with stops_run=False.
         first = self.model.add_pending("first")
         second = self.model.add_pending("second")
         self.assertTrue(self.model.begin_run())

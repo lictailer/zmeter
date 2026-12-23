@@ -323,7 +323,7 @@ class LiveQueueModel:
 
         A failed entry closes the run before the next claim when
         ``stop_on_failure`` is on at this moment. ``stops_run=False`` exempts
-        one failure from that rule (a scan the operator stopped by hand).
+        one failure from that rule (a scan start the operator cancelled).
         """
 
         with self._lock:
