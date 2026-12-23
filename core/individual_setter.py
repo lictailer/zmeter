@@ -1,5 +1,6 @@
 from .nested_menu import NestedMenu
 import copy
+import math
 import sys
 
 import numpy as np
@@ -11,6 +12,8 @@ from .widget_helpers import is_float
 
 class LinearSetting(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
+    # One plain sentence when a typed value was not taken over.
+    sig_message = QtCore.pyqtSignal(str)
 
     def __init__(self, info=None):
         super(LinearSetting, self).__init__()
@@ -32,63 +35,129 @@ class LinearSetting(QtWidgets.QWidget):
         self.info = info
         self.update_ui()
 
-    def when_start_editingFinished(self):
-        if not is_float(self.start_le.text()):
+    def _refuse(self, message):
+        """Keep the previous values, show them again, and say why."""
+        self._show_values()
+        self.sig_message.emit(message)
+
+    def _typed_number(self, box, label, nan_allowed=False):
+        """The number typed in ``box``, or None after refusing it.
+
+        Infinite values are refused.  ``nan`` is taken over where
+        ``nan_allowed`` is set: a NaN sweep tells the scan to leave the
+        channel alone.
+        """
+        text = box.text().strip()
+        if is_float(text):
+            number = float(text)
+            if math.isfinite(number) or (nan_allowed and math.isnan(number)):
+                return number
+        self._refuse(f"{label} must be a number; the previous value stays.")
+        return None
+
+    def _take_over(self, changes):
+        """Apply ``changes`` only when they give a sweep that can be built."""
+        candidate = {**self.info, **changes}
+        try:
+            destinations = np.linspace(
+                candidate['start'], candidate['end'], candidate['points']
+            )
+        except (ValueError, TypeError, MemoryError, OverflowError):
+            self._refuse(
+                f"A sweep with {float(candidate['points']):g} points cannot be built; "
+                "the previous values stay."
+            )
             return
-        self.info['start'] = float(self.start_le.text())
-        self.info['mid'] = (self.info['start']+self.info['end'])/2
-        self.info['span'] = self.info['end']-self.info['start']
-        self.info['step'] = self.info['span']/(self.info['points']-1)
-        self.update_ui()
+        self.info.update(changes)
+        self.info['destinations'] = destinations
+        self._show_values()
+        self.sig_info_changed.emit(self.info)
+
+    @staticmethod
+    def _step_for(span, points):
+        # One point has no step (the sweep is the start value only).
+        return span / (points - 1) if points > 1 else 0
+
+    def when_start_editingFinished(self):
+        start = self._typed_number(self.start_le, "Start", nan_allowed=True)
+        if start is None:
+            return
+        span = self.info['end'] - start
+        self._take_over({
+            'start': start,
+            'mid': (start + self.info['end']) / 2,
+            'span': span,
+            'step': self._step_for(span, self.info['points']),
+        })
 
     def when_end_editingFinished(self):
-        if not is_float(self.end_le.text()):
+        end = self._typed_number(self.end_le, "End", nan_allowed=True)
+        if end is None:
             return
-        self.info['end'] = float(self.end_le.text())
-        self.info['mid'] = (self.info['start']+self.info['end'])/2
-        self.info['span'] = self.info['end']-self.info['start']
-        self.info['step'] = self.info['span']/(self.info['points']-1)
-        self.update_ui()
+        span = end - self.info['start']
+        self._take_over({
+            'end': end,
+            'mid': (self.info['start'] + end) / 2,
+            'span': span,
+            'step': self._step_for(span, self.info['points']),
+        })
 
     def when_step_editingFinished(self):
-        if not is_float(self.step_le.text()):
+        step = self._typed_number(self.step_le, "Step")
+        if step is None:
             return
-        self.info['step'] = float(self.step_le.text())
-        self.info['points'] = round(self.info['span']/self.info['step']+1)
-        self.info['step'] = self.info['span']/(self.info['points']-1)
-        self.update_ui()
+        span = self.info['span']
+        if step == 0:
+            self._refuse("Step must not be 0; the previous value stays.")
+            return
+        if span == 0:
+            self._refuse(
+                "Step cannot be set while start and end are equal. "
+                "Change start or end, or set the number of points."
+            )
+            return
+        # The sign of the step follows start and end, so only its size counts.
+        ratio = abs(span / step)
+        if not math.isfinite(ratio) or round(ratio + 1) < 2:
+            self._refuse(
+                f"Step {step:g} does not fit between start and end (span {span:g}); "
+                "the previous value stays."
+            )
+            return
+        points = round(ratio + 1)
+        self._take_over({'points': points, 'step': self._step_for(span, points)})
 
     def when_mid_editingFinished(self):
-        if not is_float(self.mid_le.text()):
+        mid = self._typed_number(self.mid_le, "Mid", nan_allowed=True)
+        if mid is None:
             return
-        self.info['mid'] = float(self.mid_le.text())
-        self.info['start'] = self.info['mid']-self.info['span']/2
-        self.info['end'] = self.info['mid']+self.info['span']/2
-        self.update_ui()
+        self._take_over({
+            'mid': mid,
+            'start': mid - self.info['span'] / 2,
+            'end': mid + self.info['span'] / 2,
+        })
 
     def when_span_editingFinished(self):
-        if not is_float(self.span_le.text()):
+        span = self._typed_number(self.span_le, "Span", nan_allowed=True)
+        if span is None:
             return
-        self.info['span'] = float(self.span_le.text())
-        self.info['start'] = self.info['mid']-self.info['span']/2
-        self.info['end'] = self.info['mid']+self.info['span']/2
-        self.info['step'] = self.info['span']/(self.info['points']-1)
-        self.update_ui()
+        self._take_over({
+            'span': span,
+            'start': self.info['mid'] - span / 2,
+            'end': self.info['mid'] + span / 2,
+            'step': self._step_for(span, self.info['points']),
+        })
 
     def when_points_textEdited(self):
-        if not is_float(self.points_le.text()):
+        text = self.points_le.text().strip()
+        number = float(text) if is_float(text) else math.nan
+        if not math.isfinite(number) or number != int(number) or number < 1:
+            self._refuse("Points must be a whole number of 1 or more; the previous value stays.")
             return
-        num = int(self.points_le.text())
-        if num < 1:
-            return
-        self.info['points'] = num
-        if num != 1:
-            self.info['step'] = self.info['span']/(self.info['points']-1)
-        else:
-            self.info['step'] = 0
-        self.update_ui()
+        points = int(number)
+        self._take_over({'points': points, 'step': self._step_for(self.info['span'], points)})
 
-    def update_ui(self):
+    def _show_values(self):
         for w in self.widgets:
             w.blockSignals(True)
         self.start_le.setText(str(self.info['start']))
@@ -99,6 +168,9 @@ class LinearSetting(QtWidgets.QWidget):
         self.points_le.setText(str(self.info['points']))
         for w in self.widgets:
             w.blockSignals(False)
+
+    def update_ui(self):
+        self._show_values()
         self.info['destinations'] = np.linspace(self.info['start'], self.info['end'], self.info['points'])
         self.sig_info_changed.emit(self.info)
         # print(self.info['destinations'])
@@ -122,6 +194,8 @@ class LinearSetting(QtWidgets.QWidget):
 
 class ExplicitSetting(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
+    # One plain sentence when the typed list cannot be used.
+    sig_message = QtCore.pyqtSignal(str)
 
     def __init__(self, info=None):
         super(ExplicitSetting, self).__init__()
@@ -130,8 +204,12 @@ class ExplicitSetting(QtWidgets.QWidget):
             self.info = copy.deepcopy(ScanInfo['levels']['level0']['setters']['setter0']['explicit_setting'])
         else:
             self.info = info
+        # The entries of the unusable list that was last reported, so one bad
+        # list is reported once.
+        self._reported_entries = None
         self.update_ui()
         self.textEdit.textChanged.connect(self.when_explicit_input_changed)
+        self.textEdit.installEventFilter(self)
 
     def set_info(self, info):
         self.info = info
@@ -145,20 +223,62 @@ class ExplicitSetting(QtWidgets.QWidget):
         text = text[0:-2]
         self.textEdit.setText(text)
         self.textEdit.blockSignals(False)
+        self._reported_entries = None
+
+    @staticmethod
+    def _entries(text):
+        """The comma-separated entries of ``text`` without the blank ones."""
+        return [entry.strip() for entry in text.split(',') if entry.strip()]
+
+    @classmethod
+    def _parse(cls, text):
+        """The comma-separated numbers in ``text`` and None, or an empty array
+        and the first entry that is not a number (blank entries are skipped)."""
+        entries = cls._entries(text)
+        for entry in entries:
+            if not is_float(entry):
+                return np.array([]), entry
+        return np.array([float(entry) for entry in entries]), None
 
     def csv_text_to_array(self, text):
-        try:
-            f = list(filter(None, text.split(',')))
-            l = list(map(float, f))
-            return np.array(l)
-        except:
-            print(f"cannot convert {text} to numpy array")
-            return np.array([])
+        return self._parse(text)[0]
 
     def when_explicit_input_changed(self):
-        text = self.textEdit.toPlainText()
-        self.info = self.csv_text_to_array(text)
+        # Runs at every key press: the scan values follow the text at once,
+        # but nothing is said while the user is still typing.
+        self.info, bad_entry = self._parse(self.textEdit.toPlainText())
+        if bad_entry is None:
+            self._reported_entries = None
         self.sig_info_changed.emit(self.info)
+
+    def eventFilter(self, watched, event):
+        # Editing is finished when the box loses focus or Enter is pressed;
+        # the key itself still reaches the box.
+        if watched is self.textEdit:
+            kind = event.type()
+            if kind == QtCore.QEvent.Type.FocusOut:
+                if event.reason() != QtCore.Qt.FocusReason.PopupFocusReason:
+                    self._report_unusable_list()
+            elif kind == QtCore.QEvent.Type.KeyPress:
+                if (
+                    event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter)
+                    and not event.isAutoRepeat()
+                ):
+                    self._report_unusable_list()
+        return super().eventFilter(watched, event)
+
+    def _report_unusable_list(self):
+        """Say once, when editing is finished, that the typed list cannot be used."""
+        text = self.textEdit.toPlainText()
+        bad_entry = self._parse(text)[1]
+        entries = self._entries(text)
+        if bad_entry is None or entries == self._reported_entries:
+            return
+        self._reported_entries = entries
+        self.sig_message.emit(
+            f"'{bad_entry}' in the list of values is not a number, "
+            "so this setter has no points until it is corrected."
+        )
 
 
 # if __name__ == "__main__":
@@ -172,6 +292,8 @@ class ExplicitSetting(QtWidgets.QWidget):
 
 class IndividualSetter(QtWidgets.QWidget):
     sig_self_changed = QtCore.pyqtSignal(object)
+    # Passes on the sentences of its linear and explicit settings.
+    sig_message = QtCore.pyqtSignal(str)
 
     def __init__(self, info=None,setter_equipment_info=None,order=1):
         super(IndividualSetter, self).__init__()
@@ -191,6 +313,8 @@ class IndividualSetter(QtWidgets.QWidget):
         self.explicit_cb.stateChanged.connect(self.when_explicit_cb_state_changed)
         self.linear_setting.sig_info_changed.connect(self.when_linear_setting_changed)
         self.explicit_setting.sig_info_changed.connect(self.when_explicit_setting_changed)
+        self.linear_setting.sig_message.connect(self.sig_message)
+        self.explicit_setting.sig_message.connect(self.sig_message)
         self.nested_menu.sig_self_changed.connect(self.when_nested_men_changed)
         self.set_setter_equipment_info(self.equipment_info)
 
