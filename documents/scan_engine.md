@@ -51,7 +51,7 @@ For each invocation of a level:
 
 1. Execute `manual_set_before` in list order.
 2. For each target index, check pause/stop.
-3. Build the point payload, omit `NaN`, group by device, and write devices in parallel. Writes within one device remain in setter order. Virtual channels run after the channels they depend on: `compensated_source_*` after the plain writes to its devices, then `compensated_target_*`, so a target correction sees the source value written at this point (see [shift_compensation.md](shift_compensation.md)).
+3. Build the point payload, omit `NaN`, group by device, and write devices in parallel. Writes within one device remain in setter order. Virtual channels run after the channels they depend on: `compensated_source_*` after the plain writes to its devices, then `compensated_target_*` (and `artificial_channel` before both when they share a device), so a target correction sees the source value written at this point (see [shift_compensation.md](shift_compensation.md)).
 4. Decide from the write results whether the point is skipped: one of its writes was refused, by a limit or by the artificial channel (ADR 006 section 8).
 5. Apply `start_wait_time` once, before the first non-skipped read for this invocation.
 6. Apply `settle_time` when the level has direct getters.
@@ -101,7 +101,7 @@ What the operator sees:
 
 - **Before the start.** The Scan button counts the points outside a limit (`zcore/channels/skip_count.py`; no device is contacted) and asks Run anyway or Cancel. The queue asks once, at its start, for all its pending scans; nothing is asked while it runs. The count covers scan ranges, device limits and the Artificial Channel limits. Points of `compensated_target_*` channels are only counted in the end report, because their correction is known only during the scan. A start by another path (a restart, a queue item) does not ask.
 - **At the start.** One warning in the run log, and so in the saved `scan_log`, names every device channel the scan writes that has no scan range, for example `[ScanRange] No scan limit for nidaq_0_AO0, nidaq_0_AO1; these writes are not range-checked.` Artificial and compensated channels are followed to the channels behind them. It stays a warning permanently (owner's decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4 as amended): a refusal would force a new user to set ranges for every channel before a first scan.
-- **At the end.** `[Skipped points] <channel>: <n> point(s) not set, recorded as NaN; first <value>: <reason>` for each channel, and `[Manual set] <channel> = <value> was not set: <reason>` for a refused manual set before or after a level.
+- **At the end.** `[Skipped points] <channel>: <n> point(s) not set, recorded as NaN; first <value>: <reason>` for each channel (the artificial pair is one line, and a point of it counts once, as in the question before the start), and `[Manual set] <channel> = <value> was not set: <reason>` for a refused manual set before or after a level.
 
 Changing rejection or artificial-pair behavior requires focused tests for writes not performed, recursion choice, retained target/current state, `NaN` placement, force-stop propagation, and next-point recovery.
 

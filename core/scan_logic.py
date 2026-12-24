@@ -17,6 +17,7 @@ Key Features:
 import numpy as np
 from PyQt6 import QtCore, QtWidgets, uic
 import datetime
+import math
 import time
 import random
 from copy import deepcopy
@@ -127,8 +128,8 @@ AVERAGE_GETTER_REGEX = re.compile(r"^level(\d+)_average_(.+)$")
 
 @dataclass
 class RefusedPoints:
-    """The refused sweep points of one channel in one scan, with the first
-    refused value and its reason."""
+    """The refused sweep points of one channel (or of the artificial pair) in
+    one scan, with the first refused value and its reason."""
 
     value: object
     reason: str
@@ -690,17 +691,45 @@ class ScanLogic(QtCore.QThread):
 
     def _count_refused(self, level_index, results):
         """Count the refused writes of one point for the report at the end of
-        the scan. A target of the artificial pair that the level below still
-        completes is not final, so the points below count instead."""
+        the scan. The artificial pair is one target, as in the count before
+        the scan (``skip_count.py``): a point counts once, under both names. A
+        target that the level below still completes is not final, so the
+        points below count instead."""
+        counted = set()
         for result in results:
             if not result.refused:
                 continue
-            if result.refused_by_virtual and self._lower_level_completes_artificial_pair(level_index):
-                continue
+            names, value, points = result.channel, result.value, 1
+            pair = self._swept_pair(result.channel)
+            if pair:
+                if result.refused_by_virtual:
+                    if self._lower_level_completes_artificial_pair(level_index):
+                        continue
+                    points = self._pair_points_below(pair, level_index)
+                names, value = " and ".join(pair), f"{result.channel} = {result.value}"
             refused = self.refused_points.setdefault(
-                result.channel, RefusedPoints(value=result.value, reason=result.reason)
+                names, RefusedPoints(value=value, reason=result.reason)
             )
-            refused.count += 1
+            if names not in counted:
+                refused.count += points
+                counted.add(names)
+
+    def _swept_pair(self, channel):
+        """The channels of the artificial pair of ``channel`` that this scan
+        writes, or an empty tuple when it belongs to no pair."""
+        swept = {name for setters in self.level_setters for name in setters}
+        for group in self.channels.coupled_groups():
+            names = sorted(member.full for member in group)
+            if channel in names:
+                return tuple(name for name in names if name in swept)
+        return ()
+
+    def _pair_points_below(self, pair, level_index):
+        """How many points of the lowest level that writes the pair one point
+        of ``level_index`` stands for. The artificial channel refused it, so
+        the levels below are skipped."""
+        lowest = min(i for i, setters in enumerate(self.level_setters) if set(pair) & set(setters))
+        return math.prod(self.level_target_counts[lowest:level_index])
 
     def _lower_level_completes_artificial_pair(self, current_level):
         """True when this level writes one channel of the artificial pair and
