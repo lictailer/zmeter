@@ -11,7 +11,13 @@ import PyQt6.QtCore as QtCore
 import PyQt6.QtGui as QtGui
 from PyQt6 import uic
 
-from zcore.channels import WriteSource
+from zcore.channels import (
+    OUTSIDE_DEVICE_LIMIT,
+    OUTSIDE_SCAN_LIMIT,
+    WriteSource,
+    WriteStatus,
+)
+from zcore.results import DeviceOperationError
 
 from .scan import Scan, data_folder
 from .channel_check import (
@@ -29,6 +35,116 @@ from .nested_menu import NestedMenu
 from .queue_model import LiveQueueModel, QueueItemState
 from .setup_capture.queue_session import QueueQuestionnaireSession
 from .slack_notify import SLACK_NOTIFICATION_CHANNEL
+
+
+# The scan list refuses new work in exactly one situation today: after the
+# operator confirmed quitting (also while a close that did not finish waits to
+# be tried again). Devices can no longer be added or removed while ZMeter runs.
+CLOSING_TEXT = "ZMeter is closing (if it stays open, close it again)."
+STOP_ON_FAILURE_LABEL = "Stop on failure"
+
+
+class QueueItemRefusedError(RuntimeError):
+    """A queue item was not run, or its write was refused.
+
+    The message is one plain sentence part for the operator; it is shown
+    without the exception's class name.
+    """
+
+
+class QueueScanStartCancelledError(QueueItemRefusedError):
+    """The operator pressed Stop before a queued scan really started.
+
+    The item ends as failed (nothing was measured), but this is the
+    operator's own stop, not a failure for "Stop on failure".
+    """
+
+
+def queue_error_text(exc):
+    """The error text of a failed queue item, as the queue log shows it."""
+
+    if isinstance(exc, (QueueItemRefusedError, ScanListShutdownInProgressError)):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
+def manual_set_refusal_text(value, status, reason=""):
+    """Why a queue manual set was not written, in plain words.
+
+    ``status`` and ``reason`` are those of the channel service's
+    ``WriteResult`` (or the reason of a device's rejection).
+    """
+
+    reason = str(reason or "")
+    detail = reason.partition(": ")[2].strip()
+    if reason.startswith(OUTSIDE_SCAN_LIMIT):
+        allowed = detail[detail.find("[") :] if "[" in detail else ""
+        return f"value {value!r} is outside its scan range {allowed}".rstrip()
+    if reason.startswith(OUTSIDE_DEVICE_LIMIT):
+        text = "the device does not allow this value"
+        return f"{text}: {detail}" if detail else text
+    if reason.startswith("invalid value"):
+        text = "the device does not accept this value"
+        return f"{text}: {detail}" if detail else text
+    if "original_limit_exceeded" in reason:
+        return (
+            f"value {value!r} would move a channel behind the artificial "
+            "channel outside its limit"
+        )
+    if status is WriteStatus.ABORTED:
+        return "the write was stopped before it finished"
+    if status is WriteStatus.INCOMPLETE:
+        return (
+            "only part of the write was done; the Shift Compensation log "
+            "names the part that was refused"
+        )
+    return f"the value was not written ({reason})" if reason else "the value was not written"
+
+
+def device_rejection_text(exc):
+    """Plain text when a device rejected the value itself, else ``None``.
+
+    A device limit or a value of the wrong kind is a refusal. A timeout or a
+    device fault is an error and keeps its own text.
+    """
+
+    reason = str(getattr(getattr(exc, "result", None), "reason", "") or "")
+    if reason.startswith(OUTSIDE_DEVICE_LIMIT) or reason.startswith("invalid value"):
+        return manual_set_refusal_text(None, None, reason)
+    return None
+
+
+def _is_closing(scan_list):
+    """Whether ZMeter is closing, the one state in which the scan list
+    refuses new work (both of its seals mean that today)."""
+
+    return bool(getattr(scan_list, "_shutdown_sealed", False)) or bool(
+        getattr(scan_list, "_ui_sealed", False)
+    )
+
+
+def _tell_scan_list(item, message):
+    """Write one warning line in the scan list's log pane, next to the lists."""
+
+    scan_list = getattr(getattr(item, "main_window", None), "scanlist", None)
+    log_warning = getattr(scan_list, "_log_warning", None)
+    if callable(log_warning):
+        log_warning(message)
+
+
+SCAN_NOT_STARTED_TEXT = (
+    "the scan window did not start the scan; its log gives the reason"
+)
+NOT_DRAGGABLE_TEXT = (
+    "This queue item is running and cannot be dragged, copied or deleted. "
+    "Wait until it ends, or stop the queue."
+)
+# The error text of the scan window (core/scan.py) for a start the operator
+# cancelled with Stop while the devices were being prepared.
+SCAN_START_CANCELLED_ERROR = "scan start canceled before execution"
+SCAN_START_CANCELLED_TEXT = (
+    "its start was cancelled with Stop in the scan window; nothing was measured"
+)
 
 
 class ScanListShutdownTimeoutError(TimeoutError):
@@ -125,6 +241,8 @@ class ScanItem(QtWidgets.QLabel):
         self._queue_stop_requested = False
         self._scan_start_accepted = False
         self._scan_start_error = None
+        self._started_by_queue = False
+        self._drag_refusal_shown = False
         self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("border: 5px solid black;")
         self.info = copy.deepcopy(info)
@@ -182,18 +300,26 @@ class ScanItem(QtWidgets.QLabel):
             state.name.lower() if isinstance(state, QueueItemState) else "",
         )
 
+    def mousePressEvent(self, e):
+        self._drag_refusal_shown = False
+        super().mousePressEvent(e)
+
     def mouseMoveEvent(self, e):
-        if (
-            self.queue_cloneable()
-            and e.buttons() == QtCore.Qt.MouseButton.LeftButton
-        ):
-            drag = QtGui.QDrag(self)
-            mime = QtCore.QMimeData()
-            drag.setMimeData(mime)
-            pixmap = QtGui.QPixmap(self.size())
-            self.render(pixmap)
-            drag.setPixmap(pixmap)
-            drag.exec()
+        if e.buttons() != QtCore.Qt.MouseButton.LeftButton:
+            return
+        if not self.queue_cloneable():
+            # One line per press, not one per mouse move.
+            if not getattr(self, "_drag_refusal_shown", False):
+                self._drag_refusal_shown = True
+                _tell_scan_list(self, NOT_DRAGGABLE_TEXT)
+            return
+        drag = QtGui.QDrag(self)
+        mime = QtCore.QMimeData()
+        drag.setMimeData(mime)
+        pixmap = QtGui.QPixmap(self.size())
+        self.render(pixmap)
+        drag.setPixmap(pixmap)
+        drag.exec()
 
     def mouseDoubleClickEvent(self, e):
         self._show_and_focus_scan_window()
@@ -250,7 +376,7 @@ class ScanItem(QtWidgets.QLabel):
         if self._scan_start_error is not None:
             raise self._scan_start_error
         if not self._scan_start_accepted:
-            raise RuntimeError("queued scan was not accepted for startup")
+            raise QueueItemRefusedError(SCAN_NOT_STARTED_TEXT)
 
         # Preparation now runs on a bounded lifecycle worker. Keep this queue
         # item current until preparation either starts ScanLogic or rolls back.
@@ -262,7 +388,16 @@ class ScanItem(QtWidgets.QLabel):
 
         start_error = getattr(self.scan, "_last_start_error", None)
         if start_error is not None and not self.scan.logic.isRunning():
-            raise RuntimeError(f"queued scan preparation failed: {start_error}")
+            if (
+                bool(getattr(self.scan, "_start_cancel_requested", False))
+                and str(start_error) == SCAN_START_CANCELLED_ERROR
+            ):
+                raise QueueScanStartCancelledError(SCAN_START_CANCELLED_TEXT)
+            # The scan window's plain sentence when it has one.
+            raise QueueItemRefusedError(
+                getattr(self.scan, "_run_error_notice", None)
+                or f"the scan could not be started: {start_error}"
+            )
 
         while self.scan.logic.isRunning():
             QtCore.QThread.sleep(1)
@@ -275,19 +410,17 @@ class ScanItem(QtWidgets.QLabel):
     @QtCore.pyqtSlot()
     def _start_scan_from_queue(self):
         self.set_queue_state(QueueItemState.CURRENT)
+        self._started_by_queue = False
         # Scan-finished hooks see a queue run (Slack reports at the queue end).
         self.scan._queue_run = True
         scan_list = getattr(getattr(self, "main_window", None), "scanlist", None)
-        if bool(getattr(scan_list, "_shutdown_sealed", False)) or bool(
-            getattr(self.scan, "_shutdown_requested", False)
+        if (
+            bool(getattr(scan_list, "_shutdown_sealed", False))
+            or bool(getattr(self.scan, "_shutdown_requested", False))
+            or bool(getattr(scan_list, "ui_sealed", False))
         ):
             self._scan_start_error = ScanListShutdownInProgressError(
-                "scan start refused because scan-list shutdown is in progress"
-            )
-            return
-        if bool(getattr(scan_list, "ui_sealed", False)):
-            self._scan_start_error = RuntimeError(
-                "scan start refused while a runtime device mutation is pending"
+                f"the scan was not started: {CLOSING_TEXT}"
             )
             return
         if (
@@ -317,17 +450,67 @@ class ScanItem(QtWidgets.QLabel):
             if accepted is False:
                 if bool(getattr(self.scan, "_shutdown_requested", False)):
                     self._scan_start_error = ScanListShutdownInProgressError(
-                        "scan start refused because scan-list shutdown is in progress"
+                        f"the scan was not started: {CLOSING_TEXT}"
                     )
                 else:
-                    self._scan_start_error = RuntimeError(
-                        "queued scan was not accepted for startup"
+                    self._scan_start_error = QueueItemRefusedError(
+                        SCAN_NOT_STARTED_TEXT
                     )
                 return
             self._scan_start_accepted = True
+            # Only a scan the queue itself started may lose its window when
+            # it ends; a scan started by hand and adopted above keeps it.
+            self._started_by_queue = True
             self._apply_queue_stop_if_requested()
         except Exception as exc:
             self._scan_start_error = exc
+
+    def hide_window_after_queue_run(self):
+        """Hide the window of a scan the queue started and that ended normally.
+
+        Call on the GUI thread after the queue has finished this item, which
+        is after the scan's outputs are finalized. The window is only hidden:
+        a double-click on the item shows it again with its plots. It stays
+        open when the run's data file was not saved (one warning line goes to
+        the scan-list log) and when the scan's own questionnaire is enabled.
+        Returns whether the window was hidden.
+        """
+
+        started_by_queue = getattr(self, "_started_by_queue", False)
+        self._started_by_queue = False
+        if not started_by_queue:
+            return False
+        scan = self.scan
+        if (
+            scan.logic.isRunning()
+            or getattr(scan, "scan_state", "idle") != "idle"
+            or not bool(getattr(scan, "outputs_finalized", True))
+        ):
+            # A new run of this scan has begun in the meantime: leave it.
+            return False
+        if getattr(scan, "_run_error_message", None) or getattr(
+            scan, "_run_stop_reason", None
+        ):
+            # Failed or stopped: the window stays, so the reason is visible.
+            return False
+        if not bool(getattr(scan, "_saved_this_run", False)):
+            # The data file of this run was not written (or only a recovery
+            # file was): the window carries the notice, so it stays.
+            _tell_scan_list(
+                self,
+                f"The data of scan '{self.name}' was not saved normally, so "
+                "its window was left open; look there for the reason.",
+            )
+            return False
+        questionnaire = getattr(scan, "questionnaire_tab", None)
+        if bool(getattr(questionnaire, "enabled", False)) and not bool(
+            getattr(scan, "queue_questionnaire_active", False)
+        ):
+            # The scan's own questionnaire asked its questions during this
+            # run; the answers are given in this window.
+            return False
+        scan.hide()
+        return True
 
     @QtCore.pyqtSlot()
     def _request_stop_from_queue(self):
@@ -436,13 +619,29 @@ class ManualSetLogic(QtCore.QThread):
             self.sig_result.emit(self._result)
             return
         try:
-            self.main_window.write_info(
-                command.value, command.channel_name, source=WriteSource.QUEUE
+            # The channel service's own answer, not write_info's True/False:
+            # a refused write must end this item as failed, with the reason.
+            outcome = self.main_window.channel_service.write(
+                command.channel_name, command.value, WriteSource.QUEUE
             )
+        except DeviceOperationError as exc:
+            rejection = device_rejection_text(exc)
+            error = exc if rejection is None else QueueItemRefusedError(rejection)
+            self._result = ManualSetResult(command, error)
         except Exception as exc:
             self._result = ManualSetResult(command, exc)
         else:
-            self._result = ManualSetResult(command)
+            if outcome.written:
+                self._result = ManualSetResult(command)
+            else:
+                self._result = ManualSetResult(
+                    command,
+                    QueueItemRefusedError(
+                        manual_set_refusal_text(
+                            command.value, outcome.status, outcome.reason
+                        )
+                    ),
+                )
         self.sig_result.emit(self._result)
 
 
@@ -571,6 +770,12 @@ class ChannelFixDialog(QtWidgets.QDialog):
 
 
 class ManualSetItem(QtWidgets.QFrame):
+    EDIT_TOOLTIP = "Double-click to edit the value"
+    NOT_EDITABLE_TEXT = (
+        "This manual set is running or has already run, so its value cannot "
+        "be changed. Drag it into the Queue to get a copy you can edit."
+    )
+
     def __init__(self, channel_name, value, main_window=None):
         super().__init__()
         numeric_value = float(value)
@@ -586,6 +791,7 @@ class ManualSetItem(QtWidgets.QFrame):
         self._queue_state = None
         self._manual_operation_registered = False
         self._manual_start_error = None
+        self._drag_refusal_shown = False
         self.logic = ManualSetLogic(main_window=main_window)
 
         self.setObjectName("manualSetItemWidget")
@@ -611,7 +817,7 @@ class ManualSetItem(QtWidgets.QFrame):
         )
         self.channel_label.setToolTip(self.channel_name)
         self.value_label = QtWidgets.QLabel(self.value_text(), self)
-        self.value_label.setToolTip("Double-click to edit the committed value")
+        self.value_label.setToolTip(self.EDIT_TOOLTIP)
         layout.addWidget(self.channel_label)
         layout.addWidget(self.value_label)
 
@@ -652,6 +858,9 @@ class ManualSetItem(QtWidgets.QFrame):
             "queueState",
             state.name.lower() if isinstance(state, QueueItemState) else "",
         )
+        self.value_label.setToolTip(
+            self.EDIT_TOOLTIP if self.queue_editable() else self.NOT_EDITABLE_TEXT
+        )
 
     def text(self):
         return f"{self.channel_name}->{self.value_text()}"
@@ -686,6 +895,7 @@ class ManualSetItem(QtWidgets.QFrame):
 
     def _open_value_dialog(self):
         if not self.queue_editable():
+            _tell_scan_list(self, self.NOT_EDITABLE_TEXT)
             return
         dialog = ManualValueDialog(self._value, parent=self)
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
@@ -712,6 +922,7 @@ class ManualSetItem(QtWidgets.QFrame):
             return True
 
         if event.type() == QtCore.QEvent.Type.MouseButtonPress:
+            self._drag_refusal_shown = False
             if (
                 self.queue_cloneable()
                 and event.button() == QtCore.Qt.MouseButton.LeftButton
@@ -722,6 +933,15 @@ class ManualSetItem(QtWidgets.QFrame):
             return False
 
         if event.type() == QtCore.QEvent.Type.MouseMove:
+            if (
+                event.buttons() & QtCore.Qt.MouseButton.LeftButton
+                and not self._drag_refusal_shown
+                and not self.queue_cloneable()
+            ):
+                # One line per press, not one per mouse move.
+                self._drag_refusal_shown = True
+                _tell_scan_list(self, NOT_DRAGGABLE_TEXT)
+                return False
             if (
                 self.queue_cloneable()
                 and event.buttons() & QtCore.Qt.MouseButton.LeftButton
@@ -766,17 +986,12 @@ class ManualSetItem(QtWidgets.QFrame):
     @QtCore.pyqtSlot()
     def _start_manual_set_from_queue(self):
         scan_list = getattr(self.main_window, "scanlist", None)
-        if bool(getattr(scan_list, "_shutdown_sealed", False)):
-            scan_list._log_warning(
-                "Manual operation ignored: scan list is shutting down."
-            )
+        if bool(getattr(scan_list, "_shutdown_sealed", False)) or bool(
+            getattr(scan_list, "ui_sealed", False)
+        ):
+            scan_list._log_warning(f"Manual set not run: {CLOSING_TEXT}")
             self._manual_start_error = ScanListShutdownInProgressError(
-                "manual operation refused because scan-list shutdown is in progress"
-            )
-            return
-        if bool(getattr(scan_list, "ui_sealed", False)):
-            self._manual_start_error = RuntimeError(
-                "manual operation refused while a runtime device mutation is pending"
+                f"the manual set was not run: {CLOSING_TEXT}"
             )
             return
 
@@ -817,6 +1032,8 @@ class ScanListWidget(QtWidgets.QWidget):
         on_item_cloned=None,
         accept_scan_items=True,
         queue_owner=None,
+        on_refused=None,
+        list_name="This list",
     ):
         super().__init__()
         self.setAcceptDrops(True)
@@ -829,6 +1046,13 @@ class ScanListWidget(QtWidgets.QWidget):
         self.on_item_cloned = on_item_cloned
         self.accept_scan_items = accept_scan_items
         self.queue_owner = queue_owner
+        self.on_refused = on_refused
+        self.list_name = str(list_name)
+
+    def _refuse_drop(self, message):
+        """Tell the operator why a drop on this list did nothing."""
+        if callable(self.on_refused):
+            self.on_refused(message)
 
     def setter_equipment_info_updated(self, info):
         self.refresh_catalog(info, self.getter_equipment_info)
@@ -870,6 +1094,9 @@ class ScanListWidget(QtWidgets.QWidget):
                 break
         swap_originID = i
         if self_swap and (not self.allow_swap):
+            self._refuse_drop(
+                f"{self.list_name} keeps its order; items cannot be moved in it."
+            )
             return
 
         seperates = []
@@ -897,9 +1124,7 @@ class ScanListWidget(QtWidgets.QWidget):
                     drop_index=i,
                 )
             else:
-                if not self.allow_add:
-                    return
-                if isinstance(widget, ScanItem) and (not self.accept_scan_items):
+                if not self._drop_allowed(widget):
                     return
                 new_item = self.clone_supported_item(widget)
                 if new_item is None:
@@ -922,9 +1147,7 @@ class ScanListWidget(QtWidgets.QWidget):
             else:
                 self.layout.insertWidget(i, widget)
         else:
-            if not self.allow_add:
-                return
-            if isinstance(widget, ScanItem) and (not self.accept_scan_items):
+            if not self._drop_allowed(widget):
                 return
             if type(widget) == ScanItem:
                 new_item = self.clone_scan_item(widget)
@@ -940,6 +1163,22 @@ class ScanListWidget(QtWidgets.QWidget):
                 if callable(self.on_item_cloned):
                     self.on_item_cloned(new_item, self)
         e.accept()
+
+    def _drop_allowed(self, widget):
+        """Whether an item from another list may be dropped here; says why not."""
+        if not self.allow_add:
+            self._refuse_drop(
+                f"Nothing can be dropped into {self.list_name}: it only lists "
+                "the items the queue has finished."
+            )
+            return False
+        if isinstance(widget, ScanItem) and (not self.accept_scan_items):
+            self._refuse_drop(
+                f"{self.list_name} takes manual sets only. Drop a scan into "
+                "Availables or the Queue."
+            )
+            return False
+        return True
 
     def clone_supported_item(self, widget):
         if type(widget) == ScanItem:
@@ -1034,16 +1273,18 @@ class ScanListLogic(QtCore.QThread):
             start_ts = time.perf_counter()
             failed = False
             error_message = ""
+            cancelled_start = False
             self.sig_item_started.emit(w)
             try:
                 w.start_queue()
             except Exception as exc:
                 failed = True
+                cancelled_start = isinstance(exc, QueueScanStartCancelledError)
                 name = getattr(w, "name", None)
                 if name is None and hasattr(w, "text"):
                     name = w.text()
-                error_message = f"{type(exc).__name__}: {exc}"
-                print(f"[Queue] Skipping failed item ({type(w).__name__}): {name}. Error: {exc}")
+                error_message = queue_error_text(exc)
+                print(f"[Queue] Item failed ({type(w).__name__}): {name}. Error: {exc}")
                 traceback.print_exc()
             finally:
                 if isinstance(w, ScanItem):
@@ -1051,11 +1292,20 @@ class ScanListLogic(QtCore.QThread):
                     if run_error:
                         failed = True
                         if error_message == "":
-                            error_message = str(run_error)
+                            # The scan window's plain sentence when it has one.
+                            error_message = str(
+                                getattr(w.scan, "_run_error_notice", None)
+                                or run_error
+                            )
+                # A start the operator cancelled with Stop in the scan window
+                # is the only failure that is exempt from "Stop on failure".
+                # A scan stopped by hand while it ran is a failure when it
+                # ends with a real error, and no failure when it does not.
                 self.queue_model.finish_current(
                     entry.entry_id,
                     failed=failed,
                     error_message=error_message,
+                    stops_run=not cancelled_start,
                 )
                 # Keep existing behavior: completed/processed item moves to past.
                 self.sig_scan_done.emit(w)
@@ -1073,6 +1323,8 @@ class ScanListLogic(QtCore.QThread):
                 continue
             if self.stop_after_current:
                 continue
+            if self.queue_model.failure_stop_pending:
+                continue
             QtCore.QThread.sleep(2)
 
         stop_reason = self.queue_model.run_stop_reason or "completed"
@@ -1082,6 +1334,14 @@ class ScanListLogic(QtCore.QThread):
 class ScanList(QtWidgets.QWidget):
     NONBLOCKING_REMOVAL_COLLECTIONS = frozenset({"past", "available-template"})
     MAX_UI_LOG_LINES = 1000
+    RUNNING_ITEM_NOT_DELETED_TEXT = (
+        "The running queue item cannot be deleted. Stop the queue or wait "
+        "until the item ends."
+    )
+    QUEUE_NOT_RUNNING_TEXT = (
+        "Nothing to stop: the queue is not running. To stop a scan you "
+        "started by hand, press Stop in its own window."
+    )
     sig_info_changed = QtCore.pyqtSignal(object)
     start = QtCore.pyqtSignal(object)
     stop = QtCore.pyqtSignal(object)
@@ -1124,6 +1384,7 @@ class ScanList(QtWidgets.QWidget):
         self._ui_seal_widget_states = ()
         self._active_manual_operations = {}
         self._queue_activity_reservation = None
+        self._last_failed_queue_item = None
 
         self.logStatus_textEdit.setReadOnly(True)
         self.logStatus_textEdit.document().setMaximumBlockCount(self.MAX_UI_LOG_LINES)
@@ -1161,9 +1422,16 @@ class ScanList(QtWidgets.QWidget):
         self.list_manual = ScanListWidget(
             on_item_cloned=self.on_item_cloned_between_lists,
             accept_scan_items=False,
+            on_refused=self._log_warning,
+            list_name="The manual-set list",
         )
 
-        self.list_past = ScanListWidget(allow_swap=False, allow_add=False)
+        self.list_past = ScanListWidget(
+            allow_swap=False,
+            allow_add=False,
+            on_refused=self._log_warning,
+            list_name="Past Scans",
+        )
 
         self.scrollArea_available.setWidget(self.list_available)
         self.scrollArea_queue.setWidget(self.list_queue)
@@ -1181,6 +1449,14 @@ class ScanList(QtWidgets.QWidget):
             start_index + 1, self.queue_questionnaire_checkBox
         )
         self.queue_questionnaire_session = None
+        # "Stop on failure" is ticked at every program start and is not
+        # saved. The queue model holds the value the queue thread reads.
+        self.stop_on_failure_checkBox.setText(STOP_ON_FAILURE_LABEL)
+        self.stop_on_failure_checkBox.setChecked(True)
+        self.queue_model.set_stop_on_failure(True)
+        self.stop_on_failure_checkBox.toggled.connect(
+            self.queue_model.set_stop_on_failure
+        )
         self.start_pushButton.clicked.connect(self.start_queue)
         self.stop_pushButton.clicked.connect(self.stop_current_scan)
         self.stopAfter_pushButton.clicked.connect(self.stop_after_current_scan)
@@ -1235,13 +1511,8 @@ class ScanList(QtWidgets.QWidget):
 
         if not isinstance(item, (ScanItem, ManualSetItem)):
             return False
-        if bool(getattr(self, "_shutdown_sealed", False)):
-            self._log_warning("Queue add ignored: scan list is shutting down.")
-            return False
-        if bool(getattr(self, "_ui_sealed", False)):
-            self._log_warning(
-                "Queue add ignored: a runtime device mutation is pending."
-            )
+        if _is_closing(self):
+            self._log_warning(f"Item not added to the queue: {CLOSING_TEXT}")
             return False
 
         entry = None
@@ -1270,7 +1541,10 @@ class ScanList(QtWidgets.QWidget):
 
         entry = self.queue_model.entry_for_item(item)
         if entry is None or entry.state is not QueueItemState.PENDING:
-            self._log_warning("Current or completed queue items cannot be reordered.")
+            self._log_warning(
+                "The running queue item cannot be moved. Only items that "
+                "still wait in the queue can change their place."
+            )
             self._sync_queue_layout()
             return False
 
@@ -1293,13 +1567,8 @@ class ScanList(QtWidgets.QWidget):
         return True
 
     def start_scan(self, info):
-        if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_ui_sealed", False)
-        ):
-            if bool(getattr(self, "_ui_sealed", False)):
-                self._log_warning(
-                    "Scan start ignored: a runtime device mutation is pending."
-                )
+        if _is_closing(self):
+            self._log_warning(f"Scan not started: {CLOSING_TEXT}")
             return
         self.start.emit(info)
 
@@ -1414,25 +1683,26 @@ class ScanList(QtWidgets.QWidget):
         return tuple(failures)
 
     def start_queue(self):
-        if bool(getattr(self, "_shutdown_sealed", False)):
-            self._log_warning("Queue start ignored: scan list is shutting down.")
-            return
-        if bool(getattr(self, "_ui_sealed", False)):
-            self._log_warning(
-                "Queue start ignored: a runtime device mutation is pending."
-            )
+        if _is_closing(self):
+            self._log_warning(f"Queue not started: {CLOSING_TEXT}")
             return
         if self.logic.isRunning() or self.queue_model.is_run_active:
-            self._log_warning("Queue start ignored: queue is already running.")
+            self._log_warning(
+                "The queue is already running, so 'start' did nothing."
+            )
             return
         if self._queue_run_started and not self._queue_completion_delivered:
             self._log_warning(
-                "Queue start ignored: the prior queue completion is still being delivered."
+                "Queue not started: the last run is still finishing. "
+                "Press 'start' again in a moment."
             )
             return
         pending_count = self.queue_model.pending_count
         if pending_count == 0:
-            self._log_warning("Queue start ignored: queue is empty.")
+            self._log_warning(
+                "Queue not started: it is empty. Drag a scan or a manual set "
+                "into the Queue first."
+            )
             return
         problems = self._queue_start_problems()
         if problems:
@@ -1555,7 +1825,7 @@ class ScanList(QtWidgets.QWidget):
 
     def stop_current_scan(self):
         if not self.logic.isRunning() and not self.queue_model.is_run_active:
-            self._log_warning("Stop ignored: queue is not running.")
+            self._log_warning(self.QUEUE_NOT_RUNNING_TEXT)
             return
 
         self.logic.request_stop_now()
@@ -1571,9 +1841,10 @@ class ScanList(QtWidgets.QWidget):
             )
         elif isinstance(current_worker, ManualSetItem):
             self._log_warning(
-                "Stop requested during the current manual operation. The setter "
-                "will finish cooperatively; no pending item will start. Use the "
-                "device's existing Abort control when one is available."
+                "Stop requested. The manual set that runs now cannot be "
+                "interrupted from here: the queue stops when it ends and "
+                "starts no further item. To end it sooner, use the device's "
+                "own Abort button if it has one."
             )
         elif current_worker is not None:
             self._log_warning(
@@ -1585,9 +1856,15 @@ class ScanList(QtWidgets.QWidget):
 
     def stop_after_current_scan(self):
         if not self.logic.isRunning() and not self.queue_model.is_run_active:
-            self._log_warning("Stop-after ignored: queue is not running.")
+            self._log_warning(self.QUEUE_NOT_RUNNING_TEXT)
             return
-        self.logic.request_stop_after_current()
+        if self.queue_model.request_stop_after_current() is False:
+            # 'stop' was pressed before: that request wins.
+            self._log_warning(
+                "'stop' was already pressed: the queue stops as soon as the "
+                "current item ends."
+            )
+            return
         self._log_info("Queue will stop after the current item.")
 
     def check(self):
@@ -1603,11 +1880,14 @@ class ScanList(QtWidgets.QWidget):
             QueueItemState.FAILED,
         }:
             self._log_error(
-                "Queue item could not be moved to Past because its terminal "
-                "model state is missing."
+                "A finished queue item could not be moved to Past Scans "
+                "(internal error: the queue has no result for it)."
             )
             return
         w.set_queue_state(entry.state)
+        if entry.state is QueueItemState.FAILED and entry.error_message:
+            # The reason stays on the card, also after the log has scrolled.
+            w.setToolTip(f"Failed: {entry.error_message}")
         self.list_queue.layout.removeWidget(w)
         self.list_past.layout.addWidget(w)
         self._sync_queue_layout()
@@ -1627,6 +1907,17 @@ class ScanList(QtWidgets.QWidget):
 
         item_label = self.worker_display_name(worker)
         self._count_slack_queue_item(worker, failed)
+        if failed:
+            # on_queue_stopped names this item when the failure stops the run.
+            self._last_failed_queue_item = (
+                self.plain_item_name(worker),
+                error_message,
+            )
+        elif isinstance(worker, ScanItem):
+            # The scan's files are saved by now (the queue waits for that
+            # before it reports the item). A failed or stopped scan keeps its
+            # window; so does a scan that was started by hand.
+            worker.hide_window_after_queue_run()
         if failed:
             if error_message:
                 self._log_error(
@@ -1648,9 +1939,28 @@ class ScanList(QtWidgets.QWidget):
             self._log_warning("Queue stopped after current item.")
         elif reason == "stop_requested":
             self._log_warning("Queue stopped by stop request.")
+        elif reason == LiveQueueModel.STOP_ON_FAILURE_REASON:
+            self._log_error(self._stopped_on_failure_text())
         else:
             self._log_warning(f"Queue stopped: {reason}")
+        self._last_failed_queue_item = None
         self._send_slack_queue_end(reason)
+
+    def _stopped_on_failure_text(self):
+        name, error = getattr(self, "_last_failed_queue_item", None) or (
+            "an item",
+            "",
+        )
+        if error[:1].isupper() and error.endswith("."):
+            # A full sentence of the scan window.
+            cause = f". {error}"
+        else:
+            cause = f" ({error})." if error else "."
+        return (
+            f"Queue stopped: {name} failed{cause} Fix it and start the queue "
+            f"again, or untick '{STOP_ON_FAILURE_LABEL}' to continue past "
+            "failures."
+        )
 
     # Slack: the queue sends one message at its end.
 
@@ -1702,9 +2012,8 @@ class ScanList(QtWidgets.QWidget):
 
     def add_slack_notification_item(self):
         """Add a default_slack_notification manual set (a queue checkpoint)."""
-        if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_ui_sealed", False)
-        ):
+        if _is_closing(self):
+            self._log_warning(f"Item not added: {CLOSING_TEXT}")
             return
         item = ManualSetItem(
             SLACK_NOTIFICATION_CHANNEL, 1.0, main_window=self.main_window
@@ -1736,7 +2045,7 @@ class ScanList(QtWidgets.QWidget):
         entry = self.queue_model.entry_for_item(widget)
         if entry is not None:
             if entry.state is QueueItemState.CURRENT:
-                self._log_warning("The current queue item cannot be deleted.")
+                self._log_warning(self.RUNNING_ITEM_NOT_DELETED_TEXT)
                 self._sync_queue_layout()
                 return
             if entry.state is QueueItemState.PENDING:
@@ -1744,7 +2053,7 @@ class ScanList(QtWidgets.QWidget):
                 if cancelled is None:
                     # The queue thread may have claimed it between the lookup
                     # and cancellation attempt.
-                    self._log_warning("The current queue item cannot be deleted.")
+                    self._log_warning(self.RUNNING_ITEM_NOT_DELETED_TEXT)
                     self._sync_queue_layout()
                     return
                 widget.set_queue_state(QueueItemState.CANCELLED)
@@ -1781,9 +2090,7 @@ class ScanList(QtWidgets.QWidget):
         if bool(getattr(self, "_ui_sealed", False)):
             target_list.layout.removeWidget(item)
             item.deleteLater()
-            self._log_warning(
-                "Scan clone ignored: a runtime device mutation is pending."
-            )
+            self._log_warning(f"Item not copied: {CLOSING_TEXT}")
             return
         if bool(getattr(self, "_shutdown_sealed", False)):
             if isinstance(item, ScanItem):
@@ -1795,9 +2102,8 @@ class ScanList(QtWidgets.QWidget):
             self.handle_delete_request(w)
 
     def add_empty_scan_item(self):
-        if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_ui_sealed", False)
-        ):
+        if _is_closing(self):
+            self._log_warning(f"Scan not added: {CLOSING_TEXT}")
             return
         si = ScanItem(
             name="New Scan",
@@ -1810,21 +2116,22 @@ class ScanList(QtWidgets.QWidget):
         # self.available_info.append(si.info)
 
     def add_empty_manual_set_item(self):
-        if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_ui_sealed", False)
-        ):
+        if _is_closing(self):
+            self._log_warning(f"Item not added: {CLOSING_TEXT}")
             return
         item = ManualSetItem("default_wait", 0.0, main_window=self.main_window)
         self.list_manual.add_item(item)
 
     def add_manual_set_item_from_ui(self):
-        if bool(getattr(self, "_shutdown_sealed", False)) or bool(
-            getattr(self, "_ui_sealed", False)
-        ):
+        if _is_closing(self):
+            self._log_warning(f"Item not added: {CLOSING_TEXT}")
             return
         channel_name = str(getattr(self.manual_set_menu, "name", "")).strip()
         if channel_name in {"", "none", "void"}:
-            self._log_warning("Manual-set add ignored: no channel selected.")
+            self._log_warning(
+                "Manual set not added: choose its channel first "
+                "('Select channel')."
+            )
             return
         value = float(self.manual_set_value_spinbox.value())
         item = ManualSetItem(channel_name, value, main_window=self.main_window)
@@ -1852,7 +2159,7 @@ class ScanList(QtWidgets.QWidget):
         """Save the queue's scan settings and manual sets, in order, to a new folder."""
         entries = self.queue_model.ordered_queue_entries()
         if not entries:
-            self._log_warning("Queue save ignored: the queue is empty.")
+            self._log_warning("Queue not saved: the queue is empty.")
             return None
         items = []
         for entry in entries:
@@ -1860,7 +2167,8 @@ class ScanList(QtWidgets.QWidget):
             if isinstance(item, ScanItem):
                 if item.scan.scan_state != "idle":
                     self._log_warning(
-                        f"Queue save ignored: scan '{item.name}' is running."
+                        f"Queue not saved: scan '{item.name}' is running. "
+                        "Save again when it has ended."
                     )
                     return None
                 items.append({"scan": item.scan.setting_payload()})
@@ -1876,6 +2184,12 @@ class ScanList(QtWidgets.QWidget):
         try:
             saved_folder = save_queue(folder, items)
         except Exception as exc:
+            if isinstance(exc, FileExistsError) and os.path.exists(folder):
+                self._log_warning(
+                    f"Queue not saved: '{folder}' already exists. Choose a "
+                    "new folder name; a saved queue is never overwritten."
+                )
+                return None
             self._log_error(f"Queue save failed: {type(exc).__name__}: {exc}")
             return None
         self._log_info(f"Queue saved: {saved_folder} ({len(items)} items).")
@@ -1939,7 +2253,9 @@ class ScanList(QtWidgets.QWidget):
             if entry.state is QueueItemState.PENDING
         ]
         if not pending:
-            self._log_warning("Queue clear ignored: no pending items.")
+            self._log_warning(
+                "Nothing to clear: no item is waiting in the queue."
+            )
             return 0
         answer = QtWidgets.QMessageBox.question(
             self,
@@ -2011,6 +2327,15 @@ class ScanList(QtWidgets.QWidget):
             raise
         item.scan.emit()
         return item
+
+    @staticmethod
+    def plain_item_name(worker):
+        """A queue item as a sentence names it: scan 'map1', 'set gate_V'."""
+        if isinstance(worker, ScanItem):
+            return f"scan '{worker.name}'"
+        if isinstance(worker, ManualSetItem):
+            return f"'set {worker.channel_name}'"
+        return "an item"
 
     def worker_display_name(self, worker):
         if isinstance(worker, ScanItem):

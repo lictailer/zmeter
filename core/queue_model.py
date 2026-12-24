@@ -38,16 +38,25 @@ class LiveQueueModel:
     empty claim are visible to that run; entries added after the empty claim
     remain pending for the next explicit run. Terminal entries stay available
     for UI history until :meth:`forget_terminal` is called.
+
+    ``stop_on_failure`` (on by default) closes the run after an item that
+    finishes as failed: the items after it stay pending for the next run.
+    The value at the moment the item finishes counts. A stop the operator
+    asked for keeps its own stop reason.
     """
 
     COMPLETED_REASON = "completed"
     STOP_REQUESTED_REASON = "stop_requested"
     STOP_AFTER_CURRENT_REASON = "stop_after_current"
+    # Read as plain words where a stop reason is shown as it is (the Slack
+    # queue message prints an unknown reason in brackets).
+    STOP_ON_FAILURE_REASON = "item failed"
     _STOP_REASONS = frozenset(
         {
             COMPLETED_REASON,
             STOP_REQUESTED_REASON,
             STOP_AFTER_CURRENT_REASON,
+            STOP_ON_FAILURE_REASON,
         }
     )
     _TERMINAL_STATES = frozenset(
@@ -68,6 +77,8 @@ class LiveQueueModel:
         self._run_active = False
         self._stop_now_requested = False
         self._stop_after_current_requested = False
+        self._stop_on_failure = True
+        self._failure_stop_pending = False
         self._claimed_in_run = 0
         self._run_stop_reason: str | None = None
 
@@ -188,6 +199,29 @@ class LiveQueueModel:
             self._assert_invariants_locked()
             return self._run_stop_reason
 
+    @property
+    def stop_on_failure(self) -> bool:
+        with self._lock:
+            return self._stop_on_failure
+
+    def set_stop_on_failure(self, enabled: bool) -> None:
+        """Choose whether a failed item closes the run; allowed at any time.
+
+        It applies to items that finish after the call. A stop that a failed
+        item has already caused is not taken back.
+        """
+
+        with self._lock:
+            self._stop_on_failure = bool(enabled)
+
+    @property
+    def failure_stop_pending(self) -> bool:
+        """Whether a failed item will close the run before the next claim."""
+
+        with self._lock:
+            self._assert_invariants_locked()
+            return self._failure_stop_pending
+
     def begin_run(self) -> bool:
         """Begin a run when pending work exists, resetting prior run controls."""
 
@@ -202,6 +236,7 @@ class LiveQueueModel:
 
             self._stop_now_requested = False
             self._stop_after_current_requested = False
+            self._failure_stop_pending = False
             self._claimed_in_run = 0
             self._run_stop_reason = None
             if not self._pending_ids:
@@ -253,6 +288,12 @@ class LiveQueueModel:
                 self._close_run_locked(self.STOP_AFTER_CURRENT_REASON)
                 self._assert_invariants_locked()
                 return None
+            if self._failure_stop_pending and self._pending_ids:
+                # Nothing left to protect when the failed item was the last
+                # one: that run simply completed.
+                self._close_run_locked(self.STOP_ON_FAILURE_REASON)
+                self._assert_invariants_locked()
+                return None
             if not self._pending_ids:
                 self._close_run_locked(self.COMPLETED_REASON)
                 self._assert_invariants_locked()
@@ -276,8 +317,14 @@ class LiveQueueModel:
         entry_id: int,
         failed: bool = False,
         error_message: str = "",
+        stops_run: bool = True,
     ) -> QueueEntry:
-        """Move the exact current entry to a completed or failed state."""
+        """Move the exact current entry to a completed or failed state.
+
+        A failed entry closes the run before the next claim when
+        ``stop_on_failure`` is on at this moment. ``stops_run=False`` exempts
+        one failure from that rule (a scan start the operator cancelled).
+        """
 
         with self._lock:
             self._assert_invariants_locked()
@@ -308,6 +355,8 @@ class LiveQueueModel:
             )
             entry.error_message = normalized_error if failed else ""
             self._current_id = None
+            if failed and stops_run and self._stop_on_failure:
+                self._failure_stop_pending = True
             self._assert_invariants_locked()
             return entry
 
@@ -479,6 +528,7 @@ class LiveQueueModel:
         self._run_active = False
         self._stop_now_requested = False
         self._stop_after_current_requested = False
+        self._failure_stop_pending = False
         self._claimed_in_run = 0
         self._run_stop_reason = reason
 
@@ -566,7 +616,11 @@ class LiveQueueModel:
                 raise QueueModelInvariantError(
                     "inactive queue cannot retain a current entry"
                 )
-            if self._stop_now_requested or self._stop_after_current_requested:
+            if (
+                self._stop_now_requested
+                or self._stop_after_current_requested
+                or self._failure_stop_pending
+            ):
                 raise QueueModelInvariantError(
                     "inactive queue cannot retain stop-request flags"
                 )

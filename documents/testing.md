@@ -230,6 +230,7 @@ python -B -m unittest -v tests.test_scan_copy_keeps_settings
 ```powershell
 python -B -m unittest tests.test_queue_model -v
 python -B -m unittest -v tests.test_manual_set_item tests.test_scan_queue_configuration_lock tests.test_scanlist_live_queue tests.test_scan_regression tests.test_scanlist_shutdown tests.test_scan_catalog_consumers tests.test_mainwindow_shutdown
+python -B -m unittest -v tests.test_queue_experience tests.test_zcore_channel_artificial_write
 ```
 
 These hardware-independent tests use deterministic barriers, fake setters, and
@@ -239,6 +240,23 @@ preserved pending work after Stop, per-item manual-set thread affinity and GUI
 responsiveness, sequential completion, and the single outer queue activity
 lease. They must not import OptiCool or another vendor runtime, invent a device
 timeout, or hard-terminate a `QThread`.
+
+They also cover the queue rules of the experience update: "Stop on failure"
+(on by default, the value at the moment of the failure counts, later items stay
+pending, a stop by hand keeps its own handling), a refused queue manual set
+ending as failed with a plain reason, the window of a queue-started scan being
+hidden only after a normal end with saved files, and the plain sentences for
+refused scan-list actions. `tests.test_queue_experience` checks the same
+against the real scan-list window (its `.ui` file), a real scan window and the
+real channel service; its `RealScansRunByTheQueueTests` run two short scans
+with the real scan engine and the real finalization on a fake channel service
+(a failed JSON write keeps the window open, a hand stop followed by a real
+error stops the queue, a cancelled start does not).
+`tests.test_zcore_channel_artificial_write` (no widgets)
+checks that the channel service reports the artificial channel's refusal of a
+write that is not a sweep point and does not record it, and that Shift
+Compensation with an artificial source then writes no target correction. Not proven: how the tick box and the hidden and
+re-shown windows look on a Windows screen, and a queue run with real devices.
 
 Manager teardown and Main Window shutdown coverage is available independently with:
 
