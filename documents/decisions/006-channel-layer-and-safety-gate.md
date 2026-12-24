@@ -305,7 +305,8 @@ would disappear.
 The windows that list channels (scan list, menus, device buttons, command
 router; `core/catalog_view.py`) take part in the replacement through the
 `CatalogConsumer` interface: when one of them fails, all go back to the
-previous catalog. A bus event cannot do this, because a failing subscriber
+previous catalog, and a Shift Compensation mapping that the new catalog had
+switched off is active again. A bus event cannot do this, because a failing subscriber
 never reaches the publisher. `CatalogChanged` on the bus tells everyone else
 once the replacement is final.
 

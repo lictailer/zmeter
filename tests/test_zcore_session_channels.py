@@ -193,6 +193,18 @@ class ReplacementTests(SessionChannelsTestCase):
         self.channels.refresh()
         self.assertEqual(len(raised), 1)
 
+    def test_a_failing_clean_up_keeps_the_new_catalog(self):
+        lines = []
+        self.channels.log = lambda level, message: lines.append((level, message))
+        self.host.devices["c"] = FakeDevice()
+        self.consumer.fail = "finish"
+        staged = self.channels.refresh()
+        self.assertIs(self.channels.catalog, staged)
+        self.assertIn("c", staged.equipment)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual([level for level, _message in lines], ["ERROR"])
+        self.assertIn("finish failed", lines[0][1])
+
 
 class VirtualChannelTests(SessionChannelsTestCase):
     def test_artificial_writes_reach_the_devices_with_the_scan_range(self):
@@ -245,6 +257,21 @@ class VirtualChannelTests(SessionChannelsTestCase):
         self.channels.refresh()
         self.assertFalse(logic.get(mapping_id).active)
         self.assertNotIn("compensated_target", self.channels.catalog.setter_channels)
+        # Its compensated channels are unknown now, not a call without end.
+        with self.assertRaises(KeyError):
+            self.channels.service.write("compensated_target_b_A", 1.0)
+
+    def test_a_failing_window_leaves_the_mapping_active(self):
+        logic, mapping_id = self.compensation()
+        self.channels.change_compensation(lambda: logic.activate(mapping_id))
+        self.host.setter_filters["b"] = ("B",)
+        self.consumer.fail = "install"
+        with self.assertRaisesRegex(RuntimeError, "install failed"):
+            self.channels.refresh()
+        self.assertTrue(logic.get(mapping_id).active)
+        self.assertIn("compensated_target", self.channels.catalog.setter_channels)
+        self.assertTrue(self.channels.service.write("compensated_target_b_A", 1.0).written)
+        self.assertEqual(self.host.devices["b"].values, {"A": 1.0})
 
 
 class SessionAfterEnterTests(unittest.TestCase):

@@ -40,7 +40,7 @@ from zcore.device_config import (
     SearchResult,
     load_device_config,
 )
-from zcore.session import DeviceStatus
+from zcore.session import DeviceStatus, SessionError
 from zui.device_manager import window as window_module
 from zui.device_manager.add_dialog import AddDeviceDialog
 from zui.device_manager.window import CANCEL, EMPTY, IMPORT, PREVIOUS, SAVE, YES
@@ -1187,6 +1187,31 @@ class AddAfterEnterTests(AfterEnterTestCase):
         finally:
             main.start_equipments(["sim"])
         np.testing.assert_allclose(logic.level_data_arrays[0][0], [0.0, 1.0, 2.0], atol=0.05)
+
+    def test_a_failed_save_is_reported_and_the_next_change_saves(self):
+        self.entered()
+        with mock.patch.object(self.session, "save", side_effect=OSError("disk full")):
+            self.assertIsNotNone(self.window.add("sim_device", name="sim", address="SIM::A"))
+        lines = "\n".join(str(line) for line in self.window.log_lines())
+        self.assertIn("disk full", lines)
+        self.assertIn("missing at the next start", lines)
+        self.assertEqual(self.saved_names(), ["mock_device_0"])
+        self.assertTrue(self.session.dirty)
+        self.assertIsNotNone(self.window.add("sim_device", name="sim2", address="SIM::B"))
+        self.assertEqual(self.saved_names(), ["mock_device_0", "sim", "sim2"])
+
+    def test_scan_settings_stay_when_neither_saving_nor_undoing_works(self):
+        main = self.entered()
+        with (
+            mock.patch.object(self.session, "save", side_effect=OSError("disk full")),
+            mock.patch.object(
+                self.session, "set_scan_settings", side_effect=[None, SessionError("a window failed")]
+            ),
+        ):
+            error = main.apply_session_scan_settings("mock_device_0", {}, None)
+        self.assertIn("disk full", error)
+        self.app.processEvents()
+        self.assertIn("could not be put back", main.scan_range_window.log_plainTextEdit.toPlainText())
 
     def test_nothing_is_added_while_a_scan_runs(self):
         main = self.entered()

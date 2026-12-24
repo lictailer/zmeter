@@ -139,7 +139,8 @@ class DeviceCatalogSnapshot:
     The contained mappings are copied and recursively made read-only. Bound
     methods and device instances intentionally retain their identities so scan
     and router calls reach the manager-owned objects represented by this exact
-    snapshot.
+    snapshot. ``setter_callables`` and ``getter_callables`` hold no virtual
+    channels: the channel service reaches those through their providers.
     """
 
     profile_name: str
