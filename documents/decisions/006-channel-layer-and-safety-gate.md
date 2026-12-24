@@ -5,6 +5,7 @@
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 003's transition interfaces, see "Relation to earlier ADRs")
 - Amended 2026-12-23: a missing scan limit stays a warning only, permanently (decision 9, check 4)
+- Amended 2026-12-24 (phase 2 PRs 14 and 15): `depends_on` holds full names, the source `window`, and the pair rules of sections 7 and 8
 
 ## Context
 
@@ -91,8 +92,10 @@ for a refusal.
 
 Every write names its source: `scan` (sweep points and writes before or after a
 level), `queue` (queue manual set), `router` (device command router, used by
-coordinators such as autofocus), `panel` (a device panel) and `bench` (an agent
-bench session, reserved; see `documents/hardware_safety.md`). Call 3 records
+coordinators such as autofocus), `panel` (a device panel), `window` (a one-off
+set in a ZMeter window, today "Set Value" of the Artificial Channel window; it
+passes the same checks as `queue`) and `bench` (an agent bench session,
+reserved; see `documents/hardware_safety.md`). Call 3 records
 the source on every write and in the `WriteResult`; nothing depends on it until
 the safety gate (PR 16). Declarative devices receive the source in their Runner
 events.
@@ -152,20 +155,38 @@ The service reaches channels through providers, selected by device name:
 
 ### 7. Virtual channels
 
-A virtual channel has a `spec`, `depends_on: tuple[ChannelId, ...]`,
+A virtual channel has a `spec`, `depends_on: tuple[str, ...]` (full names,
+because the device of a configured name may not be in the device list),
 `read(ctx)` and `write(value, ctx) -> WriteResult`. `ctx` reads and writes only
 the declared dependencies, and only through the service, so those writes pass
 the same checks as any other write. A refusal of a dependency write is the
-refusal of the virtual write.
+refusal of the virtual write, with the reason of the dependency.
+
+The service orders a batch by dependency: a group with virtual channels runs
+after the groups of the same point that hold a device it uses, directly or
+through another virtual channel. Two virtual groups that use the same device
+run one after the other: the artificial channel, then the compensated source,
+then the compensated target. Other groups run in parallel as before. So two
+groups that run at the same time never share a device.
+A refused dependency write takes precedence over a partly done compound write:
+a compensated write whose correction a limit refused is `refused` with the
+reason of that channel (the source has moved), and `incomplete` stays for a
+part that was skipped or stopped for another reason.
 
 - The artificial channel is wrapped, not rewritten (PR 14): the coordinate
   transform and the ramp stay line for line, the three Qt signals become
   EventBus events, and `core/artificial_channel_logic.py` shrinks to a Qt
   adapter for the 2D window. The limits of the two original channels stay as
-  the virtual channel's own limit.
+  the virtual channel's own limit. The two artificial channels are one coupled
+  target: when one point writes both, the last write decides whether the
+  target was reached. Sweep-point writes are recorded in the value record since
+  PR 14 (before, only one-off writes were), so Shift Compensation with an
+  artificial source reads the source again after a sweep moved it.
 - Shift Compensation (PR 15): each `compensated_target_*` channel names its
   source in `depends_on`; the service derives the write order from the
-  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted.
+  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted. Plain writes to
+  devices that a compensated channel does not use now run in parallel with it
+  (before, every plain write ran first).
 - Averaged readouts are not virtual channels; they stay in the scan engine.
 
 ### 8. When a scan skips the readouts of a point (call 3)
@@ -198,6 +219,13 @@ artificial channel, PR 16 for limits): the readouts of a point are NaN exactly
 when a write of that point, or a dependency write of it, was refused. That
 ends the two consequences above. It is a behavior change and is listed for the
 bench check after call 4.
+
+Rules for the artificial channel since PR 14: when it refuses its target, the
+readouts of that point are NaN and the lower levels are skipped, unless the
+level below writes the other channel of the pair. In that case the lower level
+runs, and its points stay NaN until one of its writes completes the pair. A
+scan-range or device-limit refusal of an original channel makes the point NaN
+but does not skip the lower levels, as before.
 
 ### 9. Safety gate (call 4, PR 16)
 

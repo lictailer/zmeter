@@ -27,14 +27,11 @@ class _Catalog:
                 "a": lambda value: self._set("dev_a", value),
                 "b": lambda value: self._set("dev_b", value),
             },
-            "compensated_target": {"dev_b": lambda value: self._compensated(value)},
             "default": {"wait": lambda value: self.calls.append(("default_wait", value))},
         }
         self.getters = {
             "dev": {"a": lambda: self._get("dev_a"), "c": lambda: 7.0},
-            "compensated_target": {"dev_b": lambda: self._get("dev_b")},
         }
-        self.compensated_result = None
 
     def _set(self, channel, value):
         self.calls.append((channel, value))
@@ -45,18 +42,10 @@ class _Catalog:
         self.calls.append((channel, "read"))
         return self.values[channel]
 
-    def _compensated(self, value):
-        self.calls.append(("compensated_target_dev_b", value))
-        return self.compensated_result
-
 
 def _service(catalog, limits=None, log=None):
     return ChannelService(
-        LegacyProvider(
-            lambda: catalog.setters,
-            lambda: catalog.getters,
-            incomplete_on_false=("compensated_source", "compensated_target"),
-        ),
+        LegacyProvider(lambda: catalog.setters, lambda: catalog.getters),
         scan_limits=lambda: {} if limits is None else limits,
         on_scan_limit_refusal=None if log is None else log.append,
     )
@@ -116,16 +105,6 @@ class WriteTests(unittest.TestCase):
             caught.exception.args[0],
             "Variable 'z' not found in equipment 'dev'. Check your channel name 'dev_z'.",
         )
-
-    def test_partial_compensated_write_is_incomplete_and_not_recorded(self):
-        self.catalog.compensated_result = False
-        result = self.service.write("compensated_target_dev_b", 0.1)
-        self.assertIs(result.status, WriteStatus.INCOMPLETE)
-        self.assertFalse(result.written)
-        self.assertIsNone(self.service.record.latest("compensated_target_dev_b"))
-        self.assertFalse(self.service.consume_scan_limit_refusal())
-        self.catalog.compensated_result = None
-        self.assertTrue(self.service.write("compensated_target_dev_b", 0.1).written)
 
     def test_a_device_setter_returning_false_is_still_written(self):
         self.catalog.setters["dev"]["a"] = lambda value: False
@@ -199,7 +178,7 @@ class LegacyProviderTests(unittest.TestCase):
     def test_devices_and_specs(self):
         catalog = _Catalog()
         provider = LegacyProvider(lambda: catalog.setters, lambda: catalog.getters)
-        self.assertEqual(provider.devices(), ("dev", "compensated_target", "default"))
+        self.assertEqual(provider.devices(), ("dev", "default"))
         specs = {spec.id.full: spec for spec in provider.specs()}
         self.assertIs(specs["dev_a"].access, Access.READ_WRITE)
         self.assertIs(specs["dev_b"].access, Access.WRITE)

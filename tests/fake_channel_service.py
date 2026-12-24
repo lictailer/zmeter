@@ -11,10 +11,36 @@ value record are the service's own.
 from __future__ import annotations
 
 from zcore.channels import WriteResult, WriteSource
-from zcore.channels.providers import ArtificialScanProvider
+from zcore.channels.artificial import artificial_provider
 from zcore.channels.service import ChannelService, is_nan
+from zcore.channels.shift_compensation.logic import compensation_providers
 
-COMPENSATED_GROUPS = ("compensated_source", "compensated_target")
+
+class FakeArtificialPair:
+    """The part of ``ArtificialChannelPair`` the channel service uses, without
+    a transform: ``refuse(name, value)`` True refuses a value."""
+
+    artificial_channels = ("n", "E")
+    original_channels = ()
+
+    def __init__(self, refuse=None):
+        self._refuse = refuse
+        self.calls = []
+        self.values = dict.fromkeys(self.artificial_channels, 0.0)
+        self.answer = {}
+
+    def set_channel_value(self, name, value, is_scan_write=False, ctx=None):
+        self.calls.append((name, value, is_scan_write))
+        if self._refuse is not None and self._refuse(name, value):
+            return {"skipped": True, "reason": "original_limit_exceeded"}
+        self.values[name] = value
+        return {"skipped": False, **self.answer}
+
+    def read_channel_value(self, name):
+        return self.values[name]
+
+    def forget_pending_target(self):
+        pass
 
 
 class _FunctionProvider:
@@ -37,7 +63,7 @@ class _FunctionProvider:
     def write(self, device, name, value, full, source=WriteSource.SCAN):
         if self._write is None:
             raise AssertionError(f"unexpected write {full}={value!r}")
-        return self._write(value, full) is not False
+        self._write(value, full)
 
     def read(self, device, name, full):
         if self._read is None:
@@ -47,8 +73,9 @@ class _FunctionProvider:
 
 class FakeChannelService(ChannelService):
     """``devices``: the device names channel names start with.
-    ``artificial``: an artificial channel logic (real or fake) for the
-    ``artificial_channel`` device. ``refuse(full, value)``: True refuses a
+    ``artificial``: the artificial channel pair (real or fake) or its Qt
+    adapter, for the ``artificial_channel`` device. ``compensation``: a Shift Compensation
+    logic. ``refuse(full, value)``: True refuses a
     write as a scan range would (the refusal flag is set)."""
 
     def __init__(
@@ -58,12 +85,16 @@ class FakeChannelService(ChannelService):
         read=None,
         *,
         artificial=None,
+        compensation=None,
         refuse=None,
         record=None,
     ):
         super().__init__(_FunctionProvider(devices, write, read), record=record)
         if artificial is not None:
-            self.set_artificial_provider(ArtificialScanProvider(artificial))
+            self.add_provider(artificial_provider(getattr(artificial, "pair", artificial)))
+        if compensation is not None:
+            for provider in compensation_providers(compensation):
+                self.add_provider(provider)
         self._refuse = refuse
 
     def write(self, channel, value, source=WriteSource.SCAN, *, scan_point=False):

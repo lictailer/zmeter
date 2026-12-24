@@ -7,17 +7,19 @@ scan-range refusal flag and the value record. The main window's methods of
 the same names forward to it.
 
 Since phase 2 PR 12 the scan engine reads and writes only through this
-service. Its sweep-point writes and reads carry ``scan_point=True``: those of
-the artificial channel go to the artificial channel provider. The scan engine
-reads both skip flags of ADR 006 section 8 here: the scan-range refusal flag
-(consumed after the writes of each point) and the artificial channel's flag.
+service. Its sweep-point writes and reads carry ``scan_point=True``. The scan
+engine reads the scan-range refusal flag of ADR 006 section 8 here (consumed
+after the writes of each point); the artificial channel's flag was replaced by
+the ``WriteResult`` of its writes in PR 14.
 
 Since phase 2 PR 13 the service also chooses the provider by device: the
 Runner provider for declarative devices, the system device for ``default``,
-the legacy provider for the rest. ``write_many`` and ``read_many`` run one
+the legacy provider for the rest, and since PR 14 the provider of virtual
+channels for ``artificial_channel`` and (PR 15) the compensated groups. ``write_many`` and ``read_many`` run one
 scan point's grouped calls on one thread pool per session, as the scan engine
 did with a new pool per point: devices in parallel, the channels of one device
-in order, later phases after the first.
+in order. Virtual channels run after the channels of the same point that they
+depend on; PR 15 derives the order of Shift Compensation from that too.
 
 Qt-free; callbacks are plain callables.
 """
@@ -32,9 +34,10 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from zcore.results import DeviceOperationError
 
 from .ids import ChannelId
-from .providers import ArtificialScanProvider, LegacyProvider, RunnerProvider
+from .providers import LegacyProvider, RunnerProvider, first_match
 from .results import OUTSIDE_DEVICE_LIMIT, OUTSIDE_SCAN_LIMIT, WriteResult, WriteSource, WriteStatus
 from .value_record import ChannelValueRecord
+from .virtual import VirtualContext, VirtualProvider
 
 ScanLimits = Mapping[tuple[str, str], tuple[float, float]]
 # One session pool for the grouped calls of scan points. More devices than
@@ -89,7 +92,6 @@ class ChannelService:
         self._on_scan_limit_refusal = on_scan_limit_refusal
         self._lock = threading.Lock()
         self._scan_limit_refused = False
-        self._artificial: ArtificialScanProvider | None = None
         self._device_providers: list = []
         self._pool: ThreadPoolExecutor | None = None
         self._closed = False
@@ -97,7 +99,8 @@ class ChannelService:
     def add_provider(self, provider) -> None:
         """Serve the devices in ``provider.devices()`` (read at every call)
         from ``provider`` instead of the legacy provider. The legacy maps
-        still find a full name's device, so the old label rule is kept."""
+        still find a full name's device first, so the old label rule is
+        kept."""
         self._device_providers.append(provider)
 
     def _provider_for(self, device: str):
@@ -106,21 +109,24 @@ class ChannelService:
                 return provider
         return self._provider
 
-    def set_artificial_provider(self, provider: ArtificialScanProvider | None) -> None:
-        """Route sweep-point writes and reads of the artificial channel to
-        ``provider`` (phase 2 PR 12; replaced by the virtual channel of PR 14)."""
-        self._artificial = provider
+    def _virtual_providers(self) -> list[VirtualProvider]:
+        return [p for p in self._device_providers if isinstance(p, VirtualProvider)]
 
-    def _point_provider(self, channel, scan_point):
-        provider = self._artificial
-        if (
-            scan_point
-            and provider is not None
-            and isinstance(channel, ChannelId)
-            and channel.device == provider.device
-        ):
-            return provider
-        return None
+    def _split(self, channel: ChannelId | str, legacy_match) -> tuple[str, str]:
+        """``(device, name)`` of a channel; a full name goes to the first
+        device it starts with."""
+        if isinstance(channel, ChannelId):
+            return channel.device, channel.name
+        full = str(channel)
+        device = legacy_match(full)
+        if device is None:
+            for provider in self._device_providers:
+                device = first_match(provider.devices(), full)
+                if device is not None:
+                    break
+        if device is None:
+            raise KeyError(f"No equipment found that matches channel '{full}'.")
+        return device, full[len(device) + 1 :]
 
     # --- single channel ------------------------------------------------
 
@@ -139,16 +145,7 @@ class ChannelService:
         full = _full(channel)
         if is_nan(value):
             return WriteResult.skipped(full, value, source)
-        point_provider = self._point_provider(channel, scan_point)
-        if point_provider is not None:
-            return point_provider.write_point(channel.name, value, source)
-        if isinstance(channel, ChannelId):
-            device, name = channel.device, channel.name
-        else:
-            device = self._provider.write_device(full)
-            if device is None:
-                raise KeyError(f"No equipment found that matches channel '{full}'.")
-            name = full[len(device) + 1 :]
+        device, name = self._split(channel, self._provider.write_device)
         limits = self._scan_limits().get((device, name))
         if limits is not None:
             low, high = limits
@@ -161,18 +158,13 @@ class ChannelService:
                 return WriteResult.refusal(
                     full, value, f"{OUTSIDE_SCAN_LIMIT}: {number} not in [{low}, {high}]", source
                 )
-        artificial = self._artificial
-        if artificial is not None and device == artificial.device:
-            # Not a sweep point (a queue manual set, the router): the same
-            # call as the catalog callable, but a value the artificial
-            # channel refuses comes back as refused instead of as written.
-            result = artificial.write(name, value, source)
-            if result.written:
-                self.record.record_write(full, value)
-            return result
         provider = self._provider_for(device)
+        if isinstance(provider, VirtualProvider):
+            return self._write_virtual(
+                provider.channel(name, full), full, value, source, scan_point
+            )
         try:
-            complete = provider.write(device, name, value, full, source)
+            provider.write(device, name, value, full, source)
         except DeviceOperationError as exc:
             reason = exc.result.reason
             # Only the device's own rejection: a rejection of a write that a
@@ -183,10 +175,22 @@ class ChannelService:
                 self.mark_scan_limit_refusal()
                 return WriteResult.refusal(full, value, reason, source)
             raise
-        if not complete:
-            return WriteResult.incomplete(full, value, "the write ran only partly", source)
         self.record.record_write(full, value)
         return WriteResult.ok(full, value, source)
+
+    def _write_virtual(self, channel, full, value, source, scan_point) -> WriteResult:
+        ctx = VirtualContext(
+            self,
+            full,
+            channel.depends_on,
+            value=value,
+            source=source,
+            scan_point=scan_point,
+        )
+        result = ctx.settle(channel.write(value, ctx))
+        if result.written:
+            self.record.record_write(full, value)
+        return result
 
     def read(self, channel: ChannelId | str, *, scan_point: bool = False):
         """Read one channel. The name ``none`` reads NaN (an empty readout).
@@ -194,17 +198,14 @@ class ChannelService:
         full = _full(channel)
         if full == "none":
             return math.nan
-        point_provider = self._point_provider(channel, scan_point)
-        if point_provider is not None:
-            return point_provider.read_point(channel.name)
-        if isinstance(channel, ChannelId):
-            device, name = channel.device, channel.name
+        device, name = self._split(channel, self._provider.read_device)
+        provider = self._provider_for(device)
+        if isinstance(provider, VirtualProvider):
+            virtual = provider.channel(name, full)
+            ctx = VirtualContext(self, full, virtual.depends_on, scan_point=scan_point)
+            value = virtual.read(ctx)
         else:
-            device = self._provider.read_device(full)
-            if device is None:
-                raise KeyError(f"No equipment found that matches channel '{full}'.")
-            name = full[len(device) + 1 :]
-        value = self._provider_for(device).read(device, name, full)
+            value = provider.read(device, name, full)
         self.record.record_read(full, value)
         return value
 
@@ -216,17 +217,17 @@ class ChannelService:
         source: WriteSource = WriteSource.SCAN,
         *,
         scan_point: bool = False,
-        later_phases: Sequence[Sequence[str]] = (),
     ) -> list[WriteResult]:
         """Write one scan point: ``batches`` is ``{group: {channel: value}}``.
 
         Groups (devices) run in parallel, the channels of one group in order;
-        a group stops at an ``aborted`` result. Groups named in
-        ``later_phases`` run afterwards, one phase after another (the scan
-        engine passes the compensated source group, then the target group).
-        Returns the results in submission order. When a group fails, the
-        failure of the first group in submission order is raised as a
-        ``ChannelIOError`` after every group of that phase has finished.
+        a group stops at an ``aborted`` result. A group with virtual channels
+        runs after the groups it depends on (``_group_dependencies``): a
+        compensated target after its compensated source, and both after the
+        plain writes to their devices. Returns the results in the order the
+        groups ran. When a group fails, the failure of the first group in
+        submission order is raised as a ``ChannelIOError`` after every group
+        of that phase has finished.
         """
 
         def run(items):
@@ -241,14 +242,29 @@ class ChannelService:
                     break
             return results
 
-        return self._run_phases(batches, later_phases, run, list.extend, [])
+        return self._settle_coupled(self._run_phases(self._phases(batches), run, list.extend, []))
+
+    def _settle_coupled(self, results: list[WriteResult]) -> list[WriteResult]:
+        """The channels of a coupled group are one target: when a point writes
+        several of them, the last write decides. An earlier value the group
+        refused on its own (n with the old E) was reached together with the
+        last one, so it counts as written."""
+        for group in self.coupled_groups():
+            names = {channel.full for channel in group}
+            indexes = [i for i, result in enumerate(results) if result.channel in names]
+            if len(indexes) < 2 or not results[indexes[-1]].written:
+                continue
+            for index in indexes[:-1]:
+                earlier = results[index]
+                if earlier.refused_by_virtual:
+                    results[index] = WriteResult.ok(earlier.channel, earlier.value, earlier.source)
+        return results
 
     def read_many(
         self,
         batches: Mapping[str, Sequence[ChannelId | str]],
         *,
         scan_point: bool = False,
-        later_phases: Sequence[Sequence[str]] = (),
     ) -> dict[str, object]:
         """Read one scan point: ``batches`` is ``{group: [channel, ...]}``,
         run as in ``write_many``. Returns ``{full name: value}``."""
@@ -262,10 +278,9 @@ class ChannelService:
                     raise ChannelIOError("read", _full(channel), None, exc) from exc
             return values
 
-        return self._run_phases(batches, later_phases, run, dict.update, {})
+        return self._run_phases(self._phases(batches), run, dict.update, {})
 
-    def _run_phases(self, batches, later_phases, run, merge, combined):
-        phases = _phases(batches, later_phases)
+    def _run_phases(self, phases, run, merge, combined):
         for phase in phases:
             if not phase:
                 continue
@@ -324,24 +339,21 @@ class ChannelService:
         with self._lock:
             self._scan_limit_refused = False
 
-    def virtual_refusal_pending(self) -> bool:
-        """The artificial channel's skip flag (not consumed by reading it)."""
-        provider = self._artificial
-        return provider is not None and provider.refusal_pending()
-
     def reset_scan_refusals(self) -> None:
-        """Clear both skip flags, at scan start and end."""
+        """At scan start and end: clear the flag, and let the virtual channels
+        drop what they keep between the points of a scan (the pending target
+        of an artificial pair)."""
         self.reset_scan_limit_refusal()
-        if self._artificial is not None:
-            self._artificial.reset()
+        for provider in self._virtual_providers():
+            provider.reset()
 
     # --- catalog ---------------------------------------------------------
 
     def devices(self) -> tuple[str, ...]:
         """Every device name a full channel name may start with."""
         names = dict.fromkeys(self._provider.devices())
-        if self._artificial is not None:
-            names[self._artificial.device] = None
+        for provider in self._device_providers:
+            names.update(dict.fromkeys(provider.devices()))
         return tuple(names)
 
     def channel_id(self, full: str) -> ChannelId:
@@ -351,20 +363,80 @@ class ChannelService:
 
     def coupled_groups(self) -> tuple[frozenset[ChannelId], ...]:
         """Channels that form one point together (the artificial pair)."""
-        if self._artificial is None:
+        return tuple(
+            group for provider in self._virtual_providers() for group in provider.coupled_groups()
+        )
+
+    def depends_on(self, channel: ChannelId | str) -> tuple[str, ...]:
+        """Full names of the channels a virtual channel depends on; empty for
+        any other channel and for an unknown name."""
+        try:
+            parsed = channel if isinstance(channel, ChannelId) else self.channel_id(channel)
+        except KeyError:
             return ()
-        return self._artificial.coupled_groups()
+        provider = self._provider_for(parsed.device)
+        if not isinstance(provider, VirtualProvider):
+            return ()
+        try:
+            return tuple(provider.channel(parsed.name).depends_on)
+        except KeyError:
+            return ()
+
+    def _phases(self, batches):
+        """``batches`` split into phases that run one after another."""
+        return dependency_phases(batches, self._group_dependencies(batches))
+
+    def _devices_behind(self, channels) -> set[str]:
+        """The devices, virtual ones included, that the virtual channels among
+        ``channels`` use, directly or through another virtual channel."""
+        devices, waiting, seen = set(), list(channels), set()
+        while waiting:
+            for name in self.depends_on(waiting.pop()):
+                if name in seen:
+                    continue
+                seen.add(name)
+                waiting.append(name)
+                try:
+                    devices.add(self.channel_id(name).device)
+                except KeyError:  # reported when the channel is used
+                    continue
+        return devices
+
+    def _group_dependencies(self, batches) -> dict[str, set[str]]:
+        """``{group: groups of the batch it waits for}``. A virtual group
+        waits for every group whose device it uses. Two virtual groups that
+        use one device run in the order of their providers (the artificial
+        channel, then Shift Compensation). So two groups that run at the same
+        time never use the same device."""
+        behind = {group: self._devices_behind(channels) for group, channels in batches.items()}
+        dependencies = {group: used & set(batches) - {group} for group, used in behind.items()}
+        order = [device for provider in self._virtual_providers() for device in provider.devices()]
+        groups = [device for device in order if behind.get(device)]
+        for index, group in enumerate(groups):
+            for earlier in groups[:index]:
+                if behind[group] & behind[earlier] and group not in dependencies[earlier]:
+                    dependencies[group].add(earlier)
+        return dependencies
 
 
-def _phases(batches, later_phases):
-    """``batches`` split into the first phase (every group not named later)
-    and one phase per entry of ``later_phases``, keeping the batch order."""
-    later = [tuple(phase) for phase in later_phases]
-    named = {group for phase in later for group in phase}
-    phases = [{group: items for group, items in batches.items() if group not in named}]
-    for phase in later:
-        phases.append({group: items for group, items in batches.items() if group in phase})
-    return phases
+def dependency_phases(batches, dependencies):
+    """Split ``batches`` so that a group runs in a later phase than every
+    group it depends on; a group without dependencies runs in the first. A
+    circular dependency is cut where it closes. The batch order is kept."""
+    ranks: dict[str, int] = {}
+
+    def rank(group, path):
+        if group not in ranks:
+            below = [rank(other, path | {group}) for other in dependencies[group] if other not in path]
+            ranks[group] = 1 + max(below, default=-1)
+        return ranks[group]
+
+    for group in batches:
+        rank(group, frozenset({group}))
+    return [
+        {group: items for group, items in batches.items() if ranks[group] == level}
+        for level in range(max(ranks.values(), default=-1) + 1)
+    ]
 
 
 def _full(channel: ChannelId | str) -> str:
