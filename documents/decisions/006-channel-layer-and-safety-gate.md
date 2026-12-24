@@ -5,7 +5,7 @@
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 003's transition interfaces, see "Relation to earlier ADRs")
 - Amended 2026-12-23: a missing scan limit stays a warning only, permanently (decision 9, check 4)
-- Amended 2026-12-24 (phase 2 PR 14): `depends_on` holds full names, the source `window`, and the pair rules of sections 7 and 8
+- Amended 2026-12-24 (phase 2 PRs 14 and 15): `depends_on` holds full names, the source `window`, and the pair rules of sections 7 and 8
 
 ## Context
 
@@ -165,6 +165,10 @@ refusal of the virtual write, with the reason of the dependency.
 The service orders a batch by dependency: a group with virtual channels runs
 after the groups of the same point that hold a device it depends on; other
 groups run in parallel as before.
+A refused dependency write takes precedence over a partly done compound write:
+a compensated write whose correction a limit refused is `refused` with the
+reason of that channel (the source has moved), and `incomplete` stays for a
+part that was skipped or stopped for another reason.
 
 - The artificial channel is wrapped, not rewritten (PR 14): the coordinate
   transform and the ramp stay line for line, the three Qt signals become
@@ -177,7 +181,9 @@ groups run in parallel as before.
   artificial source reads the source again after a sweep moved it.
 - Shift Compensation (PR 15): each `compensated_target_*` channel names its
   source in `depends_on`; the service derives the write order from the
-  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted.
+  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted. Plain writes to
+  devices that a compensated channel does not use now run in parallel with it
+  (before, every plain write ran first).
 - Averaged readouts are not virtual channels; they stay in the scan engine.
 
 ### 8. When a scan skips the readouts of a point (call 3)

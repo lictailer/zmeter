@@ -15,7 +15,15 @@ from zcore.channels import WriteSource
 from zcore.channels.artificial import artificial_provider
 from zcore.channels.providers import LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelService
+from zcore.channels.shift_compensation.logic import (
+    GROUPS as SHIFT_COMPENSATION_GROUPS,
+    SOURCE_GROUP as SHIFT_COMPENSATION_SOURCE_GROUP,
+    TARGET_GROUP as SHIFT_COMPENSATION_TARGET_GROUP,
+    ShiftCompensationLogic,
+    compensation_providers,
+)
 from zcore.channels.system import SystemDevice
+from zcore.events import LogEntry
 from zcore.scan_settings import scan_limits
 from zcore.session import DeviceStatus
 from zui.bridge.facade import LogicFacade
@@ -60,12 +68,6 @@ from .slack_notify.scan_hook import register_slack_scan_hook
 from .slack_notify.settings import SlackTokenStore
 from .slack_notify.widgets import SlackPanel
 from .array_getters import ArrayCatalog, array_getter_specs
-from .shift_compensation.logic import (
-    GROUPS as SHIFT_COMPENSATION_GROUPS,
-    SOURCE_GROUP as SHIFT_COMPENSATION_SOURCE_GROUP,
-    TARGET_GROUP as SHIFT_COMPENSATION_TARGET_GROUP,
-    ShiftCompensationLogic,
-)
 
 configure_pyqtgraph()
 
@@ -240,7 +242,6 @@ class MainWindow(QtWidgets.QWidget):
             LegacyProvider(
                 lambda: self.setter_equipment_info_for_scanning,
                 lambda: self.getter_equipment_info_for_scanning,
-                incomplete_on_false=SHIFT_COMPENSATION_GROUPS,
             ),
             scan_limits=lambda: self.active_scan_range_limits,
             on_scan_limit_refusal=lambda message: self._log_scan_range("WARNING", message),
@@ -1129,12 +1130,14 @@ class MainWindow(QtWidgets.QWidget):
 
     def setup_shift_compensation_info(self):
         self.shift_compensation_logic = ShiftCompensationLogic(
-            write_channel=self.write_info,
-            read_channel=self.read_info,
-            value_record=self.channel_value_record,
-            parent=self,
+            value_record=self.channel_value_record
         )
-        self.shift_compensation_logic.sig_log.connect(self.log_system_message)
+        # log_system_message may be called from any thread.
+        self.shift_compensation_logic.events.subscribe(
+            lambda entry: self.log_system_message(entry.level, entry.message), LogEntry
+        )
+        for provider in compensation_providers(self.shift_compensation_logic):
+            self.channel_service.add_provider(provider)
         self.update_shift_compensation_scan_info()
         # The window is built on first open; it needs pyqtgraph and the
         # channel lists, and nothing else depends on it.
@@ -1172,28 +1175,27 @@ class MainWindow(QtWidgets.QWidget):
         }
 
     def _shift_compensation_callables(self, raw_setters, raw_getters):
-        logic = self.shift_compensation_logic
-        sources, targets = logic.published_channels(raw_setters, raw_getters)
+        """Catalog entries of the compensated groups. The channel service
+        reaches the channels through their virtual provider."""
+
+        sources, targets = self.shift_compensation_logic.published_channels(
+            raw_setters, raw_getters
+        )
         setters = {}
         getters = {}
-        if sources:
-            setters[SHIFT_COMPENSATION_SOURCE_GROUP] = {
-                channel: (lambda val, channel=channel: logic.write_source(channel, val))
-                for channel in sources
-            }
-            getters[SHIFT_COMPENSATION_SOURCE_GROUP] = {
-                channel: (lambda channel=channel: logic.read_source(channel))
-                for channel in sources
-            }
-        if targets:
-            setters[SHIFT_COMPENSATION_TARGET_GROUP] = {
-                channel: (lambda val, channel=channel: logic.write_target(channel, val))
-                for channel in targets
-            }
-            getters[SHIFT_COMPENSATION_TARGET_GROUP] = {
-                channel: (lambda channel=channel: logic.read_target(channel))
-                for channel in targets
-            }
+        for group, channels in (
+            (SHIFT_COMPENSATION_SOURCE_GROUP, sources),
+            (SHIFT_COMPENSATION_TARGET_GROUP, targets),
+        ):
+            if channels:
+                setters[group] = {
+                    channel: (lambda val, full=f"{group}_{channel}": self.write_info(val, full))
+                    for channel in channels
+                }
+                getters[group] = {
+                    channel: (lambda full=f"{group}_{channel}": self.read_info(full))
+                    for channel in channels
+                }
         return setters, getters
 
     def update_shift_compensation_scan_info(self):

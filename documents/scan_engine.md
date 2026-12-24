@@ -51,7 +51,7 @@ For each invocation of a level:
 
 1. Execute `manual_set_before` in list order.
 2. For each target index, check pause/stop.
-3. Build the point payload, omit `NaN`, group by device, and write devices in parallel. Writes within one device remain in setter order. Shift Compensation groups run afterwards in their own phases: first `compensated_source_*`, then `compensated_target_*`, so a target correction sees the source value written at this point (see [shift_compensation.md](shift_compensation.md)).
+3. Build the point payload, omit `NaN`, group by device, and write devices in parallel. Writes within one device remain in setter order. Virtual channels run after the channels they depend on: `compensated_source_*` after the plain writes to its devices, then `compensated_target_*`, so a target correction sees the source value written at this point (see [shift_compensation.md](shift_compensation.md)).
 4. Consume artificial-channel and global-range skip flags.
 5. Apply `start_wait_time` once, before the first non-skipped read for this invocation.
 6. Apply `settle_time` when the level has direct getters.

@@ -9,17 +9,11 @@ shift (the mapping CSV's second column).
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
-from tests.fake_channel_service import COMPENSATED_GROUPS, FakeChannelService
+from tests.fake_channel_service import FakeChannelService
+from zcore.channels.shift_compensation.logic import ShiftCompensationLogic
 from zcore.channels.value_record import ChannelValueRecord
-from core.shift_compensation.logic import (
-    SOURCE_GROUP,
-    TARGET_GROUP,
-    ShiftCompensationLogic,
-)
 
 
 def g_x(angle):
@@ -45,16 +39,16 @@ class FakeLab:
         self.channel_value_record = ChannelValueRecord()
         # Like MainWindow: write_info / read_info go through the channel
         # service, which skips NaN and keeps the value record.
+        self.shift_compensation_logic = ShiftCompensationLogic(
+            value_record=self.channel_value_record
+        )
         self.channel_service = FakeChannelService(
-            tuple(self.equips) + COMPENSATED_GROUPS,
+            tuple(self.equips),
             self._device_write,
             self._device_read,
+            compensation=self.shift_compensation_logic,
+            refuse=self._refuse,
             record=self.channel_value_record,
-        )
-        self.shift_compensation_logic = ShiftCompensationLogic(
-            write_channel=self.write_info,
-            read_channel=self.read_info,
-            value_record=self.channel_value_record,
         )
         self.shift_compensation_logic.set_available_channels(self.SETTERS, self.GETTERS)
 
@@ -70,32 +64,21 @@ class FakeLab:
         return self.channel_service.read(channel)
 
     # the devices behind the service -------------------------------------
+    def _refuse(self, channel, value):
+        if channel not in self.denied:
+            return False
+        low, high = self.denied[channel]
+        return not low <= float(value) <= high
+
     def _device_write(self, value, channel):
-        value = float(value)
-        if channel.startswith(f"{SOURCE_GROUP}_"):
-            ok = self.logic.write_source(channel[len(SOURCE_GROUP) + 1:], value)
-        elif channel.startswith(f"{TARGET_GROUP}_"):
-            ok = self.logic.write_target(channel[len(TARGET_GROUP) + 1:], value)
-        else:
-            if channel not in self.values:
-                raise KeyError(channel)
-            low, high = self.denied.get(channel, (-math.inf, math.inf))
-            if not low <= value <= high:
-                return False
-            self.values[channel] = value
-            self.writes.append((channel, value))
-            ok = True
-        return ok
+        if channel not in self.values:
+            raise KeyError(channel)
+        self.values[channel] = float(value)
+        self.writes.append((channel, float(value)))
 
     def _device_read(self, channel):
-        if channel.startswith(f"{SOURCE_GROUP}_"):
-            value = self.logic.read_source(channel[len(SOURCE_GROUP) + 1:])
-        elif channel.startswith(f"{TARGET_GROUP}_"):
-            value = self.logic.read_target(channel[len(TARGET_GROUP) + 1:])
-        else:
-            self.reads.append(channel)
-            value = self._physical_read(channel)
-        return value
+        self.reads.append(channel)
+        return self._physical_read(channel)
 
     def _noise(self):
         if self.readback_noise == 0:

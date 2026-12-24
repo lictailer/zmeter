@@ -15,11 +15,11 @@ the ``WriteResult`` of its writes in PR 14.
 Since phase 2 PR 13 the service also chooses the provider by device: the
 Runner provider for declarative devices, the system device for ``default``,
 the legacy provider for the rest, and since PR 14 the provider of virtual
-channels for ``artificial_channel``. ``write_many`` and ``read_many`` run one
+channels for ``artificial_channel`` and (PR 15) the compensated groups. ``write_many`` and ``read_many`` run one
 scan point's grouped calls on one thread pool per session, as the scan engine
 did with a new pool per point: devices in parallel, the channels of one device
-in order, later phases after the first. Virtual channels run after the
-channels of the same point that they depend on.
+in order. Virtual channels run after the channels of the same point that they
+depend on; PR 15 derives the order of Shift Compensation from that too.
 
 Qt-free; callbacks are plain callables.
 """
@@ -164,7 +164,7 @@ class ChannelService:
                 provider.channel(name, full), full, value, source, scan_point
             )
         try:
-            complete = provider.write(device, name, value, full, source)
+            provider.write(device, name, value, full, source)
         except DeviceOperationError as exc:
             reason = exc.result.reason
             # Only the device's own rejection: a rejection of a write that a
@@ -175,8 +175,6 @@ class ChannelService:
                 self.mark_scan_limit_refusal()
                 return WriteResult.refusal(full, value, reason, source)
             raise
-        if not complete:
-            return WriteResult.incomplete(full, value, "the write ran only partly", source)
         self.record.record_write(full, value)
         return WriteResult.ok(full, value, source)
 
@@ -219,18 +217,17 @@ class ChannelService:
         source: WriteSource = WriteSource.SCAN,
         *,
         scan_point: bool = False,
-        later_phases: Sequence[Sequence[str]] = (),
     ) -> list[WriteResult]:
         """Write one scan point: ``batches`` is ``{group: {channel: value}}``.
 
         Groups (devices) run in parallel, the channels of one group in order;
-        a group stops at an ``aborted`` result. Groups named in
-        ``later_phases`` run afterwards, one phase after another (the scan
-        engine passes the compensated source group, then the target group).
-        A group with virtual channels runs after the groups that write a
-        device it depends on. Returns the results in submission order. When a group fails, the
-        failure of the first group in submission order is raised as a
-        ``ChannelIOError`` after every group of that phase has finished.
+        a group stops at an ``aborted`` result. A group with virtual channels
+        runs after the groups it depends on (``_group_dependencies``): a
+        compensated target after its compensated source, and both after the
+        plain writes to their devices. Returns the results in the order the
+        groups ran. When a group fails, the failure of the first group in
+        submission order is raised as a ``ChannelIOError`` after every group
+        of that phase has finished.
         """
 
         def run(items):
@@ -245,7 +242,7 @@ class ChannelService:
                     break
             return results
 
-        return self._settle_coupled(self._run_phases(batches, later_phases, run, list.extend, []))
+        return self._settle_coupled(self._run_phases(self._phases(batches), run, list.extend, []))
 
     def _settle_coupled(self, results: list[WriteResult]) -> list[WriteResult]:
         """The channels of a coupled group are one target: when a point writes
@@ -268,10 +265,10 @@ class ChannelService:
         batches: Mapping[str, Sequence[ChannelId | str]],
         *,
         scan_point: bool = False,
-        later_phases: Sequence[Sequence[str]] = (),
     ) -> dict[str, object]:
         """Read one scan point: ``batches`` is ``{group: [channel, ...]}``,
-        run as in ``write_many``. Returns ``{full name: value}``."""
+        run as in ``write_many``, except that virtual groups do not wait for
+        each other. Returns ``{full name: value}``."""
 
         def run(channels):
             values = {}
@@ -282,10 +279,9 @@ class ChannelService:
                     raise ChannelIOError("read", _full(channel), None, exc) from exc
             return values
 
-        return self._run_phases(batches, later_phases, run, dict.update, {})
+        return self._run_phases(self._phases(batches, reading=True), run, dict.update, {})
 
-    def _run_phases(self, batches, later_phases, run, merge, combined):
-        phases = self._phases(batches, later_phases)
+    def _run_phases(self, phases, run, merge, combined):
         for phase in phases:
             if not phase:
                 continue
@@ -387,21 +383,18 @@ class ChannelService:
         except KeyError:
             return ()
 
-    def _phases(self, batches, later_phases):
-        """``batches`` split into phases that run one after another: first
-        every group not named in ``later_phases``, ordered by dependency, then
-        one phase per entry of ``later_phases``. The batch order is kept."""
-        later = [tuple(phase) for phase in later_phases]
-        named = {group for phase in later for group in phase}
-        first = {group: items for group, items in batches.items() if group not in named}
-        phases = dependency_phases(first, self._group_dependencies(first))
-        for phase in later:
-            phases.append({group: items for group, items in batches.items() if group in phase})
-        return phases
+    def _phases(self, batches, *, reading=False):
+        """``batches`` split into phases that run one after another."""
+        dependencies = self._group_dependencies(batches)
+        if reading:
+            virtual = {d for provider in self._virtual_providers() for d in provider.devices()}
+            dependencies = {group: others - virtual for group, others in dependencies.items()}
+        return dependency_phases(batches, dependencies)
 
     def _group_dependencies(self, batches) -> dict[str, set[str]]:
         """``{group: groups of the batch it depends on}``. A virtual group
-        depends on every group that holds a device of its dependencies."""
+        depends on every group that holds a device of its dependencies, so it
+        never shares a device with a group that runs at the same time."""
         dependencies = {}
         for group, channels in batches.items():
             devices = set()

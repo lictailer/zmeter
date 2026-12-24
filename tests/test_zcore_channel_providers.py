@@ -69,7 +69,7 @@ class RunnerProviderTests(unittest.TestCase):
             (WriteSource.ROUTER, Source.ROUTER),
             (WriteSource.PANEL, Source.PANEL),
         ):
-            self.assertTrue(provider.write("sim", "channel_A", 0.5, "sim_channel_A", source))
+            provider.write("sim", "channel_A", 0.5, "sim_channel_A", source)
             operation, priority = runner.submitted[-1]
             self.assertIs(operation.kind, Kind.SET)
             self.assertEqual((operation.name, operation.value), ("channel_A", 0.5))
@@ -93,7 +93,7 @@ class RunnerProviderTests(unittest.TestCase):
         with self.assertRaises(DeviceOperationError):
             provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A")
         runner.halted = True
-        self.assertTrue(provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A"))
+        provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A")  # no error
 
     def test_names_outside_the_scan_catalog_keep_the_old_error(self):
         runner = FakeRunner()
@@ -284,24 +284,18 @@ class GroupedCallTests(unittest.TestCase):
         self.assertIs(service._pool, pool)
         service.close()
 
-    def test_channels_of_one_device_in_order_and_later_phases_after(self):
+    def test_channels_of_one_device_run_in_order(self):
         devices = _Devices()
         service = devices.service()
-        service.write_many(
-            {"c": {"c_x": 0.0}, "a": {"a_y": 1.0, "a_x": 2.0}, "b": {"b_x": 3.0}},
-            later_phases=(("c",), ("b",)),
-        )
-        channels = [channel for _event, channel, _name in devices.events]
-        self.assertLess(channels.index("a_y"), channels.index("a_x"))
-        self.assertEqual(channels[-2:], ["c_x", "b_x"])
+        service.write_many({"a": {"a_y": 1.0, "a_x": 2.0}})
+        self.assertEqual([channel for _event, channel, _name in devices.events], ["a_y", "a_x"])
         service.close()
 
-    def test_read_many_merges_values_and_runs_later_phase_after(self):
+    def test_read_many_merges_the_values_of_every_device(self):
         devices = _Devices()
         service = devices.service()
-        values = service.read_many({"b": ["b_x"], "a": ["a_y", "a_x"]}, later_phases=(("b",),))
+        values = service.read_many({"b": ["b_x"], "a": ["a_y", "a_x"]})
         self.assertEqual(values, {"b_x": "b_x", "a_y": "a_y", "a_x": "a_x"})
-        self.assertEqual([channel for _event, channel, _name in devices.events], ["a_y", "a_x", "b_x"])
         service.close()
 
     def test_first_error_in_submission_order_after_the_phase_finishes(self):
