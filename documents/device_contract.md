@@ -186,12 +186,13 @@ phase 5.
   (admission, catalog generation, in-flight count), with the real write source
   (`scan`, `queue`, `router`) in the Runner's events. After a halt (scan Stop,
   force stop) the Runner refuses queue and router writes as it refuses scan
-  writes. One difference: a **sweep point**
-  outside the device limit is a refused write, so that point's readouts are NaN
-  and the scan goes on, as for a scan-range refusal (ADR 006 section 6). Any
-  other write outside the device limit (a write before or after a level, a
-  queue manual set, the router) still raises. The facade stays for the
-  catalog, setup capture and array metadata.
+  writes. A value outside the device limit is refused by the safety gate before
+  the Runner (ADR 006 section 9): in a scan that point's readouts are NaN and
+  the scan goes on, a queue manual set fails, the router answers with an error.
+  The facade stays for the catalog, setup capture and array metadata.
+- Since phase 2 PR 16 the parameter writes of the device's panel go through the
+  channel service too (`AutoPanel.submit_write`, source `panel`): the device
+  limit applies, the scan range does not, and the write is in the audit log.
 - The registration has no shared vendor runtime argument yet (ADR 004,
   decision 7), so a declarative device cannot receive `VisaRuntime` or
   `KinesisRuntime` from `RuntimeServices`.
@@ -401,7 +402,7 @@ every stored reference intersecting those full-channel or exact-label sets.
 The hook must be side-effect free and include unresolved selections associated
 with a removed device, not only channels currently exported by the catalog.
 
-Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` into the channel service and its configured global range checks, with the write source `router`.
+Router availability does not bypass device validation. A target write goes through the channel service and its safety gate with the write source `router`. A write that did not happen is an error response (`write_refused`) with the reason; `write_refusal(device, channel, value)` asks the gate without writing.
 
 ### Registration checklist
 

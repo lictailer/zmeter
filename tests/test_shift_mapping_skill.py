@@ -10,7 +10,7 @@ import unittest
 
 import numpy as np
 
-from core.shift_compensation.fitting import fit_cosine, load_mapping_csv
+from zcore.channels.shift_compensation.fitting import fit_cosine, load_mapping_csv
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(ROOT, "skills", "zmeter-shift-mapping", "scripts", "write_mapping_csv.py")

@@ -5,6 +5,8 @@
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 003's transition interfaces, see "Relation to earlier ADRs")
 - Amended 2026-12-23: a missing scan limit stays a warning only, permanently (decision 9, check 4)
+- Amended 2026-12-24 (phase 2 PRs 14 and 15): `depends_on` holds full names, the source `window`, and the pair rules of sections 7 and 8
+- Amended 2026-12-24 (phase 2 PR 16): what the gate returns and checks, the panel path, and the audit log (section 9)
 
 ## Context
 
@@ -65,8 +67,8 @@ change). This ADR records the design of both calls before any code.
 - `origin`: `physical` (declarative device through its Runner), `virtual`
   (artificial channel, Shift Compensation, the system device) or `legacy`
   (old-style device through its reflected callables).
-- From PR 16 two optional fields reserve a step-size cap and a rate cap
-  (decision 10 of the phase 2 plan). No device sets them in phase 2.
+- `max_step` and `max_rate` reserve a step-size cap and a rate cap (decision 10
+  of the phase 2 plan). No device sets them in phase 2 and nothing reads them.
 
 ### 3. Write result
 
@@ -91,10 +93,12 @@ for a refusal.
 
 Every write names its source: `scan` (sweep points and writes before or after a
 level), `queue` (queue manual set), `router` (device command router, used by
-coordinators such as autofocus), `panel` (a device panel) and `bench` (an agent
-bench session, reserved; see `documents/hardware_safety.md`). Call 3 records
-the source on every write and in the `WriteResult`; nothing depends on it until
-the safety gate (PR 16). Declarative devices receive the source in their Runner
+coordinators such as autofocus), `panel` (a device panel), `window` (a one-off
+set in a ZMeter window, today "Set Value" of the Artificial Channel window; it
+passes the same checks as `queue`) and `bench` (an agent bench session,
+reserved; see `documents/hardware_safety.md`). Call 3 records
+the source on every write and in the `WriteResult`; the safety gate (PR 16)
+uses it. Declarative devices receive the source in their Runner
 events.
 
 ### 5. Channel service
@@ -152,20 +156,38 @@ The service reaches channels through providers, selected by device name:
 
 ### 7. Virtual channels
 
-A virtual channel has a `spec`, `depends_on: tuple[ChannelId, ...]`,
+A virtual channel has a `spec`, `depends_on: tuple[str, ...]` (full names,
+because the device of a configured name may not be in the device list),
 `read(ctx)` and `write(value, ctx) -> WriteResult`. `ctx` reads and writes only
 the declared dependencies, and only through the service, so those writes pass
 the same checks as any other write. A refusal of a dependency write is the
-refusal of the virtual write.
+refusal of the virtual write, with the reason of the dependency.
+
+The service orders a batch by dependency: a group with virtual channels runs
+after the groups of the same point that hold a device it uses, directly or
+through another virtual channel. Two virtual groups that use the same device
+run one after the other: the artificial channel, then the compensated source,
+then the compensated target. Other groups run in parallel as before. So two
+groups that run at the same time never share a device.
+A refused dependency write takes precedence over a partly done compound write:
+a compensated write whose correction a limit refused is `refused` with the
+reason of that channel (the source has moved), and `incomplete` stays for a
+part that was skipped or stopped for another reason.
 
 - The artificial channel is wrapped, not rewritten (PR 14): the coordinate
   transform and the ramp stay line for line, the three Qt signals become
   EventBus events, and `core/artificial_channel_logic.py` shrinks to a Qt
   adapter for the 2D window. The limits of the two original channels stay as
-  the virtual channel's own limit.
+  the virtual channel's own limit. The two artificial channels are one coupled
+  target: when one point writes both, the last write decides whether the
+  target was reached. Sweep-point writes are recorded in the value record since
+  PR 14 (before, only one-off writes were), so Shift Compensation with an
+  artificial source reads the source again after a sweep moved it.
 - Shift Compensation (PR 15): each `compensated_target_*` channel names its
   source in `depends_on`; the service derives the write order from the
-  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted.
+  dependencies, and `COMPENSATED_WRITE_ORDER` is deleted. Plain writes to
+  devices that a compensated channel does not use now run in parallel with it
+  (before, every plain write ran first).
 - Averaged readouts are not virtual channels; they stay in the scan engine.
 
 ### 8. When a scan skips the readouts of a point (call 3)
@@ -193,22 +215,31 @@ kept unchanged in call 3:
    flag stays set, and every following point of the outer levels is skipped
    with its whole inner sweep, until the scan ends.
 
-Call 4 replaces both flags with per-point `WriteResult`s (PR 14 for the
+Call 4 replaced both flags with per-point `WriteResult`s (PR 14 for the
 artificial channel, PR 16 for limits): the readouts of a point are NaN exactly
 when a write of that point, or a dependency write of it, was refused. That
-ends the two consequences above. It is a behavior change and is listed for the
+ended the two consequences above. It is a behavior change and is listed for the
 bench check after call 4.
+
+Rules for the artificial channel since PR 14: when it refuses its target, the
+readouts of that point are NaN and the lower levels are skipped, unless the
+level below writes the other channel of the pair. In that case the lower level
+runs, and its points stay NaN until one of its writes completes the pair. A
+scan-range or device-limit refusal of an original channel makes the point NaN
+but does not skip the lower levels, as before.
 
 ### 9. Safety gate (call 4, PR 16)
 
 `SafetyGate.check(spec, value, source)` in `zcore/safety.py` is the single
-check before every provider write. The order of checks:
+check before every provider write. It returns the refused `WriteResult`, or
+`None` when the value may be written. The order of checks:
 
 1. A non-finite value is refused (`non-finite value`). A NaN sweep value is
    still a skip, not a refusal: the service handles NaN before the gate.
 2. The device limit applies to every source (`outside device limit`).
-3. The scan limit applies to `scan`, `queue` and `router` writes
-   (`outside scan limit`).
+3. The scan limit applies to every source except `panel`
+   (`outside scan limit`). The writes of a virtual channel to its dependencies
+   carry the source of the virtual write, so they are checked too.
 4. A missing device limit is a warning, not a refusal, until every device is
    migrated (end of phase 5); then a device without device limits refuses to
    connect (ADR 003 decision 4). A missing scan limit is a warning only,
@@ -219,22 +250,39 @@ check before every provider write. The order of checks:
    ranges the user does set and the Artificial Channel limits protect the
    sample.
 
-The gate may refuse more than today's checks, never less. The Runner keeps its
-own device-limit check behind the gate as a second line; both read the same
-declaration.
+The gate may refuse more than the checks before it, never less. The Runner
+keeps its own device-limit check behind the gate as a second line; both read
+the same declaration. A limit rejection by the Runner (for example an option
+the device does not have) is a refused `WriteResult` for every source; before
+PR 16 only a sweep point's was, and any other write raised.
+
+Panel writes of declarative devices (source `panel`) go through
+`ChannelService.panel_write`, which checks the device limit, submits to the
+Runner and returns its future at once. `MainWindow` hands it to each panel
+(`AutoPanel.submit_write`); a panel opened before Enter ZMeter submits to the
+Runner directly.
 
 What a refused write does:
 
 | Source | Effect |
 | --- | --- |
-| scan | The readouts of that point are NaN (as today), and the refusal is written to the audit log |
+| scan | The readouts of that point are NaN; the refusal is in the audit log and counted in the scan log |
 | queue | The manual set ends as failed, with channel, value and reason in the queue log. By default the queue then stops after that item and keeps the items after it pending; it continues with the next item only when "Stop on failure" in the scan list is unticked (experience update part 1, which replaces "the queue continues" of phase 2 decision 8) |
-| router | An error response with the reason (phase 2 decision 9; today the answer is "ok"), so a coordinator such as autofocus stops as for any failed write |
+| router | An error response with the reason (phase 2 decision 9; before PR 16 the answer was "ok"), so a coordinator such as autofocus stops as for any failed write |
 | panel | The panel shows the reason; declarative devices only until their migration |
 
-An audit log in the log folder records every refused write and every write
-whose source is not `scan`, with time, source, channel, value and reason. Scan
-writes are not logged point by point.
+The audit log `data/write_log/zmeter_writes.log` records every refused write
+and every write whose source is not `scan`, with time, source, channel, value,
+outcome and reason. Scan writes that ran are not logged point by point. A write
+of a virtual channel is one line; its reason names the channel that was
+refused. A refusal is also one line in the main window's log; for the sweep
+points of a scan that is one line per channel, and the scan log counts them.
+
+Skipped points (experience update plan, item 2.2): before a scan starts, and
+once before a queue starts, `zcore/channels/skip_count.py` counts the sweep
+points that a limit will refuse and the operator chooses Run anyway or Cancel.
+At the end the scan log lists the refused points of each channel. Points of
+compensated targets are only in the end report.
 
 ### 10. Session catalog (call 4, PR 17)
 

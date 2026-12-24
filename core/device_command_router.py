@@ -7,7 +7,7 @@ import uuid
 
 from PyQt6 import QtCore
 
-from zcore.channels import WriteSource
+from zcore.channels import ChannelId, WriteSource
 
 
 class DeviceCommandRouter(QtCore.QObject):
@@ -63,6 +63,13 @@ class DeviceCommandRouter(QtCore.QObject):
             return
         response = self.route_command(request)
         self.sig_command_responded.emit(response)
+
+    def write_refusal(self, device: str, channel: str, value) -> str | None:
+        """Why the safety gate would refuse a routed write, or ``None``.
+        Nothing is written."""
+        return self.main_window.channel_service.refusal(
+            ChannelId(device, channel), value, WriteSource.ROUTER
+        )
 
     def route_command(self, request: object) -> dict:
         if not isinstance(request, dict):
@@ -243,11 +250,24 @@ class DeviceCommandRouter(QtCore.QObject):
             scope = getattr(getattr(target, "logic", None), "routed_request", None)
             with scope() if callable(scope) else nullcontext():
                 if action == "read":
-                    result_value = self.main_window.read_info(full_channel_name)
+                    result_value = self.main_window.channel_service.read(full_channel_name)
                 else:
-                    self.main_window.write_info(
-                        value, full_channel_name, source=WriteSource.ROUTER
+                    result = self.main_window.channel_service.write(
+                        full_channel_name, value, WriteSource.ROUTER
                     )
+                    if not result.written:
+                        return self._make_error_response(
+                            request_id=request_id,
+                            source_device=source_device,
+                            action=action,
+                            target_device=target_device,
+                            channel=channel,
+                            error_code="write_refused",
+                            error_message=(
+                                f"{full_channel_name} = {value!r} was not written "
+                                f"({result.status.value}): {result.reason}"
+                            ),
+                        )
                     result_value = value
         except Exception as exc:
             return self._make_error_response(

@@ -74,7 +74,7 @@ from zcore.events import (
     StateChanged,
     ValueChanged,
 )
-from zcore.runner import Operation, Source
+from zcore.runner import Kind, Operation, Source
 
 from .device_log import append_device_log, configure_device_log
 from .event_bridge import QtEventBridge
@@ -196,6 +196,11 @@ class AutoPanel(QtWidgets.QWidget):
     def __init__(self, runner, parent=None):
         super().__init__(parent)
         self.runner = runner
+        # Where this panel's parameter writes go: ``call(operation) ->
+        # future``. The main window sets it to the channel service, whose
+        # safety gate then checks them; while it is None they go to the
+        # Runner, which checks the device limit itself.
+        self.submit_write = None
         self.spec = runner.spec
         self._rows: dict[str, _Row] = {}
         self._value_index: dict[str, _Row] = {}  # readable name -> its row
@@ -570,7 +575,10 @@ class AutoPanel(QtWidgets.QWidget):
         back to the GUI thread through the bridge."""
         description = operation.describe()
         try:
-            future = self.runner.submit(operation)
+            if operation.kind is Kind.SET and self.submit_write is not None:
+                future = self.submit_write(operation)
+            else:
+                future = self.runner.submit(operation)
         except Exception as exc:
             self.append_log(ERROR, f"{description} not submitted: {type(exc).__name__}: {exc}")
             if on_done is not None:

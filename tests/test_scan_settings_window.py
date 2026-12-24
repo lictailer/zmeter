@@ -322,7 +322,7 @@ class DeviceManagerScanSettingsTests(WindowTestCase):
         self.assertEqual(main.channels_without_scan_limit(["sim_channel_B", "mock_device_0_channel_A"]),
                          ["mock_device_0_channel_A"])
         self.assertFalse(main.write_info(5.0, "sim_channel_A"))
-        self.assertIn("Denied write", main.scan_range_window.log_plainTextEdit.toPlainText())
+        self.assertIn("Write refused", main.scan_range_window.log_plainTextEdit.toPlainText())
 
         # Scan Range window: ticks read-only, ranges saved to the working file.
         ranges = main.scan_range_window

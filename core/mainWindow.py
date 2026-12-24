@@ -7,15 +7,26 @@ import time
 from copy import deepcopy
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 
 import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
 from zcore.channels import WriteSource
-from zcore.channels.providers import ArtificialScanProvider, LegacyProvider, RunnerProvider
+from zcore.channels.artificial import artificial_provider
+from zcore.channels.providers import LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelService
+from zcore.channels.shift_compensation.logic import (
+    GROUPS as SHIFT_COMPENSATION_GROUPS,
+    SOURCE_GROUP as SHIFT_COMPENSATION_SOURCE_GROUP,
+    TARGET_GROUP as SHIFT_COMPENSATION_TARGET_GROUP,
+    ShiftCompensationLogic,
+    compensation_providers,
+)
 from zcore.channels.system import SystemDevice
-from zcore.scan_settings import scan_limits
+from zcore.events import LogEntry
+from zcore.safety import AuditLog, SafetyGate
+from zcore.scan_settings import scan_limits, wider_than_device
 from zcore.session import DeviceStatus
 from zui.bridge.facade import LogicFacade
 from zui.device_log import append_device_log, configure_device_log
@@ -59,12 +70,6 @@ from .slack_notify.scan_hook import register_slack_scan_hook
 from .slack_notify.settings import SlackTokenStore
 from .slack_notify.widgets import SlackPanel
 from .array_getters import ArrayCatalog, array_getter_specs
-from .shift_compensation.logic import (
-    GROUPS as SHIFT_COMPENSATION_GROUPS,
-    SOURCE_GROUP as SHIFT_COMPENSATION_SOURCE_GROUP,
-    TARGET_GROUP as SHIFT_COMPENSATION_TARGET_GROUP,
-    ShiftCompensationLogic,
-)
 
 configure_pyqtgraph()
 
@@ -114,6 +119,7 @@ class MainWindow(QtWidgets.QWidget):
         device_session=None,
         device_channels=None,
         device_config_path=None,
+        write_log_dir=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/mainwindow.ui", self)
@@ -231,18 +237,27 @@ class MainWindow(QtWidgets.QWidget):
             else str(device_config_path or "")
         )
         # Every channel read and write goes through the channel service
-        # (ADR 006); write_info and read_info forward to it. It owns the
-        # newest value of each channel written or read (and the scan setup
-        # snapshots). The legacy provider reads the catalog maps at every
-        # call, because a catalog change replaces them.
+        # (ADR 006); write_info and read_info forward to it. Its safety gate
+        # is the one place that refuses a value. It owns the newest value of
+        # each channel written or read (and the scan setup snapshots). The
+        # legacy provider reads the catalog maps at every call, because a
+        # catalog change replaces them. ``write_log_dir``: folder of the write
+        # audit log, None for no such file (tests).
         self.channel_service = ChannelService(
             LegacyProvider(
                 lambda: self.setter_equipment_info_for_scanning,
                 lambda: self.getter_equipment_info_for_scanning,
-                incomplete_on_false=SHIFT_COMPENSATION_GROUPS,
             ),
-            scan_limits=lambda: self.active_scan_range_limits,
-            on_scan_limit_refusal=lambda message: self._log_scan_range("WARNING", message),
+            gate=SafetyGate(lambda: self.active_scan_range_limits),
+            audit=(
+                None
+                if write_log_dir is None
+                else AuditLog(
+                    write_log_dir,
+                    on_error=lambda message: self.log_system_message("WARNING", message),
+                )
+            ),
+            log=self._log_channel_write,
         )
         self.channel_value_record = self.channel_service.record
 
@@ -351,7 +366,20 @@ class MainWindow(QtWidgets.QWidget):
         initial_button_plan = self._prepare_device_button_reconciliation(self.equips)
         self._commit_device_button_reconciliation(initial_button_plan)
         self._finalize_device_button_reconciliation(initial_button_plan)
+        self._route_panel_writes()
         self._configure_device_manager_shutdown_hooks()
+
+    def _route_panel_writes(self):
+        """Send the parameter writes of declarative devices' panels through
+        the channel service (source ``panel``)."""
+        for label in self._declarative_runners():
+            self.equips[label].submit_write = partial(self.channel_service.panel_write, label)
+
+    def _log_channel_write(self, level, message):
+        """A line of the channel service: a refused write, or a write to a
+        channel without a scan range. May be called from any thread."""
+        self._log_scan_range(level, message)
+        self.log_system_message(level, message)
 
     def log_system_message(self, level, message) -> bool:
         """Queue one concise application-level message for the System Log."""
@@ -823,7 +851,12 @@ class MainWindow(QtWidgets.QWidget):
 
     def setup_artificial_channel_info(self):
         self.artificial_channel_logic = ArtificialChannelLogic(
-            write_channel=self.write_info,
+            # Set Value of the 2D window. A write through the channel service
+            # (scan, queue, router) reaches the original channels with its own
+            # context instead.
+            write_channel=lambda value, channel: self.write_info(
+                value, channel, WriteSource.WINDOW
+            ),
             read_channel=self.read_info,
             parent=self,
             original_channel_x_limits=(-1.0, 1.0),
@@ -832,9 +865,8 @@ class MainWindow(QtWidgets.QWidget):
             resolve_device_label=self.resolve_device_label_for_channel,
         )
         self.update_artificial_channel_scan_info()
-        # Sweep-point writes and reads of the artificial channel (ADR 006).
-        self.channel_service.set_artificial_provider(
-            ArtificialScanProvider(self.artificial_channel_logic)
+        self.channel_service.add_provider(
+            artificial_provider(self.artificial_channel_logic.pair)
         )
 
         self.artificial_channel_2d = ArtificialChannel2D(
@@ -985,15 +1017,16 @@ class MainWindow(QtWidgets.QWidget):
             try:
                 channels = self._session_device_channels(device.name)
             except Exception as exc:
-                problems.append(f"{device.name}: {exc}")
+                problems.append(f"Scan ranges not applied for {device.name}: {exc}")
                 continue
             if channels.problem:
                 if device.entry.scan_ranges:
-                    problems.append(f"{device.name}: {channels.problem}")
+                    problems.append(f"Scan ranges not applied for {device.name}: {channels.problem}")
                 continue
             limits.update(scan_limits(device.entry, channels))
+            problems.extend(wider_than_device(device.entry, channels))
         for problem in problems:
-            message = f"[ScanRange] Scan ranges not applied for {problem}"
+            message = f"[ScanRange] {problem}"
             self._log_scan_range("WARNING", message)
             self.log_system_message("WARNING", message)
         self.scan_range_limits = limits
@@ -1124,12 +1157,14 @@ class MainWindow(QtWidgets.QWidget):
 
     def setup_shift_compensation_info(self):
         self.shift_compensation_logic = ShiftCompensationLogic(
-            write_channel=self.write_info,
-            read_channel=self.read_info,
-            value_record=self.channel_value_record,
-            parent=self,
+            value_record=self.channel_value_record
         )
-        self.shift_compensation_logic.sig_log.connect(self.log_system_message)
+        # log_system_message may be called from any thread.
+        self.shift_compensation_logic.events.subscribe(
+            lambda entry: self.log_system_message(entry.level, entry.message), LogEntry
+        )
+        for provider in compensation_providers(self.shift_compensation_logic):
+            self.channel_service.add_provider(provider)
         self.update_shift_compensation_scan_info()
         # The window is built on first open; it needs pyqtgraph and the
         # channel lists, and nothing else depends on it.
@@ -1167,28 +1202,27 @@ class MainWindow(QtWidgets.QWidget):
         }
 
     def _shift_compensation_callables(self, raw_setters, raw_getters):
-        logic = self.shift_compensation_logic
-        sources, targets = logic.published_channels(raw_setters, raw_getters)
+        """Catalog entries of the compensated groups. The channel service
+        reaches the channels through their virtual provider."""
+
+        sources, targets = self.shift_compensation_logic.published_channels(
+            raw_setters, raw_getters
+        )
         setters = {}
         getters = {}
-        if sources:
-            setters[SHIFT_COMPENSATION_SOURCE_GROUP] = {
-                channel: (lambda val, channel=channel: logic.write_source(channel, val))
-                for channel in sources
-            }
-            getters[SHIFT_COMPENSATION_SOURCE_GROUP] = {
-                channel: (lambda channel=channel: logic.read_source(channel))
-                for channel in sources
-            }
-        if targets:
-            setters[SHIFT_COMPENSATION_TARGET_GROUP] = {
-                channel: (lambda val, channel=channel: logic.write_target(channel, val))
-                for channel in targets
-            }
-            getters[SHIFT_COMPENSATION_TARGET_GROUP] = {
-                channel: (lambda channel=channel: logic.read_target(channel))
-                for channel in targets
-            }
+        for group, channels in (
+            (SHIFT_COMPENSATION_SOURCE_GROUP, sources),
+            (SHIFT_COMPENSATION_TARGET_GROUP, targets),
+        ):
+            if channels:
+                setters[group] = {
+                    channel: (lambda val, full=f"{group}_{channel}": self.write_info(val, full))
+                    for channel in channels
+                }
+                getters[group] = {
+                    channel: (lambda full=f"{group}_{channel}": self.read_info(full))
+                    for channel in channels
+                }
         return setters, getters
 
     def update_shift_compensation_scan_info(self):
@@ -2464,46 +2498,15 @@ class MainWindow(QtWidgets.QWidget):
 
         Returns True when the write ran, False when it was skipped (NaN),
         denied by a scan-range limit, or a compensated write was incomplete.
-        ``source`` says who asked (ADR 006); nothing depends on it yet.
+        ``source`` says who asked (ADR 006).
         """
 
         return self.channel_service.write(master, val, source).written
 
-    def _setter_label_for_channel(self, channel):
-        """Device label of a writable channel, as ``write_info`` resolves it.
-
-        The first label in ``setter_equipment_info_for_scanning`` that the
-        channel starts with, followed by an underscore; None when none does.
-        """
-        for label in self.setter_equipment_info_for_scanning:
-            if channel.startswith(f"{label}_"):
-                return label
-        return None
-
     def channels_without_scan_limit(self, channels):
-        """Physical channels in ``channels`` that have no active scan limit.
-
-        Labels are resolved like ``write_info`` does.  Channels that are not
-        physical device channels are skipped: the built-in ``default_*``
-        setters, artificial channels and Shift Compensation channels; the
-        physical writes they cause go through ``write_info`` and are what the
-        limits apply to.  Channels missing from the catalog are skipped too
-        (the scan reports those itself).  Each channel is listed once, in the
-        order given.
-        """
-        virtual_labels = {"default", "artificial_channel", *SHIFT_COMPENSATION_GROUPS}
-        limits = getattr(self, "active_scan_range_limits", {})
-        missing = []
-        for channel in dict.fromkeys(channels):
-            label = self._setter_label_for_channel(channel)
-            if label is None or label in virtual_labels:
-                continue
-            variable = self.get_variable(channel, label)
-            if variable not in self.setter_equipment_info_for_scanning[label]:
-                continue
-            if (label, variable) not in limits:
-                missing.append(channel)
-        return missing
+        """The device channels written by ``channels`` that have no scan range,
+        those behind artificial and compensated channels included."""
+        return self.channel_service.channels_without_scan_limit(channels)
 
     # def get_variable(self, name):
     #     counter = False

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
-from core.shift_compensation.persistence import (
+from zcore.channels.shift_compensation.persistence import (
     SET_FORMAT,
     MappingSetError,
     load_set,
