@@ -13,23 +13,11 @@ import unittest
 import numpy as np
 
 from core.shift_compensation.logic import ShiftCompensationLogic
+from tests.fake_channel_service import FakeArtificialPair
 from zcore.channels import WriteSource, WriteStatus
-from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
+from zcore.channels.artificial import artificial_provider
+from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
-
-
-class _ArtificialLogic:
-    """The part of the artificial channel logic the channel layer calls."""
-
-    artificial_channels = ("n", "E")
-
-    def __init__(self):
-        self.calls = []
-        self.answer = {"skipped": False}
-
-    def set_channel_value(self, name, value, is_scan_write=False):
-        self.calls.append((name, value, is_scan_write))
-        return dict(self.answer)
 
 
 class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
@@ -37,10 +25,10 @@ class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
     write that is not a sweep point (queue manual set, router)."""
 
     def setUp(self):
-        self.artificial = _ArtificialLogic()
+        self.artificial = FakeArtificialPair()
         setters = {"artificial_channel": {"n": lambda value: None}}
         self.service = ChannelService(LegacyProvider(lambda: setters, dict))
-        self.service.set_artificial_provider(ArtificialScanProvider(self.artificial))
+        self.service.add_provider(artificial_provider(self.artificial))
         self.addCleanup(self.service.close)
 
     def test_written_value_is_recorded_as_before(self):
@@ -77,22 +65,6 @@ class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
         self.assertEqual(self.artificial.calls, [])
 
 
-class _LimitedArtificialLogic:
-    """An artificial channel that refuses a value above its limit."""
-
-    artificial_channels = ("n", "E")
-
-    def __init__(self, limit):
-        self.limit = limit
-        self.value = 0.0
-
-    def set_channel_value(self, name, value, is_scan_write=False):
-        if value > self.limit:
-            return {"skipped": True, "reason": "original_limit_exceeded"}
-        self.value = value
-        return {"skipped": False}
-
-
 class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
     """Shift Compensation with the artificial channel as a mapping source
     writes through the channel service: when the artificial channel refuses
@@ -100,7 +72,7 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
     not written and the compensated write reports False."""
 
     def setUp(self):
-        self.artificial = _LimitedArtificialLogic(limit=5.0)
+        self.artificial = FakeArtificialPair(lambda _name, value: value > 5.0)
         self.target = 0.1
         self.target_writes = []
 
@@ -115,13 +87,13 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
             "daq": {"AO0": write_target},
         }
         getters = {
-            "artificial_channel": {"n": lambda: self.artificial.value},
+            "artificial_channel": {"n": lambda: self.artificial.values["n"]},
             "daq": {"AI0": lambda: self.target},
         }
         self.service = ChannelService(
             LegacyProvider(lambda: setters, lambda: getters)
         )
-        self.service.set_artificial_provider(ArtificialScanProvider(self.artificial))
+        self.service.add_provider(artificial_provider(self.artificial))
         self.addCleanup(self.service.close)
 
         self.logic = ShiftCompensationLogic(
@@ -149,7 +121,7 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
 
     def test_accepted_source_value_moves_the_source_and_corrects_the_target(self):
         self.assertTrue(self.logic.write_source("artificial_channel_n", 2.0))
-        self.assertEqual(self.artificial.value, 2.0)
+        self.assertEqual(self.artificial.values["n"], 2.0)
         self.assertEqual(self.target_writes, [0.12])
 
     def test_refused_source_value_leaves_the_target_alone_and_reports_false(self):
@@ -158,7 +130,7 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
 
         self.assertFalse(self.logic.write_source("artificial_channel_n", 9.0))
 
-        self.assertEqual(self.artificial.value, 2.0)  # the source did not move
+        self.assertEqual(self.artificial.values["n"], 2.0)  # the source did not move
         self.assertEqual(self.target_writes, [])  # no correction was written
         self.assertEqual(
             self.service.record.latest_write("artificial_channel_n").value, 2.0

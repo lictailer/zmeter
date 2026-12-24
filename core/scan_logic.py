@@ -489,7 +489,12 @@ class ScanLogic(QtCore.QThread):
             ]
         )
 
-    def looping(self, current_level):
+    def looping(self, current_level, pair_incomplete=False):
+        """Run one level. ``pair_incomplete``: the level above wrote one
+        channel of a coupled pair, its target was refused, and this level
+        writes the other channel (``_lower_level_completes_artificial_pair``).
+        Until such a write succeeds the outputs are not at the scan's
+        coordinates, so the points stay NaN."""
         # Base case
         if current_level == -1:
             return
@@ -529,15 +534,18 @@ class ScanLogic(QtCore.QThread):
                 return
 
             # write
-            self.multi_thread_write(current_level, target_index)
+            results = self.multi_thread_write(current_level, target_index)
 
             if self._pause_gate() or self.received_stop:
                 return
 
-            # The two skip flags of ADR 006 section 8, kept exactly: the
-            # artificial channel's flag (not consumed) and the scan-range
-            # refusal flag (consumed here).
-            skip_by_artificial = self.channels.virtual_refusal_pending()
+            # ADR 006 section 8: a point is skipped when the artificial
+            # channel refused its target (from the write results), or when a
+            # scan range refused a write (the flag, consumed here).
+            skip_by_artificial = any(result.refused_by_virtual for result in results)
+            if pair_incomplete and not skip_by_artificial:
+                pair_incomplete = not self._writes_coupled_channel(results)
+            skip_by_artificial = skip_by_artificial or pair_incomplete
             skip_by_global_limit = self.channels.consume_scan_limit_refusal()
             skip_current_point = bool(skip_by_artificial or skip_by_global_limit)
 
@@ -601,7 +609,7 @@ class ScanLogic(QtCore.QThread):
                 or self._lower_level_completes_artificial_pair(current_level)
             )
             if continue_lower_scan:
-                self.looping(current_level - 1)
+                self.looping(current_level - 1, skip_by_artificial)
 
             average_changed_getter_indices = []
             for getter_index, getter_spec in enumerate(self.level_getter_specs[current_level]):
@@ -674,6 +682,14 @@ class ScanLogic(QtCore.QThread):
             ):
                 return True
         return False
+
+    def _writes_coupled_channel(self, results):
+        """True when one of ``results`` is a write to a channel of a coupled
+        pair."""
+        coupled = {
+            channel.full for group in self.channels.coupled_groups() for channel in group
+        }
+        return any(result.channel in coupled for result in results)
 
     def store_getter_value(self, level_index, getter_index, value):
         indices_slice = slice(self.max_level, level_index, -1)
@@ -845,10 +861,10 @@ class ScanLogic(QtCore.QThread):
         run after the plain writes of the point: compensated sources next,
         compensated targets last, so a target correction always sees the
         source value written at this point. An aborted write (a force stop
-        during an artificial ramp) stops the scan."""
+        during an artificial ramp) stops the scan. Returns the results."""
         writing_device_channels = self._build_write_payload(level_index, target_index)
         if len(writing_device_channels) == 0:
-            return
+            return []
         batches = {
             device: {
                 self._point_channel(device, channel): value
@@ -874,6 +890,7 @@ class ScanLogic(QtCore.QThread):
                 exc=error.cause,
             )
         self._stop_if_aborted(results)
+        return results
 
     def _stop_if_aborted(self, results):
         if any(result.status is WriteStatus.ABORTED for result in results):
