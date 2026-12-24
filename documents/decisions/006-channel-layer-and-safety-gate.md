@@ -4,6 +4,7 @@
 - Date: 2026-12-11
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 003's transition interfaces, see "Relation to earlier ADRs")
+- Amended 2026-12-23: a missing scan limit stays a warning only, permanently (decision 9, check 4)
 
 ## Context
 
@@ -208,10 +209,15 @@ check before every provider write. The order of checks:
 2. The device limit applies to every source (`outside device limit`).
 3. The scan limit applies to `scan`, `queue` and `router` writes
    (`outside scan limit`).
-4. A missing device limit or scan limit is a warning, not a refusal, until
-   every device is migrated (end of phase 5); then a device without device
-   limits refuses to connect and a scan that writes a channel without a scan
-   limit refuses to start (ADR 003 decision 4).
+4. A missing device limit is a warning, not a refusal, until every device is
+   migrated (end of phase 5); then a device without device limits refuses to
+   connect (ADR 003 decision 4). A missing scan limit is a warning only,
+   permanently: a scan that writes a channel without a scan limit starts
+   with one warning line and is never refused for it (owner's decision of
+   2026-12-23, ADR 003 decision 4 as amended). Reason: a refusal would force
+   a new user to set ranges for every channel before a first scan, and the
+   ranges the user does set and the Artificial Channel limits protect the
+   sample.
 
 The gate may refuse more than today's checks, never less. The Runner keeps its
 own device-limit check behind the gate as a second line; both read the same

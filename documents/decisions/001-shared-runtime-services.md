@@ -57,7 +57,9 @@ the required typed service into enabled devices, and arrange for provider
 shutdown only after device sessions have been terminated. Constructing the
 provider remains side-effect free. Dropdown-based VISA widgets schedule
 worker-thread enumeration for the next Qt event-loop turn, but widget startup
-must not open an instrument session or connect to a device. Optional Kinesis
+must not open an instrument session or connect to a device. (Changed
+2026-12-23: the widgets no longer list by themselves; the enumeration starts
+only when the operator presses Refresh VISA.) Optional Kinesis
 runtimes remain unloaded until explicit connection.
 
 The common layer will provide:

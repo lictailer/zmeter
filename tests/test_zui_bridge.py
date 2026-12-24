@@ -311,20 +311,24 @@ class LifecycleMethodTests(QtCase):
             widget.force_stop()
         self.assertIn("controller silent", str(caught.exception))
 
-    def test_terminate_applies_safe_values_and_stops_the_runner(self):
+    def test_terminate_writes_no_safe_value_and_stops_the_runner(self):
         widget = self.connected_widget()
         widget.logic.set_bias(3.0)
         self.assertTrue(widget.terminate_dev())
-        self.assertEqual(self.driver.values["bias"], 0.0)
+        self.assertEqual(self.driver.values["bias"], 3.0)  # declares safe=0.0: left as set
+        self.assertEqual([c for c in self.driver.calls if c[0] == "set_bias"], [("set_bias", 3.0)])
         self.assertIn(("disconnect",), self.driver.calls)
         self.assertTrue(widget.bridge.closed)
 
     def test_disconnect_and_probes(self):
         widget = self.connected_widget()
         self.assertTrue(widget.is_connected())
+        widget.logic.set_bias(3.0)
         self.assertTrue(widget.disconnect_device())
         self.assertFalse(widget.is_connected())
         self.assertFalse(widget.is_busy())
+        self.assertEqual(self.driver.values["bias"], 3.0)  # declares safe=0.0: left as set
+        self.assertEqual([c for c in self.driver.calls if c[0] == "set_bias"], [("set_bias", 3.0)])
 
 
 def _profile(directory, *, connect_on_start=False, address="SIM::1"):
@@ -496,7 +500,7 @@ class DeviceManagerTests(QtCase):
         widget.logic.set_bias(2.5)
         window.shutdown_session()  # application shutdown: force stop, then terminate
         self.assertTrue(manager.teardown_report.succeeded)
-        self.assertEqual(driver.values["bias"], 0.0)  # safe value on terminate
+        self.assertEqual(driver.values["bias"], 2.5)  # program close writes no safe value
         self.assertIn(("disconnect",), driver.calls)
 
     def test_setup_capture_reads_snapshot_getters(self):

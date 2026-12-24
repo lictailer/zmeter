@@ -1,12 +1,13 @@
 """A VISA runtime for tests that build real VISA panels (sr860, sr830,
 keithley24xx, hp34401a).
 
-Those panels list VISA resources by themselves when they are built
-(``VisaResourceRefresh``). With a real ``RuntimeServices()`` that listing
-reaches ``pyvisa.ResourceManager()``: on a PC with NI-VISA installed it can
-open the real VISA library, and on 2026-12-11 its creation never returned
-and hung the Windows test run. Tests use this runtime instead, so no test
-reaches the VISA library. It lists nothing and opens nothing.
+Until 2026-12-23 those panels listed VISA resources by themselves when they
+were built (``VisaResourceRefresh``); now they list only when Refresh VISA is
+pressed. With a real ``RuntimeServices()`` a listing reaches
+``pyvisa.ResourceManager()``: on a PC with NI-VISA installed it can open the
+real VISA library, and on 2026-12-11 its creation never returned and hung the
+Windows test run. Tests keep using this runtime, so no test can reach the
+VISA library. It lists nothing and opens nothing.
 """
 
 from __future__ import annotations

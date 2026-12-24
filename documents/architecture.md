@@ -28,10 +28,12 @@ start_zmeter.py
   VISA devices receive `provider.visa`; K10CR1 and BBD30X receive
   `provider.kinesis`. Devices terminate before provider shutdown.
 - Runtime construction is side-effect free. Dropdown-based VISA widgets
-  schedule worker-thread discovery for the next Qt event-loop turn; this may
-  create the shared manager but does not open a device session. Discovery has a
+  list nothing by themselves (changed 2026-12-23): worker-thread discovery
+  starts only when the operator presses Refresh VISA; it may create the
+  shared manager but does not open a device session. Discovery has a
   10-second soft watchdog: timed-out results are ignored, while the worker and
-  runtime remain retained until the vendor call actually returns. Kinesis
+  runtime remain retained until the vendor call actually returns. A failed or
+  timed-out listing shows one sentence under the button. Kinesis
   validation, `clr`, DLL loading, and device connections remain explicit.
 - `MainWindow` turns an ordered manager snapshot into one immutable `DeviceCatalogSnapshot`. The device list is fixed once the profile loads (ADR 005); the catalog is rebuilt only for artificial-channel and Shift Compensation edits, after a side-effect-free idle/reference preflight. Callable maps, display choices, scan/manual menus, artificial-channel choices, active range-limit view, device buttons, and router catalog are reconciled as one UI-thread transaction. A consumer failure restores the preceding snapshot.
 - Catalog replacement is allowed only while scan and queue work, deferred output finalization, and queue UI completion are idle. References from executable available/queued/manual/current work, the live queue model, artificial-channel mappings, and device-owned state block removal. Active Shift Compensation mappings do not block: a mapping whose raw channel leaves the catalog is deactivated with a note, while queued work that uses its `compensated_*` channel still blocks as a normal reference. Completed Past items and the available template remain diagnostic references but do not block; definitions are never silently rewritten.

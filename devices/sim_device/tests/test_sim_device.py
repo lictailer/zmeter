@@ -161,6 +161,14 @@ class RunnerTests(unittest.TestCase):
         self.addCleanup(self.runner.shutdown, WAIT_S)
         self.assertTrue(self.runner.connect("SIM::TEST", source="test").ok)
 
+    def channel_writes(self):
+        """The channel writes the simulated instrument received so far."""
+        return [line for line in self.driver.command_log if "SET_CHANNEL_" in line]
+
+    def channel_values(self):
+        """The simulator's stored channel values; readable while disconnected."""
+        return {name: round(value, 9) for name, value in self.driver.simulator._channel_values.items()}
+
     def test_connect_reads_every_parameter_once(self):
         self.assertEqual(self.runner.state, DeviceState.IDLE)
         log = "\n".join(self.driver.command_log)
@@ -214,10 +222,27 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(report.safe.result(WAIT_S).ok)
         self.assertFalse(self.driver.get_output_enabled())
 
-    def test_disconnect_turns_the_output_off(self):
+    def test_disconnect_leaves_the_outputs_untouched(self):
         self.assertTrue(self.runner.set("output_enabled", True, source="panel").ok)
+        self.assertTrue(self.runner.set("channel_A", 1.5, source="panel").ok)
+        self.assertTrue(self.runner.set("ramp_channel_B", -0.3, source="panel").ok)
+        before = self.channel_writes()
         self.assertTrue(self.runner.disconnect(source="panel").ok)
-        self.assertFalse(self.driver.get_output_enabled())
+        self.assertFalse(self.driver.connected)
+        self.assertTrue(self.driver.get_output_enabled())  # declares safe=False: left on
+        self.assertEqual(self.channel_writes(), before)  # nothing written on the way out
+        self.assertEqual(self.channel_values(), {"A": 1.5, "B": -0.3})
+
+    def test_shutdown_leaves_the_outputs_untouched(self):
+        # Program close ends in Runner.shutdown().
+        self.assertTrue(self.runner.set("output_enabled", True, source="panel").ok)
+        self.assertTrue(self.runner.set("channel_A", 1.5, source="panel").ok)
+        before = self.channel_writes()
+        self.assertTrue(self.runner.shutdown(WAIT_S))
+        self.assertFalse(self.driver.connected)
+        self.assertTrue(self.driver.get_output_enabled())
+        self.assertEqual(self.channel_writes(), before)
+        self.assertEqual(self.channel_values(), {"A": 1.5, "B": 0.0})
 
     def test_multi_parameter_components(self):
         self.runner.set("channel_A", 0.5, source="panel")

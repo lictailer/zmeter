@@ -6,7 +6,7 @@ This package controls an HP 34401A-compatible digital multimeter through the sha
 
 It is registered under driver ID `hp34401a` with required connection field `address`. Keep `connect_on_start=false` for first commissioning. Cleanup after a VISA close failure still requires operator verification.
 
-After construction, the widget schedules one VISA enumeration on the next Qt event-loop turn. Discovery runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session. The operator can still click **Refresh VISA**. Connection owns one exclusive session lease; disconnect does not close other devices or the shared manager.
+The widget lists nothing by itself: the address dropdown shows the address set for the device, and the VISA list is filled only when the operator clicks **Refresh VISA** (changed 2026-12-23). The listing runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session; a failed or timed-out listing shows one sentence under the button. Connection owns one exclusive session lease; disconnect does not close other devices or the shared manager.
 
 ## Scan channels
 
