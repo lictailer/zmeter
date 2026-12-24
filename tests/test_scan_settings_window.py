@@ -186,6 +186,45 @@ class PopupTests(unittest.TestCase):
         self.assertEqual(dialog.scan_channels(), ticks)
         self.assertEqual(dialog.scan_ranges(), {"A": ScanRange(0.0, 1.0)})
 
+    def tick_buttons(self, dialog):
+        buttons = [b for b in dialog.findChildren(QtWidgets.QPushButton) if b.text() in ("Use all", "Use none")]
+        self.assertEqual(len(buttons), 4)
+        return buttons
+
+    def test_greyed_out_controls_say_why(self):
+        # Everything editable: no reason anywhere.
+        dialog = self.dialog()
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.assertEqual(ok.toolTip(), "")
+        self.assertIn("Empty every scan range", dialog.default_button.toolTip())
+        for button in self.tick_buttons(dialog):
+            self.assertTrue(button.isEnabled())
+            self.assertEqual(button.toolTip(), "")
+        self.assertEqual(dialog.range_edits("A")[0].toolTip(), "")
+        # OK greyed out by a range that is not valid.
+        dialog.set_range("A", "-20", "")
+        self.assertFalse(ok.isEnabled())
+        self.assertEqual(ok.toolTip(), dialog.problem())
+        dialog.set_range("A", "", "")
+        self.assertEqual(ok.toolTip(), "")
+
+        # The main window's read-only mode: the caller's note is the reason.
+        note = "Scan ranges are read-only while a scan is running."
+        locked = self.dialog(ticks_editable=False, ranges_editable=False, note=note)
+        for button in self.tick_buttons(locked):
+            self.assertFalse(button.isEnabled())
+            self.assertEqual(button.toolTip(), "'Use in scans' is fixed after Enter ZMeter.")
+        self.assertFalse(locked.default_button.isEnabled())
+        self.assertEqual(locked.default_button.toolTip(), note)
+        self.assertEqual(locked.range_edits("A")[0].toolTip(), note)
+
+        # Channels that cannot be read: nothing can be changed.
+        broken = ScanSettingsDialog("dev", DeviceChannels(problem="boom"), scan_ranges={}, scan_channels=None)
+        self.addCleanup(broken.deleteLater)
+        for button in (*self.tick_buttons(broken), broken.default_button):
+            self.assertFalse(button.isEnabled())
+            self.assertEqual(button.toolTip(), "Nothing can be changed here: boom.")
+
 
 class DeviceManagerScanSettingsTests(WindowTestCase):
     def edit_with(self, edit):

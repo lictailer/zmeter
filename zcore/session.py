@@ -16,8 +16,10 @@ Rules:
   is never built. Nothing connects by itself.
 * ``connect_all`` connects every built device that is disconnected or failed,
   in list order, without waiting for the previous one; one failure does not
-  stop the others. A wrong instrument is left alone until its address
-  changes or the operator chooses Connect anyway.
+  stop the others. It leaves a wrong instrument alone: the operator decides
+  in that row between Retry (``connect``: the checked connect again at the
+  same address, for example after fixing a cable), Connect anyway
+  (``connect`` with ``accept_identity``) and a new address.
 * After ``freeze()`` the list is fixed: add, remove, rename, set address and
   replace are refused, and so is a change of the "Use in scans" ticks.
   Connect, disconnect and scan range changes stay allowed.
@@ -422,8 +424,10 @@ class Session:
     # --- connections (allowed after freeze) ---------------------------------
 
     def connect(self, name: str, *, accept_identity: bool = False) -> SessionDevice:
-        """Start connecting one device. ``accept_identity`` is Connect
-        anyway: connect once with the identity check skipped."""
+        """Start connecting one device that is disconnected, failed or a
+        wrong instrument (Retry: the identity is checked again at the same
+        address). ``accept_identity`` is Connect anyway: connect once with
+        the identity check skipped."""
         with self._operation():
             item = self._item(name)
             if not item.built:

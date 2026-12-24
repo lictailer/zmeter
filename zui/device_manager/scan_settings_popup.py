@@ -77,6 +77,13 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         self.ranges_editable = bool(ranges_editable) and not channels.problem
         self._ranges: dict[str, ScanRange | None] = {}
         self._problem = ""
+        # Why the ticks and the scan ranges are locked ("" when they can be
+        # changed); the tooltip of each greyed-out control.
+        if channels.problem:
+            self._ticks_locked = self._ranges_locked = f"Nothing can be changed here: {channels.problem}."
+        else:
+            self._ticks_locked = "" if ticks_editable else "'Use in scans' is fixed after Enter ZMeter."
+            self._ranges_locked = "" if ranges_editable else (note or "Scan ranges cannot be changed now.")
 
         self.setWindowTitle(f"Scan settings: {device}")
         self.resize(760, 560)
@@ -129,12 +136,18 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         for title, state in (("Use all", True), ("Use none", False)):
             button = QtWidgets.QPushButton(title, box)
             button.setEnabled(self.ticks_editable)
+            button.setToolTip(self._ticks_locked)
             button.clicked.connect(lambda _=False, k=kind, s=state: self.set_all_ticks(k, s))
             row.addWidget(button)
         if kind == CONTROL:
             self.default_button = QtWidgets.QPushButton("Set all to default", box)
-            self.default_button.setToolTip("Empty every scan range, so each channel uses its default range")
             self.default_button.setEnabled(self.ranges_editable and bool(self.channels.controls))
+            if self._ranges_locked:
+                self.default_button.setToolTip(self._ranges_locked)
+            elif not self.channels.controls:
+                self.default_button.setToolTip("This device has no control channels.")
+            else:
+                self.default_button.setToolTip("Empty every scan range, so each channel uses its default range")
             self.default_button.clicked.connect(self.set_all_to_default)
             row.addWidget(self.default_button)
         return box
@@ -170,6 +183,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
                 edit = QtWidgets.QLineEdit(_bound_text(value), table)
                 edit.setPlaceholderText("default")
                 edit.setReadOnly(not self.ranges_editable)
+                edit.setToolTip(self._ranges_locked)
                 edit.textChanged.connect(self._validate)
                 table.setCellWidget(row, column, edit)
         table.resizeColumnsToContents()
@@ -312,7 +326,9 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         self._ranges = ranges
         self._problem = "; ".join(problems)
         self.problem_label.setText(self._problem)
-        self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(not problems)
+        ok = self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(not problems)
+        ok.setToolTip(self._problem)  # why OK is greyed out
 
     def accept(self) -> None:
         self._validate()

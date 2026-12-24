@@ -22,8 +22,15 @@ that is not valid or that repeats another name is marked red, while it is
 typed and in rows loaded from a file.
 
 Enter ZMeter saves, freezes the Session and emits ``entered``; the start
-code builds the main window from the same devices. It connects nothing and
-never waits for a device.
+code builds the main window from the same devices. It connects nothing. It
+is refused (button greyed out, with the device names in its tooltip) while
+a device is still connecting, so no connect ends after the main window
+opened. That covers a connect started in this window and, for a declarative
+device, one started in the device's own panel (``connect_running``).
+
+Messages: a refused or ignored action writes one plain sentence to the log
+pane at the bottom of the window, and a control that is greyed out says why
+in its tooltip.
 """
 
 from __future__ import annotations
@@ -49,7 +56,7 @@ from zcore.device_config import (
     new_name_problem,
     save_device_config,
 )
-from zcore.events import LogEntry
+from zcore.events import LogEntry, StateChanged
 from zcore.scan_settings import DeviceChannels
 from zcore.session import (
     CONNECTED_STATUSES,
@@ -85,6 +92,15 @@ RENAME_WARNING = (
 
 BAD_NAME_BACKGROUND = "#ffd6d6"
 
+SEARCH_TOOLTIP = (
+    "List VISA resources, COM ports, Kinesis serials and NI devices. "
+    "Sends nothing to any instrument and opens no port."
+)
+SCAN_SETTINGS_TOOLTIP = "Channels used in scans and their scan ranges"
+LIST_FIXED = "The device list is fixed after Enter ZMeter."
+# How the Session words the reason of a disconnect that failed.
+DISCONNECT_FAILED = "disconnect failed:"
+
 # Starting widths in pixels; the operator can still drag them. The address
 # column takes the spare width.
 COLUMN_WIDTHS = {NAME_COLUMN: 190, DRIVER_COLUMN: 150, IDENTITY_COLUMN: 200}
@@ -92,6 +108,19 @@ COLUMN_WIDTHS = {NAME_COLUMN: 190, DRIVER_COLUMN: 150, IDENTITY_COLUMN: 200}
 
 def _status_text(status: str) -> str:
     return status[:1].upper() + status[1:] if status else ""
+
+
+def _names_text(names: Sequence[str]) -> str:
+    """``a``, ``a and b`` or ``a, b and c``."""
+    names = list(names)
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _sentence(text: str) -> str:
+    text = str(text).strip()
+    return text if text.endswith((".", "!", "?")) else f"{text}."
 
 
 class _NameDelegate(QtWidgets.QStyledItemDelegate):
@@ -127,12 +156,18 @@ class _RowActions(QtWidgets.QWidget):
         super().__init__(parent)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(2, 0, 2, 0)
+        # Shown only after a "wrong instrument" result, next to "Connect anyway…".
+        self.retry_button = QtWidgets.QPushButton("Retry", self)
+        self.retry_button.setToolTip("Connect again at the same address, with the identity check")
+        self.retry_button.setVisible(False)
         self.connect_button = QtWidgets.QPushButton("Connect", self)
         self.panel_button = QtWidgets.QPushButton("Panel", self)
         self.scan_button = QtWidgets.QPushButton("Scan settings…", self)
-        self.scan_button.setToolTip("Channels used in scans and their scan ranges")
+        self.scan_button.setToolTip(SCAN_SETTINGS_TOOLTIP)
         self.remove_button = QtWidgets.QPushButton("Remove", self)
-        for button in (self.connect_button, self.panel_button, self.scan_button, self.remove_button):
+        for button in (
+            self.retry_button, self.connect_button, self.panel_button, self.scan_button, self.remove_button
+        ):
             layout.addWidget(button)
         # Wide enough for every label the first button takes.
         metrics = self.connect_button.fontMetrics()
@@ -159,6 +194,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         open_panel: Callable[[str], None] | None = None,
         import_workbook: Callable[[Path], object] | None = None,
         channel_info: Callable[[str], DeviceChannels] | None = None,
+        connect_running: Callable[[str], bool] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -172,6 +208,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._open_panel = open_panel
         self._import_workbook = import_workbook
         self._channel_info = channel_info
+        # True while a device's own connect is running, however it was started
+        # (a connect started in the device's panel has no Session status).
+        self._connect_running = connect_running
         self.found: tuple[FoundAddress, ...] | None = None
         self.last_search_at: float | None = None
         self._search_thread: threading.Thread | None = None
@@ -196,10 +235,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         bar = QtWidgets.QHBoxLayout()
         self.add_button = QtWidgets.QPushButton("Add device…", central)
         self.search_button = QtWidgets.QPushButton("Search", central)
-        self.search_button.setToolTip(
-            "List VISA resources, COM ports, Kinesis serials and NI devices. "
-            "Sends nothing to any instrument and opens no port."
-        )
+        self.search_button.setToolTip(SEARCH_TOOLTIP)
         self.connect_all_button = QtWidgets.QPushButton("Connect all", central)
         self.disconnect_all_button = QtWidgets.QPushButton("Disconnect all", central)
         self.load_button = QtWidgets.QPushButton("Load…", central)
@@ -324,6 +360,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 box.committed.connect(lambda text, name=device.name: self.set_address(name, text))
                 self.table.setCellWidget(row, ADDRESS_COLUMN, box)
                 actions = _RowActions(self.table)
+                actions.retry_button.clicked.connect(lambda _=False, name=device.name: self.retry_connection(name))
                 actions.connect_button.clicked.connect(lambda _=False, name=device.name: self.toggle_connection(name))
                 actions.panel_button.clicked.connect(lambda _=False, name=device.name: self.open_panel(name))
                 actions.scan_button.clicked.connect(lambda _=False, name=device.name: self.open_scan_settings(name))
@@ -399,10 +436,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 name_item.setBackground(QtGui.QBrush())
                 if editable:
                     name_item.setToolTip("Double-click to rename")
-                elif valid and not frozen:
+                elif frozen:
+                    name_item.setToolTip(LIST_FIXED)
+                elif valid:
                     name_item.setToolTip("Disconnect the device to rename it")
                 else:
-                    name_item.setToolTip("")
+                    name_item.setToolTip(self._not_built_reason(device))
             info = self.drivers.get(device.driver)
             driver_item = self.table.item(row, DRIVER_COLUMN)
             driver_item.setText(device.driver or "?")
@@ -417,29 +456,79 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             box: AddressBox = self.table.cellWidget(row, ADDRESS_COLUMN)
             box.set_state(device.address, self._choices_for(device))
             box.setEnabled(valid and idle and not frozen)
+            if frozen:
+                box.setToolTip(LIST_FIXED)
+            elif not valid:
+                box.setToolTip(self._not_built_reason(device))
+            elif not idle:
+                box.setToolTip("Disconnect the device to change its address")
+            else:
+                box.setToolTip("")
             actions: _RowActions = self.table.cellWidget(row, ACTIONS_COLUMN)
             built = device.status is not DeviceStatus.BUILD_FAILED
+            # Why Connect, Panel and Scan settings are greyed out ("" when built).
+            not_built = "" if built else self._not_built_reason(device)
+            wrong = device.status is DeviceStatus.WRONG_INSTRUMENT
             if device.status in LIVE_STATUSES:
                 actions.connect_button.setText("Disconnect")
-            elif device.status is DeviceStatus.WRONG_INSTRUMENT:
+            elif wrong:
                 actions.connect_button.setText("Connect anyway…")
             else:
                 actions.connect_button.setText("Connect")
             actions.connect_button.setEnabled(built)
+            actions.connect_button.setToolTip(
+                "Connect once without the identity check (asks first)" if wrong else not_built
+            )
+            if actions.retry_button.isHidden() == wrong:
+                # The plain Retry appears only next to "Connect anyway…".
+                actions.retry_button.setVisible(wrong)
+                self.table.resizeColumnToContents(ACTIONS_COLUMN)
             actions.panel_button.setEnabled(built and self._open_panel is not None)
+            actions.panel_button.setToolTip(
+                not_built or ("" if self._open_panel is not None else "Panels are not available in this start.")
+            )
             actions.scan_button.setEnabled(built and self._channel_info is not None)
+            actions.scan_button.setToolTip(
+                not_built
+                or (SCAN_SETTINGS_TOOLTIP if self._channel_info is not None
+                    else "Scan settings are not available in this start.")
+            )
             actions.remove_button.setEnabled(not frozen)
+            actions.remove_button.setToolTip(LIST_FIXED if frozen else "")
             self.table.resizeColumnToContents(STATUS_COLUMN)
         finally:
             self._updating = False
+
+    @staticmethod
+    def _not_built_reason(device: SessionDevice) -> str:
+        """Why a "Build failed" row's controls are greyed out."""
+        if device.entry.problem:
+            return _sentence(f"This row cannot be used: {device.entry.problem}") + (
+                " Remove it, or fix the file and load it again."
+            )
+        return _sentence(f"Not available: {device.name} could not be built ({device.reason})")
 
     def _refresh_controls(self) -> None:
         frozen = self.session.frozen
         for button in (self.add_button, self.load_button):
             button.setEnabled(not frozen)
+            button.setToolTip(LIST_FIXED if frozen else "")
         searching = self._search_thread is not None
         self.search_button.setEnabled(self._search is not None and not searching and not frozen)
         self.search_button.setText("Searching…" if searching else "Search")
+        if self._search is None:
+            self.search_button.setToolTip("Search is not available in this start.")
+        elif searching:
+            self.search_button.setToolTip("A search is running. Wait until it ends.")
+        else:
+            self.search_button.setToolTip(LIST_FIXED if frozen else SEARCH_TOOLTIP)
+        # Enter ZMeter waits for every connect that is still running; the
+        # status events re-enable it when the last one ends.
+        connecting = self.connecting_names()
+        self.enter_button.setEnabled(not connecting)
+        self.enter_button.setToolTip(
+            f"Waiting for {_names_text(connecting)} to finish connecting." if connecting else ""
+        )
         dirty = " (unsaved changes; saved on Enter ZMeter or Quit)" if self.session.dirty else ""
         self.file_label.setText(f"Working file: {self.working_path}{dirty}")
 
@@ -482,6 +571,10 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self._refresh_controls()
         elif isinstance(event, SessionFrozen):
             self.refresh_table()
+        elif isinstance(event, StateChanged):
+            # A device's own state changed, for example a connect started in
+            # its panel began or ended: Enter ZMeter follows it.
+            self._refresh_controls()
         elif isinstance(event, LogEntry):
             self.log_message(event.level, f"{event.device}: {event.message}")
 
@@ -493,21 +586,41 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self.log_message("INFO", f"{event.device} connected (not verified: this driver does not identify the instrument yet)")
         elif status == DeviceStatus.WRONG_INSTRUMENT.value:
             reason = event.reason if event.reason.startswith("wrong instrument") else f"wrong instrument? {event.reason}"
-            self.log_message("WARNING", f"{event.device}: {reason}. Check the address, or use Connect anyway.")
+            self.log_message(
+                "WARNING",
+                _sentence(f"{event.device}: {reason}")
+                + " Check the cable and the address, then click Retry; or use Connect anyway.",
+            )
         elif status == DeviceStatus.FAILED.value:
-            self.log_message("ERROR", f"{event.device} failed: {event.reason}")
+            if event.reason.startswith(DISCONNECT_FAILED):
+                reason = event.reason[len(DISCONNECT_FAILED):].strip()
+                self.log_message(
+                    "ERROR",
+                    _sentence(f"{event.device} was not disconnected: {reason}")
+                    + " It may still be connected; try Disconnect again or use its panel.",
+                )
+            else:
+                self.log_message(
+                    "ERROR",
+                    _sentence(f"{event.device} did not connect: {event.reason}")
+                    + " Check the address and that the instrument is on, then click Connect again.",
+                )
         elif status == DeviceStatus.BUILD_FAILED.value and event.reason:
-            self.log_message("ERROR", f"{event.device} is not built: {event.reason}")
+            self.log_message("ERROR", _sentence(f"{event.device} could not be built: {event.reason}"))
 
     # --- list operations --------------------------------------------------------
 
-    def _run(self, what: str, operation: Callable[[], object]):
+    def _run(self, refused: str, operation: Callable[[], object]):
+        """Run one Session operation. ``refused`` says what did not happen
+        ("sr860_0 was not renamed"); with the reason it is the one sentence
+        the operator reads in the log pane when the operation is refused."""
         try:
             return operation()
         except SessionError as exc:
-            self.log_message("WARNING", f"{what}: {exc}")
+            self.log_message("WARNING", _sentence(f"{refused}: {exc}"))
         except Exception as exc:  # noqa: BLE001 - shown, never raised into Qt
-            self.log_message("ERROR", f"{what} failed: {type(exc).__name__}: {exc}")
+            reason = str(exc).strip()
+            self.log_message("ERROR", _sentence(f"{refused}: {reason}" if reason else refused))
         finally:
             self._refresh_controls()
         return None
@@ -528,7 +641,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         if address is None:
             info = self.drivers.get(driver)
             address = "" if info is None else self.address_helper(info)[1]
-        device = self._run(f"Add {name or driver}", lambda: self.session.add(driver, name=name, address=address))
+        device = self._run(f"{name or driver} was not added", lambda: self.session.add(driver, name=name, address=address))
         if device is not None:
             where = f" at {device.address}" if device.address else ""
             self.log_message("INFO", f"Added {device.name} ({device.driver}){where}")
@@ -540,7 +653,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         if self.session.frozen:
             return
         before = len(self.session.names)
-        self._run(f"Remove {name}", lambda: self.session.remove(name, index=index))
+        self._run(f"{name} was not removed", lambda: self.session.remove(name, index=index))
         if len(self.session.names) < before:
             self.log_message("INFO", f"Removed {name}")
 
@@ -548,7 +661,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         new_name = new_name.strip()
         if new_name == name:
             return True
-        device = self._run(f"Rename {name}", lambda: self.session.rename(name, new_name))
+        device = self._run(f"{name} was not renamed", lambda: self.session.rename(name, new_name))
         if device is None:
             return False
         self.log_message("WARNING", f"Renamed {name} to {new_name}. {RENAME_WARNING}")
@@ -566,7 +679,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 self._updating = False
 
     def set_address(self, name: str, address: str) -> None:
-        device = self._run(f"Address of {name}", lambda: self.session.set_address(name, address))
+        device = self._run(f"The address of {name} was not changed", lambda: self.session.set_address(name, address))
         if device is None:
             try:
                 self._show_device(self.session.device(name))
@@ -588,11 +701,16 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         except SessionError:
             return
         if device.status in LIVE_STATUSES:
-            self._run(f"Disconnect {name}", lambda: self.session.disconnect(name))
+            self._run(f"{name} was not disconnected", lambda: self.session.disconnect(name))
         elif device.status is DeviceStatus.WRONG_INSTRUMENT:
             self.connect_anyway(name)
         else:
-            self._run(f"Connect {name}", lambda: self.session.connect(name))
+            self._run(f"{name} was not connected", lambda: self.session.connect(name))
+
+    def retry_connection(self, name: str) -> None:
+        """Retry after "wrong instrument": the normal checked connect at the
+        same address (for example after fixing a cable)."""
+        self._run(f"{name} was not connected", lambda: self.session.connect(name))
 
     def connect_anyway(self, name: str) -> None:
         device = self.session.device(name)
@@ -604,20 +722,39 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             CANCEL,
         )
         if answer == YES:
-            self._run(f"Connect {name} anyway", lambda: self.session.connect(name, accept_identity=True))
+            self._run(f"{name} was not connected", lambda: self.session.connect(name, accept_identity=True))
 
     def connect_all(self) -> None:
-        started = self._run("Connect all", self.session.connect_all) or ()
-        self.log_message("INFO", f"Connect all: {len(started)} device(s) connecting" + (f" ({', '.join(started)})" if started else ""))
+        started = self._run("Connect all did not run", self.session.connect_all)
+        if started is None:
+            return
+        if started:
+            message = f"Connect all: connecting {_names_text(started)}."
+        else:
+            message = "Connect all: no device is waiting to be connected."
+        # Rows that Connect all leaves alone are named, not skipped silently.
+        devices = self.session.devices()
+        wrong = [d.name for d in devices if d.status is DeviceStatus.WRONG_INSTRUMENT]
+        unbuilt = [d.name for d in devices if d.status is DeviceStatus.BUILD_FAILED]
+        if wrong:
+            message += f" Left alone (wrong instrument; use Retry or Connect anyway in the row): {_names_text(wrong)}."
+        if unbuilt:
+            message += f" Left alone (build failed): {_names_text(unbuilt)}."
+        self.log_message("INFO", message)
 
     def disconnect_all(self) -> None:
-        started = self._run("Disconnect all", self.session.disconnect_all) or ()
-        self.log_message("INFO", f"Disconnect all: {len(started)} device(s)")
+        started = self._run("Disconnect all did not run", self.session.disconnect_all)
+        if started is None:
+            return
+        if started:
+            self.log_message("INFO", f"Disconnect all: disconnecting {_names_text(started)}.")
+        else:
+            self.log_message("INFO", "Disconnect all: no device is connected.")
 
     def open_panel(self, name: str) -> None:
         if self._open_panel is None:
             return
-        self._run(f"Open the panel of {name}", lambda: self._open_panel(name))
+        self._run(f"The panel of {name} was not opened", lambda: self._open_panel(name))
 
     def scan_settings_dialog(self, name: str) -> ScanSettingsDialog | None:
         """The scan settings popup of one built device (None if it has no
@@ -652,7 +789,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
     def apply_scan_settings(self, name: str, dialog: ScanSettingsDialog) -> bool:
         before = self.session.device(name).entry
         device = self._run(
-            f"Scan settings of {name}",
+            f"The scan settings of {name} were not changed",
             lambda: self.session.set_scan_settings(
                 name, scan_ranges=dialog.scan_ranges(), scan_channels=dialog.scan_channels()
             ),
@@ -724,7 +861,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             )
             if not address:
                 continue
-            if self._run(f"Address of {device.name}", lambda d=device, a=address: self.session.set_address(d.name, a)):
+            if self._run(f"The address of {device.name} was not filled in", lambda d=device, a=address: self.session.set_address(d.name, a)):
                 self.log_message("INFO", f"{device.name}: address {address} filled in (default)")
 
     # --- files ----------------------------------------------------------------
@@ -788,7 +925,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         try:
             config = load_device_config(path, self.drivers.values())
         except (OSError, DeviceConfigFileError) as exc:
-            self.log_message("ERROR", f"Could not load {path}: {exc}")
+            # A file error reads "[Errno 2] No such file…"; show its plain part.
+            reason = f"{path}: {exc.strerror}" if isinstance(exc, OSError) and exc.strerror else str(exc)
+            self.log_message("ERROR", _sentence(f"Nothing was loaded and the current list is kept: {reason}"))
             return False
         dirty = path.resolve() != self.working_path.resolve()
         self._replace(config, dirty=dirty, source=str(path))
@@ -797,12 +936,15 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
     def import_from(self, path: Path) -> bool:
         """Read a workbook and show the import list (ADR 005, decision 5)."""
         if self._import_workbook is None:
-            self.log_message("ERROR", "Excel import is not available in this start")
+            self.log_message("ERROR", "Nothing was imported: Excel import is not available in this start.")
             return False
         try:
             result = self._import_workbook(Path(path))
         except Exception as exc:  # noqa: BLE001 - the loader's errors are shown
-            self.log_message("ERROR", f"Could not read {path}: {exc}")
+            self.log_message(
+                "ERROR",
+                _sentence(f"Nothing was imported and the current list is kept; {path} could not be read: {exc}"),
+            )
             return False
         dialog = ImportDialog(result, str(path), parent=self)
         if not self.run_dialog(dialog):
@@ -820,7 +962,10 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         for candidate in (folder / "config" / "device_config.json", folder / "device_config.xlsx"):
             if candidate.is_file():
                 return self.load_path(candidate)
-        self.log_message("WARNING", f"{folder} has neither config/device_config.json nor device_config.xlsx")
+        self.log_message(
+            "WARNING",
+            f"Nothing was loaded: {folder} has neither config/device_config.json nor device_config.xlsx.",
+        )
         return False
 
     def _replace(self, config, *, dirty: bool, source: str) -> None:
@@ -867,8 +1012,19 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def enter(self) -> bool:
         """Save, fix the list and hand over to the main window. Connects
-        nothing; unconnected devices are listed by the main window."""
+        nothing; unconnected devices are listed by the main window. Refused
+        while a device is still connecting (every way of entering ends
+        here, so the check holds for the button and for the Enter key)."""
         if self._entered:
+            return False
+        connecting = self.connecting_names()
+        if connecting:
+            self.log_message(
+                "WARNING",
+                f"Enter ZMeter is not possible yet: waiting for {_names_text(connecting)} to finish connecting. "
+                "Wait, or click Disconnect in that row if it shows one.",
+            )
+            self._refresh_controls()
             return False
         try:
             self.session.save(self.working_path)
@@ -917,3 +1073,14 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def connected_names(self) -> tuple[str, ...]:
         return tuple(d.name for d in self.session.devices() if d.status in CONNECTED_STATUSES)
+
+    def connecting_names(self) -> tuple[str, ...]:
+        """The devices whose connect is still running, in list order: a
+        connect started here (status connecting) or, for a declarative
+        device, one started in the device's own panel."""
+        running = self._connect_running
+        return tuple(
+            d.name
+            for d in self.session.devices()
+            if d.status is DeviceStatus.CONNECTING or (running is not None and running(d.name))
+        )

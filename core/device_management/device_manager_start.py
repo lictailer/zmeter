@@ -134,6 +134,7 @@ class DeviceManagerStart:
             open_panel=self.open_panel,
             import_workbook=self.import_workbook,
             channel_info=self.channel_info,
+            connect_running=self.host.connect_running,
         )
         for warning in (*self.known_warnings, *self.channel_default_warnings):
             window.log_message("WARNING", warning)
