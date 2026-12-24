@@ -173,6 +173,102 @@ class K10CR1SharedRuntimeTests(unittest.TestCase):
         self.assertEqual(entries[-1][0], "ERROR")
         self.assertIn("code 8", entries[-1][1])
 
+    def test_connect_works_after_a_failed_file_check_without_a_restart(self):
+        # The real shared runtime with a fake DLL loader: a wrong vendor
+        # folder fails the connect before anything is loaded, and the next
+        # Connect on the panel works once the files are right.
+        from pathlib import Path
+
+        from core.shared_runtime.kinesis import KinesisProcessSelection, KinesisRuntime
+        from tests.test_shared_kinesis_runtime import make_runtime_dir
+
+        class FakeLibrary:
+            def __init__(self):
+                self.functions = {}
+
+            def __getattr__(self, name):
+                result = 1 if name == "ISC_GetHardwareInfoBlock" else 0
+                return self.functions.setdefault(name, FakeCFunction(result))
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        runtime_dir = make_runtime_dir(Path(temp.name))
+        loads = []
+        runtime = KinesisRuntime(
+            runtime_dir=runtime_dir,
+            native_loader=lambda path: loads.append(path) or FakeLibrary(),
+            managed_loader=lambda _base, _paths: self.fail("no managed load for a K10CR1"),
+            dll_directory_loader=lambda _path: object(),
+            selection_guard=KinesisProcessSelection(),
+        )
+        vendor_file = runtime_dir / "ftd2xx.dll"
+        content = vendor_file.read_bytes()
+        vendor_file.unlink()
+
+        widget = K10CR1(runtime)
+        self.addCleanup(widget.close)
+        logic = widget.logic
+        logic.assign_serial("12345678")
+        with mock.patch.object(bindings, "_runtime", None):
+            self.assertFalse(logic.connect())
+            self.app.processEvents()
+            self.assertFalse(logic.is_connected)
+            self.assertEqual(loads, [])
+            self.assertEqual(runtime.diagnostics["owners"], [])
+            log = widget.log_textEdit.toPlainText()
+            self.assertIn("The Thorlabs Kinesis libraries were not loaded", log)
+            self.assertIn("ZMeter does not need a restart", log)
+
+            vendor_file.write_bytes(content)  # the operator fixed the folder
+            self.assertTrue(logic.connect())
+            self.assertTrue(logic.is_connected)
+            self.assertEqual(len(loads), 1)
+            logic.disconnect()
+            self.assertEqual(runtime.diagnostics["owners"], [])
+
+    def test_connect_after_a_failed_library_load_says_to_restart(self):
+        from pathlib import Path
+
+        from core.shared_runtime.kinesis import KinesisProcessSelection, KinesisRuntime
+        from tests.test_shared_kinesis_runtime import make_runtime_dir
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        loads = []
+
+        def bad_loader(path):
+            loads.append(path)
+            raise OSError("bad dll")
+
+        runtime = KinesisRuntime(
+            runtime_dir=make_runtime_dir(Path(temp.name)),
+            native_loader=bad_loader,
+            dll_directory_loader=lambda _path: object(),
+            selection_guard=KinesisProcessSelection(),
+        )
+        widget = K10CR1(runtime)
+        self.addCleanup(widget.close)
+        logic = widget.logic
+        logic.assign_serial("12345678")
+        restart = "Close ZMeter and start it again; if it repeats, check the Kinesis installation."
+        with mock.patch.object(bindings, "_runtime", None):
+            self.assertFalse(logic.connect())
+            self.app.processEvents()
+            self.assertIn(
+                f"The Thorlabs Kinesis libraries failed to load (k10cr1: bad dll). {restart}",
+                widget.log_textEdit.toPlainText(),
+            )
+            # The second Connect click: refused before any load, same advice.
+            logic.job = "connect"
+            logic.run()
+            self.app.processEvents()
+            self.assertIn(
+                f"The Thorlabs Kinesis libraries failed to load earlier (k10cr1: bad dll). {restart}",
+                widget.log_textEdit.toPlainText(),
+            )
+            self.assertEqual(len(loads), 1)
+            self.assertEqual(runtime.diagnostics["owners"], [])
+
     def test_worker_exception_reaches_device_log(self):
         logic = K10CR1Logic(FakeRuntime())
         entries = []

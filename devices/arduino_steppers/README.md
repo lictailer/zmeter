@@ -34,8 +34,11 @@ check both starting and target positions. More than 10000 segments is refused.
 
 A/B/C share one serialized port. UI jobs use a worker; scan calls are synchronous.
 Stop consumes a sent segment acknowledgement before refusing later segments.
-Timeout/malformed/wrong-axis replies or mismatched acknowledgements mark the
-connection uncertain: no retry or subsequent command until reconnect/inspection.
+Timeout/malformed/wrong-axis replies or mismatched acknowledgements lock the
+controller: no retry or subsequent command until reconnect/inspection. While it
+is locked the panel shows a red line above the status line and every command is
+refused with the same text. Click Disconnect, then Connect on the panel to
+continue; ZMeter does not need a restart.
 Disconnect/exit wait for active work, then close the port without home/zero/move,
 speed or coil commands. Counters are **not encoders**; drift/missed steps/manual
 movement are not detected. Reset/upload or opening the port may reset all counters

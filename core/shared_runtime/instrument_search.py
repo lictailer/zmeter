@@ -110,7 +110,10 @@ def list_kinesis(runtime_services, *, platform: str | None = None) -> tuple[Foun
 
     diagnostics = getattr(kinesis, "diagnostics", {}) or {}
     if diagnostics.get("failed"):
-        raise ListingUnavailable(f"the Kinesis runtime failed earlier ({diagnostics['failed']})")
+        raise ListingUnavailable(
+            "the Kinesis libraries failed to load earlier; close ZMeter and start it again "
+            f"({diagnostics['failed']})"
+        )
     native = getattr(kinesis, "NATIVE_COMPONENTS", {}).get("k10cr1")
     runtime_dir = getattr(kinesis, "runtime_dir", None)
     if native is None or runtime_dir is None or not (runtime_dir / native).is_file():
