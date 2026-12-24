@@ -225,6 +225,16 @@ python -B -m unittest -v tests.test_scan_copy_keeps_settings
 - Proves: a setting method typed into the level editor (`A+B,C+D`) and the tick box are kept by a copy, by a copy of the copy and by a rebuild of the level editor, and the copy builds its setting array from it; the plots-per-page layout is kept by a copy and by Save setting and Load; a stored plot count (`4`, `"4"`) is read as a layout and an unknown value leaves the layout unchanged; the scan planner's layouts are the window's.
 - Does not prove: a drag with the mouse on Windows.
 
+### Mouse drag of a scan in the Scan list
+
+```powershell
+python -B -m unittest -v tests.test_scanlist_drag
+```
+
+- Hardware: none. Offscreen `ScanItem` with its real scan window, synthetic mouse events and a fake `QDrag`.
+- Proves: a drag starts only after the mouse moved the system drag distance from the press; a click that shakes, a double-click (also with the second press held and moved) and the right button start none.
+- Does not prove: the wait inside `QDrag.exec()` on Windows (manual check: double-click a scan and move the mouse while the second press is held; the scan window opens and ZMeter keeps responding).
+
 ### Queue model and manual-item tests
 
 ```powershell

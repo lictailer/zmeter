@@ -243,6 +243,7 @@ class ScanItem(QtWidgets.QLabel):
         self._scan_start_error = None
         self._started_by_queue = False
         self._drag_refusal_shown = False
+        self._drag_start_pos = None
         self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("border: 5px solid black;")
         self.info = copy.deepcopy(info)
@@ -302,6 +303,11 @@ class ScanItem(QtWidgets.QLabel):
 
     def mousePressEvent(self, e):
         self._drag_refusal_shown = False
+        self._drag_start_pos = (
+            e.globalPosition().toPoint()
+            if e.button() == QtCore.Qt.MouseButton.LeftButton
+            else None
+        )
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
@@ -313,6 +319,12 @@ class ScanItem(QtWidgets.QLabel):
                 self._drag_refusal_shown = True
                 _tell_scan_list(self, NOT_DRAGGABLE_TEXT)
             return
+        if self._drag_start_pos is None:
+            return
+        distance = e.globalPosition().toPoint() - self._drag_start_pos
+        if distance.manhattanLength() < QtWidgets.QApplication.startDragDistance():
+            return
+        self._drag_start_pos = None
         drag = QtGui.QDrag(self)
         mime = QtCore.QMimeData()
         drag.setMimeData(mime)
@@ -322,6 +334,10 @@ class ScanItem(QtWidgets.QLabel):
         drag.exec()
 
     def mouseDoubleClickEvent(self, e):
+        # The second press must not start a drag: the scan window now covers
+        # this one, and on Windows QDrag.exec() blocks every ZMeter window
+        # until the mouse moves over the window the drag began in.
+        self._drag_start_pos = None
         self._show_and_focus_scan_window()
 
     def _show_and_focus_scan_window(self):
