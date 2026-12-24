@@ -6,12 +6,13 @@ values on a ``DeviceEntry``:
 
 * ``scan_channels``: the channels ticked "Use in scans". ``None`` for a kind
   means every channel of that kind is used, so a file stays short and a
-  channel added to a driver later is used too. The ticks are fixed after
-  Enter ZMeter (the main window's channel lists are built once).
+  channel added to a driver later is used too.
 * ``scan_ranges``: the scan range of a control channel, ``[low, high]`` with
   ``null`` for an open bound. An empty scan range (or an open bound) means
-  the default range, which is the driver's maximum range. Scan ranges may be
-  changed in the main window too, but not while a scan or the queue runs.
+  the default range, which is the driver's maximum range.
+
+After Enter ZMeter both may change too, but not while a scan or the queue
+runs (``Session.set_scan_settings``).
 
 The maximum range is declared by the driver: a declarative device's
 ``Parameter(limits=...)`` (``unlimited("reason")`` declares that there is

@@ -28,10 +28,10 @@ from tests.test_sim_device_parity import MOCK, SIM, TwoDeviceWindowCase
 class SafetyGateWindowTests(TwoDeviceWindowCase):
     def setUp(self):
         super().setUp()
-        self.window.active_scan_range_limits = {
+        self.window.channels.set_scan_range_limits({
             (MOCK, "channel_A"): (-1.0, 1.0),
             (SIM, "channel_A"): (-1.0, 1.0),
-        }
+        })
 
     # --- router ----------------------------------------------------------
 
@@ -176,7 +176,7 @@ class SafetyGateWindowTests(TwoDeviceWindowCase):
         json.dumps(scan.info["scan_log"])
 
     def test_panel_writes_reach_the_audit_log(self):
-        audit = self.window.channel_service._audit = AuditLog(self.directory / "log")
+        audit = self.window.channel_service.audit = AuditLog(self.directory / "log")
         panel = self.window.equips[SIM]
         panel._write("channel_A", 5.0)  # outside the scan range: a panel may
         panel._write("channel_A", 50.0)

@@ -164,16 +164,18 @@ class SnapshotRunTests(unittest.TestCase):
             return method
 
         return SimpleNamespace(
-            _applied_device_snapshot=SimpleNamespace(
-                records=(
-                    record("SR860_0"),
-                    record("SR860_1"),
-                    record("SR860_2"),
-                    record("OFF", "disconnected"),
-                )
+            channels=SimpleNamespace(
+                devices=SimpleNamespace(
+                    records=(
+                        record("SR860_0"),
+                        record("SR860_1"),
+                        record("SR860_2"),
+                        record("OFF", "disconnected"),
+                    )
+                ),
+                catalog=SimpleNamespace(equipment=equips),
+                host=SimpleNamespace(bind=bind),
             ),
-            equips=equips,
-            _bind_manager_device_call=bind,
             bound=bound,
         )
 

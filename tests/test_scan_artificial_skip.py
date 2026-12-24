@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from core.artificial_channel_logic import ArtificialChannelLogic
+from zcore.channels.artificial import ArtificialChannelPair
 from core.scan_logic import ScanLogic
 from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 from tests.simulated_devices import DRIVERS, connected_logic
@@ -52,7 +53,7 @@ class CoupledArtificialMainWindow:
             "device_1_channel_A": (logic_1, "channel_A"),
             "device_2_channel_B": (logic_2, "channel_B"),
         }
-        self.artificial_channel_logic = ArtificialChannelLogic(
+        self.artificial_channel_logic = ArtificialChannelLogic(ArtificialChannelPair(
             write_channel=self.write_info,
             read_channel=self.read_info,
             original_channel_x_name="device_1_channel_A",
@@ -62,7 +63,7 @@ class CoupledArtificialMainWindow:
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
             resolve_device_label=lambda _channel: "shared_device",
-        )
+        ))
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
     @property

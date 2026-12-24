@@ -12,8 +12,10 @@ import threading
 import unittest
 from pathlib import Path
 
+from tests.fake_channel_host import FakeChannelHost, FakeDevice
 from zcore.device_config import DeviceConfig, DeviceEntry, DriverInfo, load_device_config
 from zcore.events import ERROR, WARNING, EventBus, LogEntry
+from zcore.scan_settings import ControlChannel, DeviceChannels, ReadoutChannel
 from zcore.session import (
     DeviceListChanged,
     DeviceStatus,
@@ -37,16 +39,19 @@ class FakeHost:
         self.sync: dict[str, tuple] = {}
         self.reports: dict[str, list] = {}
         self.frozen = False
+        self.channels = FakeChannelHost()
 
     def build(self, entry):
         self.calls.append(("build", entry.name, entry.address))
         if entry.name in self.fail_build:
             raise RuntimeError(self.fail_build[entry.name])
         self.built.add(entry.name)
+        self.channels.devices[entry.name] = FakeDevice()
 
     def terminate(self, name):
         self.calls.append(("terminate", name))
         self.built.discard(name)
+        self.channels.devices.pop(name, None)
         if name in self.fail_terminate:
             raise RuntimeError("stuck")
 
@@ -68,6 +73,19 @@ class FakeHost:
 
     def update_scan_channels(self, entry):
         self.calls.append(("update_scan_channels", entry.name, entry.scan_channels))
+        ticks = entry.scan_channels
+        self.channels.setter_filters[entry.name] = None if ticks is None else ticks.control
+        self.channels.getter_filters[entry.name] = None if ticks is None else ticks.readout
+
+    def channel_info(self, name):
+        device = self.channels.devices[name]
+        return DeviceChannels(
+            controls=tuple(ControlChannel(n, "V", (-10.0, 10.0), "") for n in device.controls),
+            readouts=tuple(ReadoutChannel(n, "V") for n in device.readouts),
+        )
+
+    def channel_host(self):
+        return self.channels
 
     def last_report(self, name):
         return self.reports[name][-1]
@@ -370,7 +388,7 @@ class ConnectTests(SessionTestCase):
 
 
 class FreezeAndSaveTests(SessionTestCase):
-    def test_freeze_fixes_the_list_but_keeps_connections(self):
+    def test_after_freeze_devices_are_only_added_and_connections_stay(self):
         self.session.replace(config(entry("a"), entry("b")))
         self.session.freeze()
         self.assertTrue(self.session.frozen)
@@ -378,13 +396,12 @@ class FreezeAndSaveTests(SessionTestCase):
         self.assertIsInstance(self.events[-1], SessionFrozen)
         self.assertEqual(self.events[-1].names, ("a", "b"))
         for call in (
-            lambda: self.session.add("mock_device"),
             lambda: self.session.remove("a"),
             lambda: self.session.rename("a", "c"),
             lambda: self.session.set_address("a", "x"),
             lambda: self.session.replace(config()),
         ):
-            with self.assertRaises(SessionError):
+            with self.assertRaisesRegex(SessionError, "after Enter ZMeter devices can only be added"):
                 call()
         self.assertEqual(self.session.names, ("a", "b"))
         self.session.connect("a")

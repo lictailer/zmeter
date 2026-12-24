@@ -1,7 +1,8 @@
 """Qt adapter of the artificial channel (phase 2 PR 14, ADR 003).
 
 The logic is ``zcore.channels.artificial.ArtificialChannelPair``. This object
-owns one and re-emits its events as the Qt signals the 2D window connects to.
+re-emits the events of the session's pair as the Qt signals the 2D window
+connects to.
 Everything else (names, limits, equations, ``set_channel_value`` and so on) is
 the pair's own. Removed with the phase 3 scan window split.
 """
@@ -21,9 +22,9 @@ class ArtificialChannelLogic(QtCore.QObject):
     sig_target_changed = QtCore.pyqtSignal(object)
     sig_log = QtCore.pyqtSignal(str, str)
 
-    def __init__(self, write_channel, read_channel, parent=None, **configuration):
+    def __init__(self, pair: ArtificialChannelPair, parent=None):
         super().__init__(parent)
-        self.pair = ArtificialChannelPair(write_channel, read_channel, **configuration)
+        self.pair = pair
         self.pair.events.subscribe(self._forward_event)
 
     def _forward_event(self, event):

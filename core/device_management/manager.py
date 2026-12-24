@@ -516,8 +516,9 @@ UnsealHook = Callable[[DeviceOperationResult], None]
 class DeviceManager(QtCore.QObject):
     """Own device instances, gated calls, scan lifecycle and teardown.
 
-    The device list is fixed once a profile loads: there is no runtime add,
-    disconnect or remove (ADR 005). The only manager operation is the final
+    There is no runtime remove (ADR 005): a profile's list is fixed once it
+    loads, and a Device Manager start only adds devices after Enter ZMeter
+    (``build_device``), while the manager is idle. The only manager operation is the final
     teardown, which runs its slow driver callbacks on worker threads.
     """
 
@@ -606,7 +607,7 @@ class DeviceManager(QtCore.QObject):
 
     @property
     def frozen(self) -> bool:
-        """True once the device list is fixed (Enter ZMeter)."""
+        """True after Enter ZMeter: devices are only added."""
         with self._lock:
             return self._frozen
 
@@ -808,10 +809,10 @@ class DeviceManager(QtCore.QObject):
     # --- Device Manager start: one device at a time (ADR 005) ---------------
     #
     # The Session (zcore/session.py) drives these through
-    # core/device_management/session_host.py. build_device and
-    # terminate_device are allowed only before freeze(); connect_device and
-    # disconnect_device stay allowed afterwards. The workbook start does not
-    # use them.
+    # core/device_management/session_host.py. After freeze() (Enter ZMeter)
+    # build_device and set_scan_filters need an idle manager, and
+    # terminate_device only undoes a build; connect_device and
+    # disconnect_device stay allowed. The workbook start does not use them.
 
     def build_device(
         self,
@@ -829,6 +830,7 @@ class DeviceManager(QtCore.QObject):
         self._require_owner_thread("build_device")
         with self._lock:
             self._require_list_editable_locked("build_device")
+            self._require_idle_after_freeze_locked()
             if config.id in self._records:
                 raise DeviceManagerError(f"device '{config.id}' already exists")
             if not self._per_device:
@@ -852,17 +854,23 @@ class DeviceManager(QtCore.QObject):
                 tuple(self._records).index(config.id)
             ]
 
-    def terminate_device(self, device_id: str) -> LifecycleReport:
+    def terminate_device(self, device_id: str, *, undo_build: bool = False) -> LifecycleReport:
         """Force stop, stop, terminate and close one device and forget it.
 
         Runs on the owner thread, like the synchronous ``teardown_all``. The
         record is dropped even when a step fails; the report names the
         failures, and a widget whose termination failed is not deleted.
+        After ``freeze()`` refused, except with ``undo_build``: the device was
+        built just now and its channels could not be published.
         """
 
         self._require_owner_thread("terminate_device")
         with self._lock:
             self._require_list_editable_locked("terminate_device")
+            if self._frozen and not undo_build:
+                raise DeviceManagerError(
+                    "devices can only be added after Enter ZMeter; 'terminate_device' is refused"
+                )
             record = self._records.get(device_id)
             if record is None:
                 raise DeviceManagerError(f"device '{device_id}' does not exist")
@@ -1018,12 +1026,13 @@ class DeviceManager(QtCore.QObject):
         getters: tuple[str, ...] | None,
     ) -> None:
         """Change one device's scan channel filters (the "Use in scans"
-        ticks) without rebuilding it. Only before ``freeze()``: the main
-        window reads the filters once, when it is built."""
+        ticks) without rebuilding it. The caller replaces the channel catalog
+        afterwards."""
 
         self._require_owner_thread("set_scan_filters")
         with self._lock:
             self._require_list_editable_locked("set_scan_filters")
+            self._require_idle_after_freeze_locked()
             record = self._records.get(device_id)
             if record is None:
                 raise DeviceManagerError(f"device '{device_id}' does not exist")
@@ -1033,8 +1042,8 @@ class DeviceManager(QtCore.QObject):
             )
 
     def freeze(self) -> None:
-        """Fix the device list (Enter ZMeter): no build or terminate after
-        this, until the final teardown."""
+        """Enter ZMeter: from now on devices are only added, until the final
+        teardown."""
 
         self._require_owner_thread("freeze")
         with self._lock:
@@ -1047,14 +1056,16 @@ class DeviceManager(QtCore.QObject):
             )
         if self._shutdown_intent:
             raise DeviceMutationBusyError(("application shutdown is reserved",))
-        if self._frozen:
-            raise DeviceManagerError(
-                f"the device list is fixed after Enter ZMeter; '{operation}' is refused"
-            )
         if self._load_attempted and not self._per_device:
             raise DeviceManagerLoadError(
                 f"'{operation}' is for the Device Manager start, not a profile load"
             )
+
+    def _require_idle_after_freeze_locked(self) -> None:
+        if self._frozen:
+            blockers = self._manager_idle_blockers_locked()
+            if blockers:
+                raise DeviceMutationBusyError(blockers)
 
     def _require_record_locked(self, device_id: str) -> _DeviceRecord:
         record = self._records.get(device_id)
@@ -1166,8 +1177,9 @@ class DeviceManager(QtCore.QObject):
                         and record.adapter.registration.is_connected is not None,
                     ),
                 )
-            # The list is fixed after load, so every record shares the one
-            # catalog generation; a binding made before the teardown is stale.
+            # Devices are never removed one by one after load, so every record
+            # shares the one catalog generation; a binding made before the
+            # teardown is stale.
             if int(generation) != self._generation:
                 raise StaleDeviceGenerationError(
                     device_id,

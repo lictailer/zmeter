@@ -1,44 +1,28 @@
-import inspect
 import json
 import os
 import re
 import sys
-import time
-from copy import deepcopy
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
 from functools import partial
 
-import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
-from zcore.channels import WriteSource
-from zcore.channels.artificial import artificial_provider
-from zcore.channels.providers import LegacyProvider, RunnerProvider
-from zcore.channels.service import ChannelService
-from zcore.channels.shift_compensation.logic import (
-    GROUPS as SHIFT_COMPENSATION_GROUPS,
-    SOURCE_GROUP as SHIFT_COMPENSATION_SOURCE_GROUP,
-    TARGET_GROUP as SHIFT_COMPENSATION_TARGET_GROUP,
-    ShiftCompensationLogic,
-    compensation_providers,
-)
-from zcore.channels.system import SystemDevice
-from zcore.events import LogEntry
-from zcore.safety import AuditLog, SafetyGate
-from zcore.scan_settings import scan_limits, wider_than_device
-from zcore.session import DeviceStatus
-from zui.bridge.facade import LogicFacade
-from zui.device_log import append_device_log, configure_device_log
-
-from .device_catalog import (
+from zcore.channels.catalog import (
+    CatalogChanged,
     DeviceCatalogBusyError,
     DeviceCatalogError,
-    DeviceCatalogReferenceError,
     DeviceCatalogRollbackError,
-    DeviceCatalogSnapshot,
 )
-from .device_management.channel_info import discover_logic_channels
+from zcore.channels.session_channels import SessionChannels
+from zcore.channels.shift_compensation.logic import GROUPS as SHIFT_COMPENSATION_GROUPS
+from zcore.channels.system import SYSTEM_DEVICE
+from zcore.events import LogEntry
+from zcore.session import DeviceListChanged, ScanLimitReport, ScanSettingsChanged
+from zui.device_log import append_device_log, configure_device_log
+from zui.event_bridge import QtEventBridge
+
+from .catalog_view import CatalogView
+from .device_management.channel_host import DeviceChannelHost
 from .device_management.scan_range_limits import (
     SCAN_RANGE_CONFIG_FILENAME,
     parse_scan_range_entries,
@@ -69,22 +53,9 @@ from .slack_notify.notifier import SlackNotifier
 from .slack_notify.scan_hook import register_slack_scan_hook
 from .slack_notify.settings import SlackTokenStore
 from .slack_notify.widgets import SlackPanel
-from .array_getters import ArrayCatalog, array_getter_specs
+from .array_getters import ArrayCatalog
 
 configure_pyqtgraph()
-
-
-@dataclass(frozen=True, slots=True)
-class _PreparedDeviceCatalogUpdate:
-    """Side-effect-free UI plan tied to one exact manager generation."""
-
-    operation: str
-    device_id: str
-    base_generation: int
-    proposed_generation: int
-    base_catalog_snapshot: DeviceCatalogSnapshot
-    proposed_device_snapshot: DeviceSnapshot
-    staged_catalog_snapshot: DeviceCatalogSnapshot
 
 
 class _NullActivityReservation:
@@ -117,8 +88,8 @@ class MainWindow(QtWidgets.QWidget):
         device_manager=None,
         startup_report=None,
         device_session=None,
-        device_channels=None,
         device_config_path=None,
+        device_manager_window=None,
         write_log_dir=None,
     ):
         super().__init__()
@@ -128,12 +99,11 @@ class MainWindow(QtWidgets.QWidget):
         self.sig_scan_range_log.connect(self._append_scan_range_log)
         self.info = info
         self.startup_report = startup_report
-        # The Session of a Device Manager start (ADR 005); None for the
-        # workbook start. Its list is frozen; its statuses stay current.
+        # The Session of a Device Manager start (ADR 005) and its window; None
+        # for the workbook start. After Enter ZMeter devices are only added.
         self.device_session = device_session
-        # Device Manager start: the scan channels of a device (scan settings
-        # popup) and the working file that scan range changes are saved to.
-        self.device_channels = device_channels
+        self.device_manager_window = device_manager_window
+        # The working file that scan setting changes are saved to.
         self.device_config_path = device_config_path
         if device_session is None:
             self._render_startup_report(startup_report)
@@ -170,9 +140,9 @@ class MainWindow(QtWidgets.QWidget):
             )
             self.backup_Path.setPlainText(default_backup_path)
 
-        # Equipment instances normally come from the manager's snapshot; the
-        # device list is fixed once the profile loads. Legacy constructor
-        # dictionaries remain available only to standalone tests and scripts.
+        # The devices normally come from the device manager. Legacy
+        # constructor dictionaries remain available only to standalone tests
+        # and scripts.
         self.device_manager = device_manager
         if device_manager is not None:
             if any(
@@ -186,9 +156,9 @@ class MainWindow(QtWidgets.QWidget):
                 raise ValueError(
                     "device_manager cannot be combined with legacy equipment arguments"
                 )
-            initial_device_snapshot = device_manager.snapshot()
+            devices = None
         else:
-            initial_device_snapshot = DeviceSnapshot(
+            devices = DeviceSnapshot(
                 profile_name="legacy",
                 records=(),
                 equipment=equips if equips is not None else {},
@@ -199,10 +169,19 @@ class MainWindow(QtWidgets.QWidget):
                     equips_get_channels if equips_get_channels is not None else {}
                 ),
             )
-        self._applied_device_snapshot = initial_device_snapshot
-        self.equips = dict(initial_device_snapshot.equipment)
-        self.equips_set_channels = dict(initial_device_snapshot.setter_filters)
-        self.equips_get_channels = dict(initial_device_snapshot.getter_filters)
+        # The channel service, the safety gate and the channel catalog
+        # (ADR 006, section 10). The Session owns them; the starts without a
+        # Session get their own here (removed with them in phase 2 call 5).
+        # This window shows the catalog and follows its changes.
+        if device_session is not None:
+            self.channels = device_session.channels
+        else:
+            self.channels = SessionChannels(DeviceChannelHost(device_manager, devices=devices))
+        self.channels.log = self._log_channel_write
+        # ``write_log_dir``: folder of the write audit log, None for no such
+        # file (tests).
+        if write_log_dir is not None:
+            self.channels.open_audit_log(write_log_dir)
         self._session_shutdown_in_progress = False
         self._session_shutdown_complete = False
         self._session_shutdown_report = None
@@ -211,88 +190,36 @@ class MainWindow(QtWidgets.QWidget):
         self._shutdown_retry_required = False
         self._submitting_manager_teardown = False
         self._async_shutdown_result_handled = False
-        self._catalog_mutation_in_progress = False
         self._manager_operation = None
         self._ui_seal_widget_states = ()
         self._scan_activity_reservations = []
         # ------------------------------------------------------------
 
-        # {equipment name (e.g. lockin_0) : {variable name : set method},....}
-        self.setter_equipment_info_for_scanning = {}
-        # {equipment name (e.g. lockin_0) : {variable name : get method},....}
-        self.getter_equipment_info_for_scanning = {}
-        # {equipment(lockin_0) : [list of variable name]}
-        self.setter_equipment_info = {}
-        # {equipment : [list of variable name]}
-        self.getter_equipment_info = {}
         # Array getters (spectra, frames): shape and axes per scan channel.
-        self.array_catalog = ArrayCatalog(self._resolve_array_channel)
-        self.device_channel_catalog = {}
-        self.scan_range_limits = {}
-        self.active_scan_range_limits = {}
-        self._force_stop_requested = False
+        self.array_catalog = ArrayCatalog(self.channels.device_logic)
         self.scan_range_limits_path = (
             self._default_scan_range_limits_path()
             if device_session is None
             else str(device_config_path or "")
         )
-        # Every channel read and write goes through the channel service
-        # (ADR 006); write_info and read_info forward to it. Its safety gate
-        # is the one place that refuses a value. It owns the newest value of
-        # each channel written or read (and the scan setup snapshots). The
-        # legacy provider reads the catalog maps at every call, because a
-        # catalog change replaces them. ``write_log_dir``: folder of the write
-        # audit log, None for no such file (tests).
-        self.channel_service = ChannelService(
-            LegacyProvider(
-                lambda: self.setter_equipment_info_for_scanning,
-                lambda: self.getter_equipment_info_for_scanning,
-            ),
-            gate=SafetyGate(lambda: self.active_scan_range_limits),
-            audit=(
-                None
-                if write_log_dir is None
-                else AuditLog(
-                    write_log_dir,
-                    on_error=lambda message: self.log_system_message("WARNING", message),
-                )
-            ),
-            log=self._log_channel_write,
-        )
-        self.channel_value_record = self.channel_service.record
 
         # Called after every finished scan; Slack is the first hook.
         self.scan_hooks = ScanHooks()
-        # Slack messages; the default_slack_notification setter needs it.
+        # Slack messages; the default_slack_notification channel needs it.
         self.slack_notifier = SlackNotifier(log=self.log_system_message, parent=self)
         register_slack_scan_hook(self.scan_hooks, self.slack_notifier)
-        # The system device (default_wait, default_count,
-        # default_slack_notification) and the declarative devices' Runners
-        # serve their channels in the channel service (ADR 006, PR 13).
-        self.system_device = SystemDevice(self.slack_notifier.channel_written)
-        self.channel_service.add_provider(self.system_device)
-        self.channel_service.add_provider(
-            RunnerProvider(
-                self._declarative_runners,
-                lambda: self.setter_equipment_info_for_scanning,
-                lambda: self.getter_equipment_info_for_scanning,
-                guard=self._guarded_device_call,
-            )
-        )
+        self.channels.slack_sender = self.slack_notifier.channel_written
 
-        self.make_equipment_info()
-        self.setup_default_channel_info()
-        self.setup_artificial_channel_info()
-        self.setup_shift_compensation_info()
-        self._catalog_snapshot = self._capture_current_catalog_snapshot(
-            initial_device_snapshot.profile_name
+        self._setup_artificial_channel_window()
+        # log_system_message may be called from any thread.
+        self.channels.compensation.events.subscribe(
+            lambda entry: self.log_system_message(entry.level, entry.message), LogEntry
         )
-        self.device_channel_catalog = self._mutable_router_catalog(
-            self._catalog_snapshot
+        # Built on first open; it needs pyqtgraph and nothing depends on it.
+        self.shift_compensation_window = None
+        self.command_router = DeviceCommandRouter(
+            self.channels, self.device_request_session, parent=self
         )
-        self.command_router = DeviceCommandRouter(main_window=self, parent=self)
-        self.inject_command_router_metadata()
-        self.command_router.publish_catalog(self.device_channel_catalog)
 
         self.setup_capture = SetupCaptureController(main_window=self, parent=self)
         self.setup_capture_button = QtWidgets.QPushButton("Setup capture")
@@ -338,14 +265,13 @@ class MainWindow(QtWidgets.QWidget):
         else:
             # Device Manager start: scan ranges live in the device config
             # (ADR 005); the window lists the devices and opens each one's
-            # scan settings popup (ticks read-only after Enter ZMeter).
+            # scan settings popup.
             from zui.device_manager import ScanRangeListWindow
 
             self.scan_range_window = ScanRangeListWindow(
                 device_session,
-                channel_info=self._session_device_channels,
-                busy=self._scan_range_change_blockers,
-                apply=self.apply_session_scan_ranges,
+                channel_info=device_session.host.channel_info,
+                apply=self.apply_session_scan_settings,
                 config_path=self.scan_range_limits_path,
                 parent=None,
             )
@@ -363,16 +289,82 @@ class MainWindow(QtWidgets.QWidget):
         self.open_equipment_buttons = []
         self._equipment_buttons_by_label = {}
         self._equipment_button_windows = {}
-        initial_button_plan = self._prepare_device_button_reconciliation(self.equips)
-        self._commit_device_button_reconciliation(initial_button_plan)
-        self._finalize_device_button_reconciliation(initial_button_plan)
+        initial_button_plan = self.prepare_device_buttons(self.equips)
+        self.commit_device_buttons(initial_button_plan)
+        self.finalize_device_buttons(initial_button_plan)
         self._route_panel_writes()
+        self._setup_device_manager_button()
+
+        # From here on the windows follow the catalog.
+        catalog_view = CatalogView(self)
+        catalog_view.routers.attach_all(self.equips)
+        self.command_router.publish_catalog(self.channels.router_catalog())
+        self.channels.consumer = catalog_view
+        self.channels.bus.subscribe(self._on_catalog_changed, CatalogChanged)
+        self._session_events = None
+        if device_session is not None:
+            self._session_events = QtEventBridge(device_session.bus, parent=self)
+            self._session_events.event.connect(self._on_session_event)
         self._configure_device_manager_shutdown_hooks()
+
+    # The channels of the session, as the scan windows read them.
+
+    @property
+    def channel_service(self):
+        return self.channels.service
+
+    @property
+    def equips(self):
+        """``{device name: panel}``."""
+        return self.channels.catalog.equipment
+
+    @property
+    def setter_equipment_info(self):
+        """``{device: control channel names}``, a copy."""
+        return self.channels.control_channels()
+
+    @property
+    def getter_equipment_info(self):
+        """``{device: readout channel names}``, a copy."""
+        return self.channels.readout_channels()
+
+    @property
+    def shutting_down(self) -> bool:
+        return bool(
+            self._session_shutdown_in_progress
+            or self._shutdown_retry_required
+            or self._session_shutdown_complete
+        )
+
+    def _on_catalog_changed(self, _event) -> None:
+        """The scan list, the menus, the device buttons and the router took
+        part in the replacement (``CatalogView``); the rest follows here."""
+        self._route_panel_writes()
+        self._refresh_shift_compensation_window()
+
+    def _on_session_event(self, event) -> None:
+        if isinstance(event, ScanSettingsChanged):
+            self._show_session_scan_limits()
+        elif isinstance(event, DeviceListChanged):
+            self.scan_range_window.refresh()
+            self._show_session_scan_limits()
+
+    def _setup_device_manager_button(self):
+        self.device_manager_button = None
+        if self.device_manager_window is None:
+            return
+        button = QtWidgets.QPushButton("Device Manager")
+        button.setToolTip("Device status, Connect and Disconnect; add a device while no scan runs")
+        self.open_button_layout.insertWidget(0, button)
+        button.clicked.connect(
+            lambda: self._show_and_focus_window(self.device_manager_window)
+        )
+        self.device_manager_button = button
 
     def _route_panel_writes(self):
         """Send the parameter writes of declarative devices' panels through
         the channel service (source ``panel``)."""
-        for label in self._declarative_runners():
+        for label in self.channels.runners():
             self.equips[label].submit_write = partial(self.channel_service.panel_write, label)
 
     def _log_channel_write(self, level, message):
@@ -405,7 +397,7 @@ class MainWindow(QtWidgets.QWidget):
         names = tuple(session.names)
         self.log_system_message(
             "INFO",
-            f"Started from the Device Manager with {len(names)} device(s); the device list is fixed for this session.",
+            f"Started from the Device Manager with {len(names)} device(s). The Device Manager button shows them again and adds devices.",
         )
         unconnected = tuple(session.unconnected_names())
         if unconnected:
@@ -553,6 +545,8 @@ class MainWindow(QtWidgets.QWidget):
                     getattr(self, "shift_compensation_button", None),
                     getattr(self, "scan_list_button", None),
                     getattr(self, "scan_range_button", None),
+                    self.device_manager_window,
+                    self.device_manager_button,
                 )
                 seen = set()
                 for widget in widgets:
@@ -631,7 +625,7 @@ class MainWindow(QtWidgets.QWidget):
         scan_blockers = getattr(scanlist, "catalog_mutation_blockers", None)
         if callable(scan_blockers):
             blockers.extend(scan_blockers())
-        if self._catalog_mutation_in_progress:
+        if self.channels.replacing:
             blockers.append("catalog replacement in progress")
         if self._session_shutdown_in_progress:
             if not self._submitting_manager_teardown:
@@ -655,7 +649,7 @@ class MainWindow(QtWidgets.QWidget):
         session_call = getattr(manager, "session_call", None)
         if callable(session_call):
             return session_call(expected_generation=expected_generation)
-        return nullcontext(self._applied_device_snapshot)
+        return nullcontext(self.channels.devices)
 
     def _show_and_focus_window(self, window):
         if window is None:
@@ -676,7 +670,7 @@ class MainWindow(QtWidgets.QWidget):
         dialog = SetupCaptureDialog(self.setup_capture, parent=self)
         dialog.exec()
 
-    def _prepare_device_button_reconciliation(self, equipment):
+    def prepare_device_buttons(self, equipment):
         """Build a side-effect-minimal button plan before changing the layout."""
 
         existing_buttons = dict(getattr(self, "_equipment_buttons_by_label", {}))
@@ -743,7 +737,7 @@ class MainWindow(QtWidgets.QWidget):
             "old_window_titles": tuple(old_window_titles),
         }
 
-    def _commit_device_button_reconciliation(self, plan) -> None:
+    def commit_device_buttons(self, plan) -> None:
         """Apply one prepared layout replacement, restoring the old grid on error."""
 
         old_buttons = plan["old_buttons"]
@@ -757,7 +751,7 @@ class MainWindow(QtWidgets.QWidget):
                 layout.addWidget(button, index // 6, index % 6)
         except Exception as commit_error:
             try:
-                self._rollback_device_button_reconciliation(plan)
+                self.rollback_device_buttons(plan)
             except DeviceCatalogRollbackError as rollback_error:
                 raise DeviceCatalogRollbackError(
                     commit_error,
@@ -775,7 +769,7 @@ class MainWindow(QtWidgets.QWidget):
         self._equipment_button_windows = dict(plan["new_windows"])
         self.open_equipment_buttons = list(new_buttons.values())
 
-    def _rollback_device_button_reconciliation(self, plan) -> None:
+    def rollback_device_buttons(self, plan) -> None:
         layout = self.devices_grid_layout
         rollback_failures = []
 
@@ -818,7 +812,7 @@ class MainWindow(QtWidgets.QWidget):
             )
 
     @staticmethod
-    def _finalize_device_button_reconciliation(plan) -> None:
+    def finalize_device_buttons(plan) -> None:
         retained_ids = {id(button) for button in plan["new_buttons"].values()}
         for button in plan["old_buttons"].values():
             if id(button) in retained_ids:
@@ -831,7 +825,7 @@ class MainWindow(QtWidgets.QWidget):
                 pass
 
     @staticmethod
-    def _restore_prepared_device_titles(plan) -> None:
+    def restore_device_titles(plan) -> None:
         rollback_failures = []
         for window, title in reversed(plan["old_window_titles"]):
             if title is not None:
@@ -849,31 +843,13 @@ class MainWindow(QtWidgets.QWidget):
 
     # artificial channels
 
-    def setup_artificial_channel_info(self):
-        self.artificial_channel_logic = ArtificialChannelLogic(
-            # Set Value of the 2D window. A write through the channel service
-            # (scan, queue, router) reaches the original channels with its own
-            # context instead.
-            write_channel=lambda value, channel: self.write_info(
-                value, channel, WriteSource.WINDOW
-            ),
-            read_channel=self.read_info,
-            parent=self,
-            original_channel_x_limits=(-1.0, 1.0),
-            original_channel_y_limits=(-1.0, 1.0),
-            should_abort_ramp=self.should_abort_artificial_ramp,
-            resolve_device_label=self.resolve_device_label_for_channel,
-        )
-        self.update_artificial_channel_scan_info()
-        self.channel_service.add_provider(
-            artificial_provider(self.artificial_channel_logic.pair)
-        )
-
+    def _setup_artificial_channel_window(self):
+        self.artificial_channel_logic = ArtificialChannelLogic(self.channels.artificial, parent=self)
         self.artificial_channel_2d = ArtificialChannel2D(
             logic=self.artificial_channel_logic,
             setter_equipment_info=self.setter_equipment_info,
             on_config_preflight=self.preflight_artificial_channel_config,
-            on_config_applied=self.on_artificial_channel_config_applied,
+            on_config_applied=self.channels.refresh,
             parent=None,
         )
         self.artificialChanne2D_button.clicked.connect(
@@ -883,50 +859,22 @@ class MainWindow(QtWidgets.QWidget):
     def open_artificial_channel_2d_window(self):
         self._show_and_focus_window(self.artificial_channel_2d)
 
-    def update_artificial_channel_scan_info(self):
-        self.equations = dict(self.artificial_channel_logic.equations)
-        self.setter_equipment_info_for_scanning["artificial_channel"] = {
-            channel: self._make_artificial_channel_writer(channel)
-            for channel in self.artificial_channel_logic.artificial_channels
-        }
-        self.getter_equipment_info_for_scanning["artificial_channel"] = {
-            channel: self._make_artificial_channel_reader(channel)
-            for channel in self.artificial_channel_logic.artificial_channels
-        }
-        self.setter_equipment_info["artificial_channel"] = list(
-            self.artificial_channel_logic.artificial_channels
-        )
-        self.getter_equipment_info["artificial_channel"] = list(
-            self.artificial_channel_logic.artificial_channels
+    def preflight_artificial_channel_config(
+        self,
+        *,
+        original_channel_x_name,
+        original_channel_y_name,
+        artificial_channel_x_name,
+        artificial_channel_y_name,
+    ):
+        """Set Config of the 2D window: raises when a queued scan still uses
+        an artificial channel that would be renamed, or while ZMeter is busy."""
+        del original_channel_x_name, original_channel_y_name
+        self.channels.check_artificial_names(
+            (artificial_channel_x_name, artificial_channel_y_name)
         )
 
-    def _default_setter_callables(self):
-        """Built-in ``default_*`` setters (the system device): timing helpers
-        and the Slack ping."""
-        return self.system_device.setters()
-
-    def _guarded_device_call(self, device, call):
-        """Run a Runner call of ``device`` under the device manager's call
-        guard (admission, catalog generation, in-flight accounting), as the
-        manager-bound catalog callables do."""
-        generations = self._device_record_generations(self._applied_device_snapshot)
-        return self._bind_manager_device_call(device, generations.get(device), call)()
-
-    def _declarative_runners(self):
-        """``{label: Runner}`` of the declarative devices (their logic is the
-        bridge facade); the channel service submits to these Runners."""
-        return {
-            label: equipment.logic.runner
-            for label, equipment in self.equips.items()
-            if isinstance(getattr(equipment, "logic", None), LogicFacade)
-        }
-
-    def setup_default_channel_info(self):
-        setters = self._default_setter_callables()
-        self.setter_equipment_info_for_scanning["default"] = setters
-        self.getter_equipment_info_for_scanning["default"] = {}
-        self.setter_equipment_info["default"] = list(setters)
-        self.getter_equipment_info["default"] = []
+    # scan ranges
 
     def _default_scan_range_limits_path(self) -> str:
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -934,20 +882,6 @@ class MainWindow(QtWidgets.QWidget):
 
     def open_scan_range_window_clicked(self):
         self._show_and_focus_window(self.scan_range_window)
-
-    def should_abort_artificial_ramp(self) -> bool:
-        return bool(getattr(self, "_force_stop_requested", False))
-
-    def resolve_device_label_for_channel(self, channel_name: str) -> str:
-        for label in self.setter_equipment_info_for_scanning.keys():
-            if channel_name.startswith(f"{label}_"):
-                return label
-        for label in self.getter_equipment_info_for_scanning.keys():
-            if channel_name.startswith(f"{label}_"):
-                return label
-        if "_" in channel_name:
-            return channel_name.rsplit("_", 1)[0]
-        return channel_name
 
     def _set_scan_range_status(self, message):
         if hasattr(self, "scan_range_window"):
@@ -961,33 +895,15 @@ class MainWindow(QtWidgets.QWidget):
         if hasattr(self, "scan_range_window"):
             self.scan_range_window.append_log(level, message)
 
-    def _session_device_channels(self, name):
-        if self.device_channels is None:
-            raise RuntimeError("no channel information for this start")
-        return self.device_channels(name)
-
-    def _scan_range_change_blockers(self):
-        """Why scan ranges cannot change now: a scan or the queue runs."""
-        scanlist = getattr(self, "scanlist", None)
-        blockers_getter = getattr(scanlist, "catalog_mutation_blockers", None)
-        if not callable(blockers_getter):
-            return ()
-        return tuple(str(blocker) for blocker in blockers_getter())
-
-    def apply_session_scan_ranges(self, name, scan_ranges):
-        """Store one device's scan ranges (Scan Range window of a Device
-        Manager start), save the working file and reload the limits scans
-        use. Returns an error text, or "" when stored. Refused while a scan
-        or the queue runs; a failed save restores the previous ranges."""
+    def apply_session_scan_settings(self, name, scan_ranges, scan_channels):
+        """Store one device's scan ranges and "Use in scans" ticks (Scan Range
+        window of a Device Manager start) and save the working file. Returns
+        an error text, or "" when stored. The Session refuses it while a scan
+        or the queue runs; a failed save restores the previous settings."""
         session = self.device_session
-        blockers = self._scan_range_change_blockers()
-        if blockers:
-            return f"a scan or the queue is running ({', '.join(blockers)})"
         previous = session.device(name).entry
         try:
-            session.set_scan_settings(
-                name, scan_ranges=scan_ranges, scan_channels=previous.scan_channels
-            )
+            session.set_scan_settings(name, scan_ranges=scan_ranges, scan_channels=scan_channels)
         except Exception as exc:  # SessionError: shown, nothing changed
             return str(exc)
         try:
@@ -998,52 +914,34 @@ class MainWindow(QtWidgets.QWidget):
                 scan_ranges=previous.scan_ranges,
                 scan_channels=previous.scan_channels,
             )
-            message = f"[ScanRange] Could not save {self.device_config_path}: {exc}. The previous scan ranges of {name} stay."
+            message = f"[ScanRange] Could not save {self.device_config_path}: {exc}. The previous scan settings of {name} stay."
             self._log_scan_range("ERROR", message)
             self.log_system_message("ERROR", message)
             return f"could not save {self.device_config_path}: {exc}"
-        self._log_scan_range("INFO", f"[ScanRange] {name}: scan ranges changed and saved.")
-        self.reload_scan_range_limits()
+        self._log_scan_range("INFO", f"[ScanRange] {name}: scan settings changed and saved.")
         return ""
 
-    def _reload_session_scan_limits(self):
-        """Limits of a Device Manager start: each control channel's scan
-        range, an empty side taken from the driver's maximum range."""
-        limits = {}
-        problems = []
-        for device in self.device_session.devices():
-            if device.entry.problem or device.status is DeviceStatus.BUILD_FAILED:
-                continue
-            try:
-                channels = self._session_device_channels(device.name)
-            except Exception as exc:
-                problems.append(f"Scan ranges not applied for {device.name}: {exc}")
-                continue
-            if channels.problem:
-                if device.entry.scan_ranges:
-                    problems.append(f"Scan ranges not applied for {device.name}: {channels.problem}")
-                continue
-            limits.update(scan_limits(device.entry, channels))
-            problems.extend(wider_than_device(device.entry, channels))
-        for problem in problems:
+    def _show_session_scan_limits(self) -> None:
+        """Log the scan ranges the Session handed to the safety gate."""
+        report: ScanLimitReport = self.device_session.scan_limits
+        for problem in report.problems:
             message = f"[ScanRange] {problem}"
             self._log_scan_range("WARNING", message)
             self.log_system_message("WARNING", message)
-        self.scan_range_limits = limits
-        self._refresh_active_scan_range_limits()
         message = (
-            f"[ScanRange] {len(limits)} channel limit(s) from the device config "
-            f"and the drivers' maximum ranges; {len(self.active_scan_range_limits)} "
+            f"[ScanRange] {report.configured} channel limit(s) from the device config "
+            f"and the drivers' maximum ranges; {report.active} "
             "active for the current device catalog."
         )
         self._set_scan_range_status(message)
         self._log_scan_range("INFO", message)
         self.log_system_message("INFO", message)
-        return True
 
     def reload_scan_range_limits(self):
         if self.device_session is not None:
-            return self._reload_session_scan_limits()
+            self.device_session.update_scan_limits()
+            self._show_session_scan_limits()
+            return True
         file_path = self.scan_range_limits_path
 
         try:
@@ -1089,11 +987,10 @@ class MainWindow(QtWidgets.QWidget):
                 "entry or entries; see the Scan Range log for details.",
             )
 
-        self.scan_range_limits = parsed_limits
-        self._refresh_active_scan_range_limits()
+        self.channels.set_scan_range_limits(parsed_limits)
         message = (
             f"[ScanRange] Loaded {len(parsed_limits)} valid limit entries from "
-            f"'{file_path}'; {len(self.active_scan_range_limits)} active for the "
+            f"'{file_path}'; {len(self.channels.catalog.active_scan_range_limits)} active for the "
             f"current device catalog; {len(warnings)} warning(s)."
         )
         self._set_scan_range_status(message)
@@ -1101,74 +998,7 @@ class MainWindow(QtWidgets.QWidget):
         self.log_system_message("INFO", message)
         return True
 
-    def on_artificial_channel_config_applied(self):
-        self.apply_device_snapshot(self._applied_device_snapshot)
-        self.equations = dict(self.artificial_channel_logic.equations)
-
-    def preflight_artificial_channel_config(
-        self,
-        *,
-        original_channel_x_name,
-        original_channel_y_name,
-        artificial_channel_x_name,
-        artificial_channel_y_name,
-    ):
-        del original_channel_x_name, original_channel_y_name
-        if (
-            self._session_shutdown_in_progress
-            or self._shutdown_retry_required
-            or self._session_shutdown_complete
-        ):
-            raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if self._catalog_mutation_in_progress:
-            raise DeviceCatalogBusyError(("catalog replacement in progress",))
-        if (
-            self._manager_operation is not None
-            or bool(getattr(self.device_manager, "operation_in_progress", False))
-        ):
-            raise DeviceCatalogBusyError(("device teardown in progress",))
-        self._ensure_catalog_mutation_idle()
-        staged_snapshot = self._build_catalog_snapshot(
-            self._applied_device_snapshot,
-            artificial_channels=(
-                artificial_channel_x_name,
-                artificial_channel_y_name,
-            ),
-        )
-        self._preflight_catalog_references(staged_snapshot)
-
-    def write_artificial_channel(self, val, variable):
-        self.artificial_channel_logic.set_channel_value(variable, val)
-
-    def read_artificial_channel(self, variable):
-        return self.artificial_channel_logic.read_channel_value(variable)
-
-    def _make_artificial_channel_writer(self, channel_name):
-        return lambda val, channel_name=channel_name: self.write_artificial_channel(
-            val, channel_name
-        )
-
-    def _make_artificial_channel_reader(self, channel_name):
-        return lambda channel_name=channel_name: self.read_artificial_channel(
-            channel_name
-        )
-
     # shift compensation
-
-    def setup_shift_compensation_info(self):
-        self.shift_compensation_logic = ShiftCompensationLogic(
-            value_record=self.channel_value_record
-        )
-        # log_system_message may be called from any thread.
-        self.shift_compensation_logic.events.subscribe(
-            lambda entry: self.log_system_message(entry.level, entry.message), LogEntry
-        )
-        for provider in compensation_providers(self.shift_compensation_logic):
-            self.channel_service.add_provider(provider)
-        self.update_shift_compensation_scan_info()
-        # The window is built on first open; it needs pyqtgraph and the
-        # channel lists, and nothing else depends on it.
-        self.shift_compensation_window = None
 
     def _shift_compensation_window_or_create(self):
         window = getattr(self, "shift_compensation_window", None)
@@ -1176,1374 +1006,40 @@ class MainWindow(QtWidgets.QWidget):
             from .shift_compensation.window import ShiftCompensationWindow
 
             window = ShiftCompensationWindow(
-                logic=self.shift_compensation_logic,
-                apply_change=self.apply_shift_compensation_change,
-                value_record=self.channel_value_record,
+                logic=self.channels.compensation,
+                apply_change=self.channels.change_compensation,
+                value_record=self.channels.record,
                 parent=None,
                 busy_reason=self._shift_compensation_busy_reason,
                 default_folder=self._serial_folder,
             )
             self.shift_compensation_window = window
-            self._refresh_shift_compensation_window(self._catalog_snapshot)
+            self._refresh_shift_compensation_window()
         return window
 
     def open_shift_compensation_window(self):
         self._show_and_focus_window(self._shift_compensation_window_or_create())
 
-    @staticmethod
-    def _shift_compensation_raw_channels(channel_maps):
-        """Full channel names that may be a mapping's source or target."""
-
-        return {
-            f"{label}_{channel}"
-            for label, channels in channel_maps.items()
-            if label not in SHIFT_COMPENSATION_GROUPS and label != "default"
-            for channel in channels
-        }
-
-    def _shift_compensation_callables(self, raw_setters, raw_getters):
-        """Catalog entries of the compensated groups. The channel service
-        reaches the channels through their virtual provider."""
-
-        sources, targets = self.shift_compensation_logic.published_channels(
-            raw_setters, raw_getters
-        )
-        setters = {}
-        getters = {}
-        for group, channels in (
-            (SHIFT_COMPENSATION_SOURCE_GROUP, sources),
-            (SHIFT_COMPENSATION_TARGET_GROUP, targets),
-        ):
-            if channels:
-                setters[group] = {
-                    channel: (lambda val, full=f"{group}_{channel}": self.write_info(val, full))
-                    for channel in channels
-                }
-                getters[group] = {
-                    channel: (lambda full=f"{group}_{channel}": self.read_info(full))
-                    for channel in channels
-                }
-        return setters, getters
-
-    def update_shift_compensation_scan_info(self):
-        """Add the compensated groups to the start-up catalog maps."""
-
-        for group in SHIFT_COMPENSATION_GROUPS:
-            for maps in (
-                self.setter_equipment_info_for_scanning,
-                self.getter_equipment_info_for_scanning,
-                self.setter_equipment_info,
-                self.getter_equipment_info,
-            ):
-                maps.pop(group, None)
-        raw_setters = self._shift_compensation_raw_channels(
-            self.setter_equipment_info
-        )
-        raw_getters = self._shift_compensation_raw_channels(
-            self.getter_equipment_info
-        )
-        self.shift_compensation_logic.set_available_channels(raw_setters, raw_getters)
-        setters, getters = self._shift_compensation_callables(raw_setters, raw_getters)
-        for group, channel_map in setters.items():
-            self.setter_equipment_info_for_scanning[group] = channel_map
-            self.setter_equipment_info[group] = list(channel_map)
-        for group, channel_map in getters.items():
-            self.getter_equipment_info_for_scanning[group] = channel_map
-            self.getter_equipment_info[group] = list(channel_map)
-
-    def _sync_shift_compensation_catalog(self, snapshot):
-        """After a catalog install: drop broken mappings, refresh the window."""
-
-        logic = getattr(self, "shift_compensation_logic", None)
-        if logic is None:
+    def _refresh_shift_compensation_window(self):
+        window = self.shift_compensation_window
+        if window is None:
             return
-        logic.set_available_channels(
-            self._shift_compensation_raw_channels(snapshot.setter_channels),
-            self._shift_compensation_raw_channels(snapshot.getter_channels),
-        )
-        self._refresh_shift_compensation_window(snapshot)
 
-    def _refresh_shift_compensation_window(self, snapshot):
-        window = getattr(self, "shift_compensation_window", None)
-        if window is None or snapshot is None:
-            return
-        raw = lambda maps: {
-            label: list(channels)
-            for label, channels in maps.items()
-            if label not in SHIFT_COMPENSATION_GROUPS and label != "default"
-        }
+        def raw(channels):
+            return {
+                device: names
+                for device, names in channels.items()
+                if device not in SHIFT_COMPENSATION_GROUPS and device != SYSTEM_DEVICE
+            }
+
         window.refresh_channel_choices(
-            raw(snapshot.setter_channels),
-            raw(snapshot.getter_channels),
+            raw(self.channels.control_channels()), raw(self.channels.readout_channels())
         )
-
-    def _ensure_shift_compensation_change_allowed(self):
-        if (
-            self._session_shutdown_in_progress
-            or self._shutdown_retry_required
-            or self._session_shutdown_complete
-        ):
-            raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if self._catalog_mutation_in_progress:
-            raise DeviceCatalogBusyError(("catalog replacement in progress",))
-        if (
-            self._manager_operation is not None
-            or bool(getattr(self.device_manager, "operation_in_progress", False))
-        ):
-            raise DeviceCatalogBusyError(("device teardown in progress",))
-        self._ensure_catalog_mutation_idle()
 
     def _shift_compensation_busy_reason(self) -> str:
         """Why mapping edits are locked now ("" when they are allowed)."""
 
-        try:
-            self._ensure_shift_compensation_change_allowed()
-        except DeviceCatalogBusyError as exc:
-            return ", ".join(exc.blockers) or "busy"
-        return ""
-
-    def apply_shift_compensation_change(self, mutate):
-        """Run ``mutate()`` on the mapping state and republish the catalog.
-
-        Refused (state restored, exception raised) while a scan or another
-        catalog change is running, or when a queued scan still uses a
-        compensated channel that the change would remove.
-        """
-
-        logic = self.shift_compensation_logic
-        self._ensure_shift_compensation_change_allowed()
-        previous = logic.capture_state()
-        try:
-            result = mutate()
-            staged_snapshot = self._build_catalog_snapshot(
-                self._applied_device_snapshot
-            )
-            self._preflight_catalog_references(staged_snapshot)
-            self.apply_device_snapshot(self._applied_device_snapshot)
-        except Exception:
-            logic.restore_state(previous)
-            raise
-        return result
-
-    ## Adding devices and make equipment info
-
-    @property
-    def current_catalog_snapshot(self) -> DeviceCatalogSnapshot:
-        return self._catalog_snapshot
-
-    @property
-    def catalog_snapshot(self) -> DeviceCatalogSnapshot:
-        return self._catalog_snapshot
-
-    def _build_catalog_snapshot(
-        self,
-        device_snapshot,
-        *,
-        artificial_channels=None,
-    ) -> DeviceCatalogSnapshot:
-        equipment = dict(device_snapshot.equipment)
-        setter_filters = dict(device_snapshot.setter_filters)
-        getter_filters = dict(device_snapshot.getter_filters)
-        setter_callables = {}
-        getter_callables = {}
-        record_generations = self._device_record_generations(device_snapshot)
-
-        for equipment_label, equipment_window in equipment.items():
-            setters, getters = self._discover_variables_dictionary(
-                equipment_window,
-                equipment_label,
-                setter_filters.get(equipment_label),
-                getter_filters.get(equipment_label),
-                device_generation=record_generations.get(equipment_label),
-            )
-            setter_callables[equipment_label] = setters
-            getter_callables[equipment_label] = getters
-
-        setter_callables["default"] = self._default_setter_callables()
-        getter_callables["default"] = {}
-
-        if hasattr(self, "artificial_channel_logic"):
-            if artificial_channels is None:
-                artificial_channels = self.artificial_channel_logic.artificial_channels
-            setter_callables["artificial_channel"] = {
-                channel: self._make_artificial_channel_writer(channel)
-                for channel in artificial_channels
-            }
-            getter_callables["artificial_channel"] = {
-                channel: self._make_artificial_channel_reader(channel)
-                for channel in artificial_channels
-            }
-
-        if hasattr(self, "shift_compensation_logic"):
-            compensated_setters, compensated_getters = (
-                self._shift_compensation_callables(
-                    self._shift_compensation_raw_channels(setter_callables),
-                    self._shift_compensation_raw_channels(getter_callables),
-                )
-            )
-            setter_callables.update(compensated_setters)
-            getter_callables.update(compensated_getters)
-
-        setter_channels = {
-            label: tuple(channels)
-            for label, channels in (
-                (label, channel_map.keys())
-                for label, channel_map in setter_callables.items()
-            )
-        }
-        getter_channels = {
-            label: tuple(channels)
-            for label, channels in (
-                (label, channel_map.keys())
-                for label, channel_map in getter_callables.items()
-            )
-        }
-        router_catalog = self.build_device_channel_catalog(
-            setter_channels,
-            getter_channels,
-            equipment=equipment,
-        )
-        active_scan_range_limits = self._build_active_scan_range_limits(
-            setter_channels
-        )
-        return DeviceCatalogSnapshot(
-            profile_name=device_snapshot.profile_name,
-            equipment=equipment,
-            setter_filters=setter_filters,
-            getter_filters=getter_filters,
-            setter_callables=setter_callables,
-            getter_callables=getter_callables,
-            setter_channels=setter_channels,
-            getter_channels=getter_channels,
-            router_catalog=router_catalog,
-            active_scan_range_limits=active_scan_range_limits,
-        )
-
-    @staticmethod
-    def _device_record_generations(device_snapshot):
-        return {
-            str(record.device_id): int(getattr(record, "generation", 0))
-            for record in getattr(device_snapshot, "records", ())
-        }
-
-    def _bind_manager_device_call(
-        self,
-        equipment_label,
-        device_generation,
-        callback,
-    ):
-        manager = self.device_manager
-        bind_call = getattr(manager, "bind_call", None)
-        if device_generation is None or not callable(bind_call):
-            return callback
-        return bind_call(equipment_label, device_generation, callback)
-
-    def _capture_current_catalog_snapshot(self, profile_name):
-        return DeviceCatalogSnapshot(
-            profile_name=profile_name,
-            equipment=self.equips,
-            setter_filters=self.equips_set_channels,
-            getter_filters=self.equips_get_channels,
-            setter_callables=self.setter_equipment_info_for_scanning,
-            getter_callables=self.getter_equipment_info_for_scanning,
-            setter_channels=self.setter_equipment_info,
-            getter_channels=self.getter_equipment_info,
-            router_catalog=self.build_device_channel_catalog(equipment=self.equips),
-            active_scan_range_limits=self._build_active_scan_range_limits(
-                self.setter_equipment_info
-            ),
-        )
-
-    @staticmethod
-    def _mutable_router_catalog(snapshot):
-        return {
-            label: {
-                "readable": list(channel_info["readable"]),
-                "writable": list(channel_info["writable"]),
-            }
-            for label, channel_info in snapshot.router_catalog.items()
-        }
-
-    @staticmethod
-    def _mutable_callable_maps(values):
-        return {
-            label: dict(channel_map)
-            for label, channel_map in values.items()
-        }
-
-    @staticmethod
-    def _mutable_channel_maps(values):
-        return {
-            label: list(channel_names)
-            for label, channel_names in values.items()
-        }
-
-    def _install_catalog_snapshot(self, snapshot) -> None:
-        self.equips = dict(snapshot.equipment)
-        self.equips_set_channels = dict(snapshot.setter_filters)
-        self.equips_get_channels = dict(snapshot.getter_filters)
-        self.setter_equipment_info_for_scanning = self._mutable_callable_maps(
-            snapshot.setter_callables
-        )
-        self.getter_equipment_info_for_scanning = self._mutable_callable_maps(
-            snapshot.getter_callables
-        )
-        self.setter_equipment_info = self._mutable_channel_maps(
-            snapshot.setter_channels
-        )
-        self.getter_equipment_info = self._mutable_channel_maps(
-            snapshot.getter_channels
-        )
-        self.device_channel_catalog = self._mutable_router_catalog(snapshot)
-        self.active_scan_range_limits = dict(snapshot.active_scan_range_limits)
-        self._catalog_snapshot = snapshot
-        self._sync_shift_compensation_catalog(snapshot)
-
-    @staticmethod
-    def _full_channels(channel_maps):
-        return {
-            f"{device_label}_{channel_name}"
-            for device_label, channel_names in channel_maps.items()
-            for channel_name in channel_names
-        }
-
-    def _build_active_scan_range_limits(self, setter_channels):
-        writable = {
-            (device_label, channel_name)
-            for device_label, channel_names in setter_channels.items()
-            for channel_name in channel_names
-        }
-        return {
-            key: bounds
-            for key, bounds in self.scan_range_limits.items()
-            if key in writable
-        }
-
-    def _refresh_active_scan_range_limits(self) -> None:
-        snapshot = getattr(self, "_catalog_snapshot", None)
-        if snapshot is None:
-            self.active_scan_range_limits = {}
-            return
-        active_limits = self._build_active_scan_range_limits(
-            snapshot.setter_channels
-        )
-        snapshot = replace(
-            snapshot,
-            active_scan_range_limits=active_limits,
-        )
-        self._catalog_snapshot = snapshot
-        self.active_scan_range_limits = dict(snapshot.active_scan_range_limits)
-
-    @staticmethod
-    def _normalize_reference_descriptions(references):
-        if references is None:
-            return ()
-        if isinstance(references, str):
-            return (references,)
-        if isinstance(references, dict):
-            references = references.values()
-        try:
-            return tuple(str(reference) for reference in references)
-        except TypeError:
-            return (str(references),)
-
-    def _scanlist_channel_references(self, removed_setters, removed_getters):
-        scanlist = getattr(self, "scanlist", None)
-        finder = getattr(scanlist, "find_channel_references", None)
-        if not callable(finder):
-            return ()
-        references = finder(
-            removed_setters=removed_setters,
-            removed_getters=removed_getters,
-            blocking_only=True,
-        )
-        return self._normalize_reference_descriptions(references)
-
-    def _artificial_channel_references(self, removed_setters):
-        artificial_window = getattr(self, "artificial_channel_2d", None)
-        logic = getattr(self, "artificial_channel_logic", None)
-        if artificial_window is None or logic is None:
-            return ()
-
-        candidates = (
-            ("artificial-channel active x", logic.original_channel_x_name),
-            ("artificial-channel active y", logic.original_channel_y_name),
-            (
-                "artificial-channel draft x",
-                artificial_window.ocx_nested_menu.name
-                or artificial_window.ocx_nested_menu.unresolved_name,
-            ),
-            (
-                "artificial-channel draft y",
-                artificial_window.ocy_nested_menu.name
-                or artificial_window.ocy_nested_menu.unresolved_name,
-            ),
-        )
-        return tuple(
-            f"{source}: {channel_name}"
-            for source, channel_name in candidates
-            if channel_name in removed_setters
-        )
-
-    def _device_owned_catalog_references(
-        self,
-        removed_setters,
-        removed_getters,
-        removed_device_labels,
-    ):
-        references = []
-        for equipment in self.equips.values():
-            finder = getattr(equipment, "find_catalog_references", None)
-            if not callable(finder):
-                continue
-            references.extend(
-                self._normalize_reference_descriptions(
-                    finder(
-                        removed_setters=removed_setters,
-                        removed_getters=removed_getters,
-                        removed_device_labels=removed_device_labels,
-                    )
-                )
-            )
-        return tuple(references)
-
-    def find_channel_references(
-        self,
-        removed_setters,
-        removed_getters=(),
-        removed_device_labels=(),
-    ):
-        removed_setters = set(removed_setters)
-        removed_getters = set(removed_getters)
-        removed_device_labels = set(removed_device_labels)
-        references = (
-            *self._scanlist_channel_references(removed_setters, removed_getters),
-            *self._artificial_channel_references(removed_setters),
-            *self._device_owned_catalog_references(
-                removed_setters,
-                removed_getters,
-                removed_device_labels,
-            ),
-        )
-        return tuple(dict.fromkeys(references))
-
-    def _reference_device_label(self, channel_name):
-        candidates = [
-            label
-            for label in self._catalog_snapshot.equipment
-            if channel_name.startswith(f"{label}_")
-        ]
-        if not candidates:
-            return None
-        return max(candidates, key=len)
-
-    def find_device_references(self, label):
-        snapshot = self._catalog_snapshot
-        removed_setters = {
-            f"{label}_{channel_name}"
-            for channel_name in snapshot.setter_channels.get(label, ())
-        }
-        removed_getters = {
-            f"{label}_{channel_name}"
-            for channel_name in snapshot.getter_channels.get(label, ())
-        }
-        references = list(
-            self.find_channel_references(
-                removed_setters,
-                removed_getters,
-                removed_device_labels={label},
-            )
-        )
-
-        scanlist = getattr(self, "scanlist", None)
-        scan_finder = getattr(scanlist, "find_device_references", None)
-        if callable(scan_finder):
-            references.extend(
-                self._normalize_reference_descriptions(
-                    scan_finder(label, blocking_only=True)
-                )
-            )
-        reference_uses = getattr(scanlist, "reference_uses", None)
-        if callable(reference_uses):
-            for reference in reference_uses():
-                if reference.collection in {"past", "available-template"}:
-                    continue
-                if self._reference_device_label(str(reference.channel)) == label:
-                    references.append(str(reference))
-
-        artificial_window = getattr(self, "artificial_channel_2d", None)
-        logic = getattr(self, "artificial_channel_logic", None)
-        if artificial_window is not None and logic is not None:
-            candidates = (
-                ("artificial-channel active x", logic.original_channel_x_name),
-                ("artificial-channel active y", logic.original_channel_y_name),
-                (
-                    "artificial-channel draft x",
-                    artificial_window.ocx_nested_menu.name
-                    or artificial_window.ocx_nested_menu.unresolved_name,
-                ),
-                (
-                    "artificial-channel draft y",
-                    artificial_window.ocy_nested_menu.name
-                    or artificial_window.ocy_nested_menu.unresolved_name,
-                ),
-            )
-            references.extend(
-                f"{source}: {channel_name}"
-                for source, channel_name in candidates
-                if self._reference_device_label(channel_name) == label
-            )
-        return tuple(dict.fromkeys(references))
-
-    def _preflight_catalog_references(self, new_snapshot):
-        old_snapshot = getattr(self, "_catalog_snapshot", None)
-        if old_snapshot is None:
-            return
-        removed_setters = self._full_channels(old_snapshot.setter_channels) - (
-            self._full_channels(new_snapshot.setter_channels)
-        )
-        removed_getters = self._full_channels(old_snapshot.getter_channels) - (
-            self._full_channels(new_snapshot.getter_channels)
-        )
-        removed_labels = set(old_snapshot.equipment) - set(new_snapshot.equipment)
-        if not removed_setters and not removed_getters and not removed_labels:
-            return
-        references = list(
-            self.find_channel_references(
-                removed_setters,
-                removed_getters,
-                removed_device_labels=removed_labels,
-            )
-        )
-        for label in sorted(removed_labels):
-            references.extend(self.find_device_references(label))
-        references = tuple(dict.fromkeys(references))
-        if references:
-            raise DeviceCatalogReferenceError(
-                removed_setters,
-                removed_getters,
-                references,
-                removed_labels,
-            )
-
-    @staticmethod
-    def _router_metadata_objects(equipment):
-        objects = []
-        seen = set()
-
-        def append_object(obj):
-            if obj is None or id(obj) in seen:
-                return
-            seen.add(id(obj))
-            objects.append(obj)
-            children_getter = getattr(obj, "command_router_children", None)
-            if callable(children_getter):
-                children = tuple(children_getter())
-            else:
-                children = (
-                    getattr(obj, "logic", None),
-                    getattr(obj, "hardware", None),
-                )
-            for child in children:
-                append_object(child)
-
-        for equipment_window in equipment:
-            append_object(equipment_window)
-        return tuple(objects)
-
-    def _capture_router_metadata_for_replacements(self, equipment):
-        old_equipment = getattr(self, "equips", {})
-        new_labels_by_identity = {}
-        for device_label, equipment_window in equipment.items():
-            new_labels_by_identity.setdefault(id(equipment_window), []).append(device_label)
-        for old_label, equipment_window in old_equipment.items():
-            new_labels = new_labels_by_identity.get(id(equipment_window), ())
-            if new_labels and old_label not in new_labels:
-                raise DeviceCatalogError(
-                    "device labels are stable; applying one existing instance under "
-                    f"a new label is unsupported ({old_label!r} -> {new_labels[0]!r})"
-                )
-        if any(len(labels) > 1 for labels in new_labels_by_identity.values()):
-            raise DeviceCatalogError(
-                "one device instance cannot be published under multiple labels"
-            )
-
-        replacements = {
-            device_label: equipment_window
-            for device_label, equipment_window in equipment.items()
-            if old_equipment.get(device_label) is not equipment_window
-        }
-        removed = {
-            device_label: equipment_window
-            for device_label, equipment_window in old_equipment.items()
-            if equipment.get(device_label) is not equipment_window
-        }
-        replacement_objects = self._router_metadata_objects(replacements.values())
-        retained_object_ids = {
-            id(obj) for obj in self._router_metadata_objects(equipment.values())
-        }
-        removed_objects = tuple(
-            obj
-            for obj in self._router_metadata_objects(removed.values())
-            if id(obj) not in retained_object_ids
-        )
-        affected_objects = (*replacement_objects, *removed_objects)
-        for obj in affected_objects:
-            configure_router = getattr(obj, "configure_command_router", None)
-            detach_router = getattr(obj, "detach_command_router", None)
-            if callable(configure_router) and not callable(detach_router):
-                raise DeviceCatalogError(
-                    "runtime catalog replacement requires objects with "
-                    "configure_command_router() to also implement an idempotent "
-                    "detach_command_router() rollback hook"
-                )
-        missing = object()
-        captured = []
-        for obj in affected_objects:
-            captured.append(
-                (
-                    obj,
-                    {
-                        attribute: getattr(obj, attribute, missing)
-                        for attribute in (
-                            "command_router",
-                            "device_label",
-                            "source_device",
-                        )
-                    },
-                )
-            )
-        return {
-            "replacements": replacements,
-            "removed": removed,
-            "replacement_objects": replacement_objects,
-            "removed_objects": removed_objects,
-            "missing": missing,
-            "captured": tuple(captured),
-        }
-
-    @staticmethod
-    def _restore_router_metadata(capture) -> None:
-        missing = capture["missing"]
-        for obj, attributes in reversed(capture["captured"]):
-            for attribute, value in attributes.items():
-                try:
-                    if value is missing:
-                        delattr(obj, attribute)
-                    else:
-                        setattr(obj, attribute, value)
-                except (AttributeError, RuntimeError):
-                    pass
-
-    def _inject_router_metadata_for_replacements(self, equipment, capture):
-        visited_objects = set()
-        for device_label, equipment_window in capture["replacements"].items():
-            self._inject_command_router_into_object(
-                equipment_window,
-                device_label=device_label,
-                visited_objects=visited_objects,
-            )
-
-    def _detach_router_metadata_from_objects(self, objects):
-        for obj in reversed(tuple(objects)):
-            detach_router = getattr(obj, "detach_command_router", None)
-            if callable(detach_router):
-                detach_router()
-            for attribute in ("command_router", "device_label", "source_device"):
-                try:
-                    delattr(obj, attribute)
-                except (AttributeError, RuntimeError):
-                    pass
-
-    def _restore_removed_router_attachments(self, capture):
-        visited_objects = set()
-        for device_label, equipment_window in capture["removed"].items():
-            self._inject_command_router_into_object(
-                equipment_window,
-                device_label=device_label,
-                visited_objects=visited_objects,
-            )
-
-    def _refresh_scanlist_catalog(self, snapshot):
-        scanlist = getattr(self, "scanlist", None)
-        if scanlist is None:
-            return
-        setter_info = self._mutable_channel_maps(snapshot.setter_channels)
-        getter_info = self._mutable_channel_maps(snapshot.getter_channels)
-        refresh_catalog = getattr(scanlist, "refresh_catalog", None)
-        if callable(refresh_catalog):
-            refresh_catalog(setter_info, getter_info)
-            return
-        scanlist.setter_equipment_info_updated(setter_info)
-        scanlist.getter_equipment_info_updated(getter_info)
-
-    def _restore_artificial_channel_choices(self, snapshot, selections):
-        artificial_window = getattr(self, "artificial_channel_2d", None)
-        if artificial_window is None:
-            return
-        artificial_window.refresh_channel_choices(
-            self._mutable_channel_maps(snapshot.setter_channels)
-        )
-        artificial_window.ocx_nested_menu.set_chosen_one(selections[0])
-        artificial_window.ocy_nested_menu.set_chosen_one(selections[1])
-
-    def _ensure_catalog_mutation_idle(self) -> None:
-        scanlist = getattr(self, "scanlist", None)
-        blockers_getter = getattr(scanlist, "catalog_mutation_blockers", None)
-        if not callable(blockers_getter):
-            return
-        blockers = tuple(blockers_getter())
-        if blockers:
-            raise DeviceCatalogBusyError(blockers)
-
-    def _assert_catalog_ui_thread(self):
-        if QtCore.QThread.currentThread() is not self.thread():
-            raise RuntimeError(
-                "device catalog snapshots must be prepared and applied on the UI thread"
-            )
-
-    @staticmethod
-    def _device_records_match(first_records, second_records):
-        """True when both record lists describe the same devices.
-
-        A device's connection state and last error are left out: they change
-        whenever a device connects or disconnects (also a connection that
-        was still in progress at Enter ZMeter and finished later), and the
-        channel catalog does not depend on them.
-        """
-
-        def catalog_fields(record):
-            return (
-                str(record.device_id),
-                str(record.driver_id),
-                int(getattr(record, "generation", 0)),
-                bool(record.connect_on_start),
-                record.setter_filter,
-                record.getter_filter,
-            )
-
-        first_records = tuple(first_records)
-        second_records = tuple(second_records)
-        if len(first_records) != len(second_records):
-            return False
-        return all(
-            catalog_fields(first) == catalog_fields(second)
-            and first.instance is second.instance
-            for first, second in zip(first_records, second_records)
-        )
-
-    @staticmethod
-    def _device_snapshot_catalog_matches(first, second):
-        if tuple(first.equipment) != tuple(second.equipment):
-            return False
-        if any(
-            first.equipment[label] is not second.equipment[label]
-            for label in first.equipment
-        ):
-            return False
-        first_records = tuple(
-            (
-                str(record.device_id),
-                int(getattr(record, "generation", 0)),
-                record.instance,
-            )
-            for record in getattr(first, "records", ())
-        )
-        second_records = tuple(
-            (
-                str(record.device_id),
-                int(getattr(record, "generation", 0)),
-                record.instance,
-            )
-            for record in getattr(second, "records", ())
-        )
-        if len(first_records) != len(second_records):
-            return False
-        if any(
-            first_id != second_id
-            or first_generation != second_generation
-            or first_instance is not second_instance
-            for (
-                first_id,
-                first_generation,
-                first_instance,
-            ), (
-                second_id,
-                second_generation,
-                second_instance,
-            ) in zip(first_records, second_records)
-        ):
-            return False
-        return (
-            dict(first.setter_filters) == dict(second.setter_filters)
-            and dict(first.getter_filters) == dict(second.getter_filters)
-        )
-
-    def _prepare_device_catalog_update(
-        self,
-        device_snapshot,
-        *,
-        operation,
-        device_id,
-        base_generation,
-        proposed_generation,
-    ):
-        self._assert_catalog_ui_thread()
-        current_generation = int(
-            getattr(self._applied_device_snapshot, "generation", 0)
-        )
-        if current_generation != int(base_generation):
-            raise DeviceCatalogError(
-                "stale catalog proposal: MainWindow is at generation "
-                f"{current_generation}, proposal expected {base_generation}"
-            )
-        snapshot_generation = int(getattr(device_snapshot, "generation", 0))
-        if snapshot_generation != int(proposed_generation):
-            raise DeviceCatalogError(
-                "catalog proposal generation mismatch: snapshot is generation "
-                f"{snapshot_generation}, proposal declared {proposed_generation}"
-            )
-
-        self._ensure_catalog_mutation_idle()
-        staged_snapshot = self._build_catalog_snapshot(device_snapshot)
-        self._preflight_catalog_references(staged_snapshot)
-        # Validate the reversible router contract without attaching metadata or
-        # changing any object, title, layout, menu, or published mapping.
-        self._capture_router_metadata_for_replacements(staged_snapshot.equipment)
-        for label, window in staged_snapshot.equipment.items():
-            if not callable(getattr(window, "setWindowTitle", None)):
-                raise DeviceCatalogError(
-                    f"device '{label}' does not expose the required QWidget title API"
-                )
-
-        return _PreparedDeviceCatalogUpdate(
-            operation=str(operation),
-            device_id=str(device_id),
-            base_generation=int(base_generation),
-            proposed_generation=int(proposed_generation),
-            base_catalog_snapshot=self._catalog_snapshot,
-            proposed_device_snapshot=device_snapshot,
-            staged_catalog_snapshot=staged_snapshot,
-        )
-
-    def apply_device_snapshot(
-        self,
-        device_snapshot,
-    ) -> DeviceCatalogSnapshot:
-        """Atomically rebuild and publish every catalog consumer from one input."""
-
-        if (
-            self._session_shutdown_in_progress
-            or self._shutdown_retry_required
-            or self._session_shutdown_complete
-        ):
-            raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if self.device_manager is not None:
-            authoritative = self.device_manager.snapshot()
-            record_labels = tuple(
-                str(record.device_id)
-                for record in getattr(device_snapshot, "records", ())
-            )
-            if (
-                int(getattr(device_snapshot, "generation", 0))
-                != int(getattr(authoritative, "generation", 0))
-                or record_labels != tuple(device_snapshot.equipment)
-                or not self._device_records_match(
-                    getattr(device_snapshot, "records", ()),
-                    getattr(authoritative, "records", ()),
-                )
-                or not self._device_snapshot_catalog_matches(
-                    device_snapshot,
-                    authoritative,
-                )
-            ):
-                raise DeviceCatalogError(
-                    "manager-backed MainWindow accepts only its manager's exact "
-                    "authoritative snapshot"
-                )
-
-        return self._apply_device_snapshot_for_testing_or_legacy(device_snapshot)
-
-    def _apply_device_snapshot_for_testing_or_legacy(
-        self,
-        device_snapshot,
-    ) -> DeviceCatalogSnapshot:
-        """Rebuild every catalog consumer from one device snapshot."""
-
-        self._assert_catalog_ui_thread()
-        if (
-            self._session_shutdown_in_progress
-            or self._shutdown_retry_required
-            or self._session_shutdown_complete
-        ):
-            raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if self.device_manager is not None and not tuple(
-            getattr(device_snapshot, "records", ())
-        ):
-            device_snapshot = replace(
-                device_snapshot,
-                generation=int(
-                    getattr(self._applied_device_snapshot, "generation", 0)
-                ),
-            )
-
-        if self._catalog_mutation_in_progress:
-            raise DeviceCatalogBusyError(("catalog replacement in progress",))
-        if bool(getattr(self.device_manager, "operation_in_progress", False)):
-            raise DeviceCatalogBusyError(("device teardown in progress",))
-        self._catalog_mutation_in_progress = True
-        try:
-            return self._apply_device_snapshot_transaction(device_snapshot)
-        finally:
-            self._catalog_mutation_in_progress = False
-
-    def _apply_device_snapshot_transaction(self, device_snapshot):
-        current_generation = int(
-            getattr(self._applied_device_snapshot, "generation", 0)
-        )
-        proposed_generation = int(getattr(device_snapshot, "generation", 0))
-        prepared = self._prepare_device_catalog_update(
-            device_snapshot,
-            operation="catalog refresh",
-            device_id="",
-            base_generation=current_generation,
-            proposed_generation=proposed_generation,
-        )
-        staged_snapshot = prepared.staged_catalog_snapshot
-
-        metadata_capture = self._capture_router_metadata_for_replacements(
-            staged_snapshot.equipment
-        )
-        try:
-            self._inject_router_metadata_for_replacements(
-                staged_snapshot.equipment,
-                metadata_capture,
-            )
-            button_plan = self._prepare_device_button_reconciliation(
-                staged_snapshot.equipment
-            )
-        except Exception as apply_error:
-            rollback_failures = []
-            for operation, callback in (
-                (
-                    "detach staged router metadata",
-                    lambda: self._detach_router_metadata_from_objects(
-                        metadata_capture["replacement_objects"]
-                    ),
-                ),
-                (
-                    "restore router metadata attributes",
-                    lambda: self._restore_router_metadata(metadata_capture),
-                ),
-            ):
-                try:
-                    callback()
-                except Exception as rollback_error:
-                    rollback_failures.append((operation, rollback_error))
-            if rollback_failures:
-                raise DeviceCatalogRollbackError(
-                    apply_error,
-                    rollback_failures,
-                ) from apply_error
-            raise
-
-        old_snapshot = self._catalog_snapshot
-        old_device_snapshot = self._applied_device_snapshot
-        artificial_window = getattr(self, "artificial_channel_2d", None)
-        old_artificial_selections = (
-            artificial_window.ocx_nested_menu.name
-            or artificial_window.ocx_nested_menu.unresolved_name,
-            artificial_window.ocy_nested_menu.name
-            or artificial_window.ocy_nested_menu.unresolved_name,
-        )
-        artificial_refreshed = False
-        scanlist_refreshed = False
-        installed = False
-        button_commit_attempted = False
-        publication_attempted = False
-        removed_metadata_detached = False
-
-        try:
-            removed_metadata_detached = True
-            self._detach_router_metadata_from_objects(
-                metadata_capture["removed_objects"]
-            )
-            self._install_catalog_snapshot(staged_snapshot)
-            self._applied_device_snapshot = device_snapshot
-            installed = True
-
-            if artificial_window is not None:
-                artificial_refreshed = True
-                artificial_window.refresh_channel_choices(
-                    self._mutable_channel_maps(staged_snapshot.setter_channels)
-                )
-
-            scanlist_refreshed = True
-            self._refresh_scanlist_catalog(staged_snapshot)
-            button_commit_attempted = True
-            self._commit_device_button_reconciliation(button_plan)
-            publication_attempted = True
-            self.command_router.publish_catalog(self.device_channel_catalog)
-        except Exception as apply_error:
-            rollback_failures = []
-
-            def attempt_rollback(operation, callback):
-                try:
-                    callback()
-                except Exception as rollback_error:
-                    rollback_failures.append((operation, rollback_error))
-
-            if button_commit_attempted:
-                attempt_rollback(
-                    "restore device buttons",
-                    lambda: self._rollback_device_button_reconciliation(button_plan),
-                )
-            if installed:
-                def restore_authoritative_snapshot():
-                    self._install_catalog_snapshot(old_snapshot)
-                    self._applied_device_snapshot = old_device_snapshot
-
-                attempt_rollback(
-                    "restore authoritative catalog snapshot",
-                    restore_authoritative_snapshot,
-                )
-            if scanlist_refreshed:
-                attempt_rollback(
-                    "restore scan-list consumers",
-                    lambda: self._refresh_scanlist_catalog(old_snapshot),
-                )
-            if artificial_refreshed:
-                attempt_rollback(
-                    "restore artificial-channel choices",
-                    lambda: self._restore_artificial_channel_choices(
-                        old_snapshot,
-                        old_artificial_selections,
-                    ),
-                )
-            attempt_rollback(
-                "restore device window titles",
-                lambda: self._restore_prepared_device_titles(button_plan),
-            )
-            attempt_rollback(
-                "detach staged router metadata",
-                lambda: self._detach_router_metadata_from_objects(
-                    metadata_capture["replacement_objects"]
-                ),
-            )
-            attempt_rollback(
-                "restore router metadata attributes",
-                lambda: self._restore_router_metadata(metadata_capture),
-            )
-            if removed_metadata_detached:
-                attempt_rollback(
-                    "restore removed router attachments",
-                    lambda: self._restore_removed_router_attachments(metadata_capture),
-                )
-            if publication_attempted:
-                attempt_rollback(
-                    "republish previous router catalog",
-                    lambda: self.command_router.publish_catalog(
-                        self._mutable_router_catalog(old_snapshot)
-                    ),
-                )
-            if rollback_failures:
-                raise DeviceCatalogRollbackError(
-                    apply_error,
-                    rollback_failures,
-                ) from apply_error
-            raise
-
-        self._finalize_device_button_reconciliation(button_plan)
-        return staged_snapshot
-
-    def make_equipment_info(self):
-        record_generations = self._device_record_generations(
-            self._applied_device_snapshot
-        )
-        for key, equipment in self.equips.items():
-
-            set_variable, get_variable = self.make_variables_dictionary(
-                equipment,
-                key,
-                device_generation=record_generations.get(key),
-            )
-
-            self.setter_equipment_info_for_scanning[key] = set_variable
-            self.getter_equipment_info_for_scanning[key] = get_variable
-
-            self.setter_equipment_info[key] = list(set_variable.keys())
-            self.getter_equipment_info[key] = list(get_variable.keys())
-
-    def make_variables_dictionary(
-        self,
-        equipment,
-        equipment_label,
-        *,
-        device_generation=None,
-    ):
-        return self._discover_variables_dictionary(
-            equipment,
-            equipment_label,
-            self.equips_set_channels.get(equipment_label),
-            self.equips_get_channels.get(equipment_label),
-            device_generation=device_generation,
-        )
-
-    def _discover_variables_dictionary(
-        self,
-        equipment,
-        equipment_label,
-        requested_set_channels,
-        requested_get_channels,
-        *,
-        device_generation=None,
-    ):
-        setters, getters = discover_logic_channels(getattr(equipment, "logic", None))
-        set_variables = {
-            name: self._bind_manager_device_call(equipment_label, device_generation, method)
-            for name, method in setters.items()
-        }
-        get_variables = {
-            name: self._bind_manager_device_call(equipment_label, device_generation, method)
-            for name, method in getters.items()
-        }
-        set_variables = self.filter_scan_channels(set_variables, requested_set_channels)
-        get_variables = self.filter_scan_channels(get_variables, requested_get_channels)
-        return set_variables, get_variables
-
-    def _safe_signature(self, method):
-        try:
-            return inspect.signature(method)
-        except (TypeError, ValueError):
-            return None
-
-    def filter_scan_channels(self, variables, requested_channels):
-        """
-        Keep only requested scan channels for one equipment label.
-
-        - If requested_channels is None: keep all channels.
-        - Unknown channels are silently skipped.
-        - Accepts both plain names ("AO0") and prefixed names ("set_AO0"/"get_AO0").
-        """
-        if requested_channels is None:
-            return variables
-
-        normalized = set()
-        for channel in requested_channels:
-            if not isinstance(channel, str):
-                continue
-            name = channel.strip()
-            if not name:
-                continue
-            if name.startswith("set_") or name.startswith("get_"):
-                name = name[4:]
-            normalized.add(name)
-
-        return {key: value for key, value in variables.items() if key in normalized}
-
-    def build_device_channel_catalog(self, setter_info=None, getter_info=None, equipment=None):
-        if setter_info is None:
-            setter_info = self.setter_equipment_info
-        if getter_info is None:
-            getter_info = self.getter_equipment_info
-        if equipment is None:
-            equipment = getattr(self, "equips", {}) or {}
-        device_names = set(setter_info) | set(getter_info)
-        catalog = {}
-        for device_name in sorted(device_names):
-            # Array getters (spectra, frames) are scan-only: the router reads
-            # scalars, so autofocus, shift compensation and RouterIO users
-            # never see them.
-            try:
-                array_names = set(
-                    array_getter_specs(getattr(equipment.get(device_name), "logic", None))
-                )
-            except (TypeError, ValueError):
-                array_names = set()
-            catalog[device_name] = {
-                "readable": [
-                    name
-                    for name in getter_info.get(device_name, [])
-                    if name not in array_names
-                ],
-                "writable": list(setter_info.get(device_name, [])),
-            }
-        return catalog
-
-    def _resolve_array_channel(self, channel):
-        """``(logic, variable)`` for a scan channel, or ``None``."""
-        best = None
-        for label, equipment in (getattr(self, "equips", {}) or {}).items():
-            if channel.startswith(f"{label}_") and (best is None or len(label) > len(best[0])):
-                best = (label, equipment)
-        if best is None:
-            return None
-        logic = getattr(best[1], "logic", None)
-        if logic is None:
-            return None
-        return logic, channel[len(best[0]) + 1:]
-
-    def refresh_device_catalog(self):
-        snapshot = self.apply_device_snapshot(self._applied_device_snapshot)
-        return self._mutable_router_catalog(snapshot)
-
-    def get_device_channel_catalog(self):
-        return self._mutable_router_catalog(self._catalog_snapshot)
-
-    def inject_command_router_metadata(self):
-        visited_objects = set()
-        for device_label, equipment in self.equips.items():
-            self._inject_command_router_into_object(
-                equipment,
-                device_label=device_label,
-                visited_objects=visited_objects,
-            )
-
-        if hasattr(self, "artificial_channel_logic"):
-            self._inject_command_router_into_object(
-                self.artificial_channel_logic,
-                device_label="artificial_channel",
-                visited_objects=visited_objects,
-            )
-
-    def _inject_command_router_into_object(
-        self,
-        obj,
-        *,
-        device_label,
-        visited_objects,
-    ):
-        if obj is None:
-            return
-
-        object_id = id(obj)
-        if object_id in visited_objects:
-            return
-        visited_objects.add(object_id)
-
-        configure_router = getattr(obj, "configure_command_router", None)
-        configured_root = False
-        if callable(configure_router):
-            signature = self._safe_signature(configure_router)
-            accepts_source_device = signature is not None and (
-                "source_device" in signature.parameters
-                or any(
-                    parameter.kind == inspect.Parameter.VAR_KEYWORD
-                    for parameter in signature.parameters.values()
-                )
-            )
-            if accepts_source_device:
-                configure_router(self.command_router, source_device=device_label)
-            else:
-                configure_router(self.command_router)
-            configured_root = True
-
-        try:
-            obj.device_label = device_label
-        except Exception:
-            pass
-
-        try:
-            obj.command_router = self.command_router
-        except Exception:
-            pass
-
-        if configured_root:
-            return
-
-        children_getter = getattr(obj, "command_router_children", None)
-        if callable(children_getter):
-            children = tuple(children_getter())
-        else:
-            children = (
-                getattr(obj, "logic", None),
-                getattr(obj, "hardware", None),
-            )
-        for child in children:
-            if child is not None:
-                self._inject_command_router_into_object(
-                    child,
-                    device_label=device_label,
-                    visited_objects=visited_objects,
-                )
-
-    # def execute_default(self, val, master): #Mohamed Chamge
-    #     """
-    #     Execute default functions 
-    #     wait - sleep for the giving second
-    #     count - repeat the scan
-    #     """
-    #     for index, character in enumerate(master):
-    #         if character == "_":
-    #             variable = master[index + 1 : :]
-    #     if variable == "wait":
-    #         time.sleep(val)
-    #     elif variable == "count":
-    #         time.sleep(0.01)
-
-
-    # Read and write info
-
-    # def write_info(self, val, master):
-    #     if np.isnan(val):
-    #         return
-    #     for key, equipment in self.setter_equipment_info_for_scanning.items():
-    #         if key in master:  # key = lockin_0  master = lockin_0_amplitude
-    #             time.sleep(0.01)
-    #             variable = self.get_variable(master)
-    #             equipment[variable](val)
-
-    def write_info(self, val, master, source=WriteSource.SCAN):
-        """Write ``val`` to channel ``master`` through the channel service.
-
-        Returns True when the write ran, False when it was skipped (NaN),
-        denied by a scan-range limit, or a compensated write was incomplete.
-        ``source`` says who asked (ADR 006).
-        """
-
-        return self.channel_service.write(master, val, source).written
-
-    def channels_without_scan_limit(self, channels):
-        """The device channels written by ``channels`` that have no scan range,
-        those behind artificial and compensated channels included."""
-        return self.channel_service.channels_without_scan_limit(channels)
-
-    # def get_variable(self, name):
-    #     counter = False
-    #     for index, character in enumerate(name):
-    #         if character == "_":
-    #             if counter:
-    #                 return name[index + 1 : :]
-    #             else:
-    #                 counter = True
-    
-    def get_variable(self, full_name: str, equip_label: str) -> str:
-        """
-        Given a full channel name like 'nidaq_0_voltage'
-        and its equipment label 'nidaq_0', return 'voltage'.
-        Works for labels that contain zero-or-many underscores.
-        """
-        prefix = f"{equip_label}_"
-        return full_name[len(prefix):]   # everything after the prefix
-
-    # def read_info(self, slave):
-
-    #     if slave == "none":
-    #         result = np.nan
-    #     else:
-    #         for key, equipment in self.getter_equipment_info_for_scanning.items():
-    #             if key in slave:
-    #                 variable = self.get_variable(slave)
-    #                 result = equipment[variable]()
-    #             # result=equipment.read_info(slave[-1])
-
-    #     return result
-
-    def read_info(self, slave):
-        """Read channel ``slave`` through the channel service."""
-
-        return self.channel_service.read(slave)
-
+        return ", ".join(self.channels.blockers())
 
     _serial_regex = re.compile(r"^(\d{4})_")      # “0000_ …”
 
@@ -2611,7 +1107,7 @@ class MainWindow(QtWidgets.QWidget):
         )
         if shutdown_started:
             return None
-        self._force_stop_requested = False
+        self.channels.stop_requested = False
         if device_manager is not None:
             report = (
                 device_manager.start_after_scan()
@@ -2628,7 +1124,7 @@ class MainWindow(QtWidgets.QWidget):
                 equipment.start_scan()
 
     def force_stop_equipments(self, device_ids=None):
-        self._force_stop_requested = True
+        self.channels.stop_requested = True
         device_manager = getattr(self, "device_manager", None)
         if device_manager is not None:
             report = (
@@ -2658,6 +1154,11 @@ class MainWindow(QtWidgets.QWidget):
         self._report_lifecycle_failures(report)
         if getattr(report, "failures", ()):
             raise DeviceLifecycleError(report)
+
+    def _close_channels(self) -> None:
+        self.channels.close()
+        if self._session_events is not None:
+            self._session_events.close()
 
     def shutdown_session(self, *, timeout_ms=10000):
         """Quiesce scans and tear down all devices exactly once.
@@ -2716,6 +1217,8 @@ class MainWindow(QtWidgets.QWidget):
                 self.shift_compensation_window.close()
             if hasattr(self, "scan_range_window"):
                 self.scan_range_window.close()
+            if self.device_manager_window is not None:
+                self.device_manager_window.close()
 
             if manager is not None:
                 self._submitting_manager_teardown = True
@@ -2736,7 +1239,7 @@ class MainWindow(QtWidgets.QWidget):
                 report = None
 
             self._session_shutdown_report = report
-            self.channel_service.close()
+            self._close_channels()
             self._session_shutdown_complete = True
             self._shutdown_retry_required = False
             self._shutdown_guard = None
@@ -2826,6 +1329,8 @@ class MainWindow(QtWidgets.QWidget):
                 self.shift_compensation_window.close()
             if hasattr(self, "scan_range_window"):
                 self.scan_range_window.close()
+            if self.device_manager_window is not None:
+                self.device_manager_window.close()
 
             self._submitting_manager_teardown = True
             try:
@@ -2906,6 +1411,7 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
 
+        self._close_channels()
         self._session_shutdown_complete = True
         self._shutdown_retry_required = False
         self._shutdown_guard = None

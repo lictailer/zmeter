@@ -20,6 +20,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np
 from PyQt6 import QtCore, QtGui, QtTest, QtWidgets
 
 import start_zmeter
@@ -28,7 +29,9 @@ from core.device_management.models import DriverConfigSpec
 from core.device_management.registry import DriverRegistration, build_default_registry
 from core.mainWindow import MainWindow
 from core.scan_info import ScanInfo
+from core.scan_logic import ScanLogic
 from tests.offline_visa import offline_runtime_services
+from tests.test_sim_device_parity import one_dimensional_scan
 from zcore.device_config import (
     DeviceConfig,
     DeviceEntry,
@@ -147,9 +150,7 @@ class WindowTestCase(unittest.TestCase):
 
     def _teardown(self):
         self.start.stop_watching()
-        if not self.window.has_entered:
-            self.window._quitting = True
-        self.window.close()
+        self.window.end_session()
         self.window.deleteLater()
         report = self.start.manager.teardown_all()
         self.app.processEvents()
@@ -673,9 +674,11 @@ class MessageTests(WindowTestCase):
         self.assertTrue(window.enter())
         self.app.processEvents()
         window._refresh_controls()
-        for button in (window.add_button, window.load_button, window.search_button):
-            self.assertFalse(button.isEnabled())
-            self.assertEqual(button.toolTip(), "The device list is fixed after Enter ZMeter.")
+        self.assertFalse(window.load_button.isEnabled())
+        self.assertEqual(window.load_button.toolTip(), window_module.LIST_FIXED)
+        # Devices can still be added.
+        self.assertTrue(window.add_button.isEnabled())
+        self.assertTrue(window.search_button.isEnabled())
 
     def test_the_add_dialog_ok_button_says_why_it_is_greyed_out(self):
         self.make([DeviceEntry(name="sr860_0", driver="sr860", address="GPIB0::6::INSTR")])
@@ -1055,16 +1058,13 @@ class EnterTests(WindowTestCase):
         self.assertTrue(self.window.enter())
 
 
-class CatalogAfterEnterTests(WindowTestCase):
-    """A connection that changes after Enter ZMeter does not lock the
-    catalog: the artificial channel's Set config still works."""
-
+class AfterEnterTestCase(WindowTestCase):
     def main_window(self):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
         main = MainWindow(info=ScanInfo, save_path=data.name, device_manager=self.start.manager,
-                          device_session=self.session, device_channels=self.start.channel_info,
-                          device_config_path=self.working)
+                          device_session=self.session, device_config_path=self.working,
+                          device_manager_window=self.window)
 
         def close():
             main.shutdown_session()
@@ -1075,6 +1075,11 @@ class CatalogAfterEnterTests(WindowTestCase):
 
         self.addCleanup(close)
         return main
+
+
+class CatalogAfterEnterTests(AfterEnterTestCase):
+    """A connection that changes after Enter ZMeter does not lock the
+    catalog: the artificial channel's Set config still works."""
 
     def set_artificial_config(self, main, x, y):
         window = main.artificial_channel_2d
@@ -1107,7 +1112,7 @@ class CatalogAfterEnterTests(WindowTestCase):
         self.wait_status("slow", DeviceStatus.CONNECTED_NOT_VERIFIED)
         self.assertEqual(self.states()["slow"], "connected")
         self.set_artificial_config(main, "mock_device_0_channel_A", "mock_device_0_channel_B")
-        main.refresh_device_catalog()  # Shift Compensation changes use the same path
+        main.channels.refresh()  # Shift Compensation changes use the same path
 
     def test_session_connect_after_enter(self):
         self.make([
@@ -1121,6 +1126,98 @@ class CatalogAfterEnterTests(WindowTestCase):
         self.app.processEvents()
         self.assertEqual(self.states()["mock_device_0"], "connected")
         self.set_artificial_config(main, "mock_device_0_channel_A", "mock_device_0_channel_B")
+
+
+class AddAfterEnterTests(AfterEnterTestCase):
+    """The Device Manager after Enter ZMeter (phase 2 PR 17): opened again
+    from the main window, it adds devices while no scan and no queue runs."""
+
+    def entered(self):
+        self.make([DeviceEntry(name="mock_device_0", driver="mock_device")])
+        self.assertTrue(self.window.enter())
+        return self.main_window()
+
+    def saved_names(self):
+        return [d["name"] for d in json.loads(self.working.read_text(encoding="utf-8"))["devices"]]
+
+    def test_the_main_window_opens_it_again(self):
+        main = self.entered()
+        self.assertFalse(self.window.isVisible())
+        main.device_manager_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(self.window.enter_button.isVisible())
+        self.assertFalse(self.window.quit_button.isVisible())
+        self.assertFalse(self.actions("mock_device_0").remove_button.isEnabled())
+        self.window.close()  # only hides it
+        self.assertFalse(self.session.device("mock_device_0").entry.problem)
+        main.device_manager_button.click()
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.questions, [])
+
+    def test_an_added_device_is_used_in_a_scan(self):
+        main = self.entered()
+        buttons = len(main.open_equipment_buttons)
+        device = self.window.add("sim_device", name="sim", address="SIM::A")
+        self.assertIsNotNone(device)
+        self.assertEqual(self.saved_names(), ["mock_device_0", "sim"])
+        self.app.processEvents()
+        self.window.toggle_connection("sim")
+        self.wait_status("sim", DeviceStatus.CONNECTED)
+
+        self.assertIn("channel_A", main.setter_equipment_info["sim"])
+        self.assertIn("channel_A", main.scanlist.setter_equipment_info["sim"])
+        self.assertEqual(len(main.open_equipment_buttons), buttons + 1)
+        self.assertEqual(main.scan_range_window.table.rowCount(), 2)
+        response = main.command_router.route_command({
+            "request_id": "1", "source_device": "test", "action": "write",
+            "target_device": "sim", "channel": "channel_A", "value": 0.5,
+        })
+        self.assertTrue(response["ok"], response)
+        # The scan range (here the declared one) is checked.
+        self.assertTrue(main.channel_service.write("sim_channel_A", 50.0).refused)
+
+        logic = ScanLogic(channels=main.channel_service)
+        logic.initialize_scan_data(
+            {"levels": one_dimensional_scan("sim_channel_A", (0.0, 1.0, 2.0), ["sim_channel_A"])}
+        )
+        main.stop_equipments_for_scanning(["sim"])
+        try:
+            logic.scan()
+        finally:
+            main.start_equipments(["sim"])
+        np.testing.assert_allclose(logic.level_data_arrays[0][0], [0.0, 1.0, 2.0], atol=0.05)
+
+    def test_nothing_is_added_while_a_scan_runs(self):
+        main = self.entered()
+        with mock.patch.object(main.scanlist, "catalog_mutation_blockers", return_value=("scan running",)):
+            self.assertIsNone(self.window.add("sim_device", name="sim", address="SIM::A"))
+            self.window.add_device()  # no dialog
+            self.assertFalse(self.window.start_search())
+        self.assertEqual(self.session.names, ("mock_device_0",))
+        self.assertTrue(any("ZMeter is busy (scan running)" in line for line in self.window.log_lines()))
+        self.assertNotIn("sim", main.setter_equipment_info)
+
+    def test_a_device_that_cannot_be_built_is_not_kept(self):
+        main = self.entered()
+        with mock.patch.object(self.start.manager, "build_device", side_effect=RuntimeError("no such port")):
+            self.assertIsNone(self.window.add("sim_device", name="sim", address="SIM::A"))
+        self.assertTrue(any("no such port" in line for line in self.window.log_lines()))
+        self.assertEqual(self.session.names, ("mock_device_0",))
+        self.assertEqual(self.saved_names(), ["mock_device_0"])
+        self.assertIsNotNone(self.window.add("sim_device", name="sim", address="SIM::A"))
+        self.assertIn("sim", main.setter_equipment_info)
+
+    def test_a_failing_window_takes_the_device_out_again(self):
+        main = self.entered()
+        before = main.channels.catalog
+        with mock.patch.object(main.command_router, "publish_catalog", side_effect=[RuntimeError("boom"), None]):
+            self.assertIsNone(self.window.add("sim_device", name="sim", address="SIM::A"))
+        self.assertEqual(self.session.names, ("mock_device_0",))
+        self.assertNotIn("sim", main.equips)
+        self.assertEqual(main.channels.catalog.setter_channels, before.setter_channels)
+        self.assertNotIn("sim", self.start.manager.snapshot().equipment)
+        self.assertIsNotNone(self.window.add("sim_device", name="sim", address="SIM::A"))
 
 
 class StartTests(unittest.TestCase):

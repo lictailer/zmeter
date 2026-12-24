@@ -1,4 +1,10 @@
-"""Immutable channel catalog snapshots published by :mod:`core.mainWindow`."""
+"""The channel catalog of a session: an immutable snapshot of every device
+with its channels, and the errors of a refused or failed replacement (moved
+from ``core/device_catalog.py`` in phase 2 PR 17).
+
+``SessionChannels`` (``session_channels.py``) builds a snapshot, installs it
+and publishes ``CatalogChanged``.
+"""
 
 from __future__ import annotations
 
@@ -128,7 +134,7 @@ def _freeze_scan_range_limits(
 
 @dataclass(frozen=True, slots=True)
 class DeviceCatalogSnapshot:
-    """A complete, detached view of every MainWindow device/catalog mapping.
+    """A complete, detached view of every device and channel of the session.
 
     The contained mappings are copied and recursively made read-only. Bound
     methods and device instances intentionally retain their identities so scan
@@ -200,3 +206,20 @@ class DeviceCatalogSnapshot:
             "active_scan_range_limits",
             _freeze_scan_range_limits(self.active_scan_range_limits),
         )
+
+
+@dataclass(frozen=True)
+class CatalogChanged:
+    """The session installed a new channel catalog (artificial channel names,
+    Shift Compensation mappings, "Use in scans" ticks, an added device).
+    Published on the session's event bus, on the GUI thread, after every
+    window that lists channels has accepted it."""
+
+    catalog: DeviceCatalogSnapshot
+
+
+def full_channels(channel_maps: Mapping[str, Mapping | tuple[str, ...] | list[str]]) -> set[str]:
+    """Every full channel name of a ``{device: channel names}`` map."""
+    return {
+        f"{device}_{channel}" for device, channels in channel_maps.items() for channel in channels
+    }

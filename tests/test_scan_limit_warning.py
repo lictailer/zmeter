@@ -86,9 +86,10 @@ class ChannelsWithoutScanLimitTests(unittest.TestCase):
         )
 
 
-class WriteInfoLabelTests(unittest.TestCase):
-    """The write path keeps write_info's label rule and errors; since phase 2
-    PR 11 it lives in the channel service that write_info forwards to."""
+class WriteLabelTests(unittest.TestCase):
+    """Which device a full channel name belongs to, and the errors for unknown
+    names. The longest matching device name wins (phase 2 PR 17; before, the
+    first one in the list)."""
 
     def setUp(self):
         self.calls = []
@@ -99,16 +100,16 @@ class WriteInfoLabelTests(unittest.TestCase):
         }
         self.service = ChannelService(
             LegacyProvider(lambda: setters, dict),
-            gate=SafetyGate(lambda: {("lockin", "0_x"): (-1.0, 1.0)}),
+            gate=SafetyGate(lambda: {("lockin_0", "x"): (-1.0, 1.0)}),
             log=lambda _level, message: self.logged.append(message),
         )
 
     def _write(self, value, channel):
         return self.service.write(channel, value).written
 
-    def test_first_matching_label_receives_the_write(self):
+    def test_longest_matching_device_receives_the_write(self):
         self.assertTrue(self._write(0.5, "lockin_0_x"))
-        self.assertEqual(self.calls, [("lockin", 0.5)])
+        self.assertEqual(self.calls, [("lockin_0", 0.5)])
 
     def test_limit_denies_the_write(self):
         self.assertFalse(self._write(2.0, "lockin_0_x"))
@@ -148,7 +149,9 @@ class ScanWarningTests(unittest.TestCase):
     def _warn(self, check):
         warnings = []
         fake = SimpleNamespace(
-            main_window=SimpleNamespace(channels_without_scan_limit=check),
+            main_window=SimpleNamespace(
+                channel_service=SimpleNamespace(channels_without_scan_limit=check)
+            ),
             _log_warning=warnings.append,
             channel_references_from_models=Scan.channel_references_from_models,
             _WRITTEN_REFERENCE_KINDS=Scan._WRITTEN_REFERENCE_KINDS,
@@ -189,7 +192,7 @@ class ScanWarningTests(unittest.TestCase):
             ["[ScanRange] Scan-limit check failed: RuntimeError: catalog gone"],
         )
 
-    def test_main_window_without_the_check_logs_nothing(self):
+    def test_main_window_without_a_channel_service_logs_nothing(self):
         fake = SimpleNamespace(main_window=SimpleNamespace(), _log_warning=self.fail)
         Scan._warn_channels_without_scan_limit(fake, self.LEVELS)
 

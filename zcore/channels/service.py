@@ -30,11 +30,10 @@ from zcore.results import DeviceOperationError, Result
 from zcore.runner import ResultFuture
 from zcore.safety import AuditLog, SafetyGate
 
-from .ids import ChannelId
-from .providers import LegacyProvider, RunnerProvider, first_match
+from .ids import ChannelId, UnknownChannelError
+from .providers import LegacyProvider, RunnerProvider
 from .results import (
     OUTSIDE_DEVICE_LIMIT,
-    OUTSIDE_SCAN_LIMIT,
     WriteResult,
     WriteSource,
     WriteStatus,
@@ -95,7 +94,7 @@ class ChannelService:
         self._provider = provider
         self.gate = SafetyGate() if gate is None else gate
         self.record = ChannelValueRecord() if record is None else record
-        self._audit = audit
+        self.audit = audit
         self._log = log
         self._lock = threading.Lock()
         self._logged_refusals: set[str] = set()
@@ -106,9 +105,7 @@ class ChannelService:
 
     def add_provider(self, provider) -> None:
         """Serve the devices in ``provider.devices()`` (read at every call)
-        from ``provider`` instead of the legacy provider. The legacy maps
-        still find a full name's device first, so the old label rule is
-        kept."""
+        from ``provider`` instead of the legacy provider."""
         self._device_providers.append(provider)
 
     def _provider_for(self, device: str):
@@ -120,21 +117,14 @@ class ChannelService:
     def _virtual_providers(self) -> list[VirtualProvider]:
         return [p for p in self._device_providers if isinstance(p, VirtualProvider)]
 
-    def _split(self, channel: ChannelId | str, legacy_match) -> tuple[str, str]:
-        """``(device, name)`` of a channel; a full name goes to the first
-        device it starts with."""
-        if isinstance(channel, ChannelId):
-            return channel.device, channel.name
-        full = str(channel)
-        device = legacy_match(full)
-        if device is None:
-            for provider in self._device_providers:
-                device = first_match(provider.devices(), full)
-                if device is not None:
-                    break
-        if device is None:
-            raise KeyError(f"No equipment found that matches channel '{full}'.")
-        return device, full[len(device) + 1 :]
+    def _split(self, channel: ChannelId | str) -> tuple[str, str]:
+        """``(device, name)`` of a channel."""
+        if not isinstance(channel, ChannelId):
+            try:
+                channel = self.channel_id(channel)
+            except UnknownChannelError:
+                raise KeyError(f"No equipment found that matches channel '{channel}'.") from None
+        return channel.device, channel.name
 
     # --- single channel ------------------------------------------------
 
@@ -169,7 +159,7 @@ class ChannelService:
         full = _full(channel)
         if is_nan(value):
             return WriteResult.skipped(full, value, source)
-        device, name = self._split(channel, self._provider.write_device)
+        device, name = self._split(channel)
         provider = self._provider_for(device)
         refusal = self.gate.check(provider.spec(device, name, full), value, source)
         if refusal is not None:
@@ -193,7 +183,7 @@ class ChannelService:
     def refusal(self, channel: ChannelId | str, value, source: WriteSource) -> str | None:
         """Why a write of ``value`` would be refused, or ``None``; nothing is
         written. For a virtual channel only its own limits are checked."""
-        device, name = self._split(channel, self._provider.write_device)
+        device, name = self._split(channel)
         spec = self._provider_for(device).spec(device, name, _full(channel))
         result = self.gate.check(spec, value, source)
         return None if result is None else result.reason
@@ -272,8 +262,8 @@ class ChannelService:
             )
 
     def _audit_write(self, source, channel, value, outcome, reason) -> None:
-        if self._audit is not None:
-            self._audit.record(source.value, channel, value, outcome, reason)
+        if self.audit is not None:
+            self.audit.record(source.value, channel, value, outcome, reason)
 
     def _write_virtual(self, channel, full, value, source, scan_point) -> WriteResult:
         ctx = VirtualContext(
@@ -295,7 +285,7 @@ class ChannelService:
         full = _full(channel)
         if full == "none":
             return math.nan
-        device, name = self._split(channel, self._provider.read_device)
+        device, name = self._split(channel)
         provider = self._provider_for(device)
         if isinstance(provider, VirtualProvider):
             virtual = provider.channel(name, full)

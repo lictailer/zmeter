@@ -7,6 +7,7 @@
 - Amended 2026-12-23: a missing scan limit stays a warning only, permanently (decision 9, check 4)
 - Amended 2026-12-24 (phase 2 PRs 14 and 15): `depends_on` holds full names, the source `window`, and the pair rules of sections 7 and 8
 - Amended 2026-12-24 (phase 2 PR 16): what the gate returns and checks, the panel path, and the audit log (section 9)
+- Amended 2026-12-24 (phase 2 PR 17): what the Session holds, and that the windows take part in a catalog replacement (section 10); `write_info` and `read_info` are gone (section 1)
 
 ## Context
 
@@ -45,14 +46,12 @@ change). This ADR records the design of both calls before any code.
   queue files and analysis scripts keep their channel names.
 - A full name is parsed only against the list of known device names, never by
   splitting on underscores. The **longest** device name that the full name
-  starts with (followed by `_`) wins. Today the first match in catalog order
-  wins; the two rules differ only when one device name is the start of
-  another (`lockin` and `lockin_0`), which today either raises an error or
-  depends on the order of the device list.
-- During the transition the string entry points (`MainWindow.write_info` and
-  `read_info`, used by the queue, the router and the virtual channels) keep the
-  first-match rule until PR 17 removes them; the scan engine uses `ChannelId`
-  from PR 12.
+  starts with (followed by `_`) wins. Before phase 2 the first match in catalog
+  order won; the two rules differ only when one device name is the start of
+  another (`lockin` and `lockin_0`), where the old rule raised an error or
+  depended on the order of the device list.
+- Every caller uses this rule since PR 17, which removed
+  `MainWindow.write_info` and `read_info`, the last users of the first match.
 
 ### 2. Channel spec
 
@@ -283,12 +282,32 @@ compensated targets are only in the end report.
 
 ### 10. Session catalog (call 4, PR 17)
 
-The Session holds the `ChannelService`, the `SafetyGate` and the channel
-catalog built from the providers' specs. A change of the artificial channel
-names or of a Shift Compensation mapping replaces the catalog inside the
-Session and publishes a catalog event; the main window subscribes to it to
-build its buttons and menus. The output path, the serial number and the device
-steps around a scan stay in `scan.py` until the phase 3 scan executor.
+`Session.channels` is a `SessionChannels`
+(`zcore/channels/session_channels.py`), built after Enter ZMeter. It holds the
+`ChannelService`, the `SafetyGate`, the artificial channel pair, Shift
+Compensation, the scan ranges and the channel catalog
+(`zcore/channels/catalog.py`, one immutable snapshot). The old workbook start
+has no Session, so the main window makes its own `SessionChannels` for it until
+phase 2 call 5. What it needs from the devices (their channels, the call guard
+of the device manager) comes through the `ChannelHost` interface, implemented
+in `core/device_management/channel_host.py`.
+
+The catalog is replaced as a whole when the artificial channel names, a Shift
+Compensation mapping, the "Use in scans" ticks or the device list change. The
+rules are those of the main window's catalog before: refused while a scan, the
+queue, a shutdown or another replacement runs; built completely before
+anything changes; refused when a scan or a window still names a channel that
+would disappear.
+
+The windows that list channels (scan list, menus, device buttons, command
+router; `core/catalog_view.py`) take part in the replacement through the
+`CatalogConsumer` interface: when one of them fails, all go back to the
+previous catalog. A bus event cannot do this, because a failing subscriber
+never reaches the publisher. `CatalogChanged` on the bus tells everyone else
+once the replacement is final.
+
+The output path, the serial number and the device steps around a scan stay in
+`scan.py` until the phase 3 scan executor.
 
 ### 11. Reserved interfaces (phase 2 decision 10)
 
@@ -320,7 +339,7 @@ protocol are where they attach, so the core does not change later.
 - A refused write becomes visible everywhere in call 4, which the lab notices
   in the queue log and as router errors.
 - During call 3 both the old string entry points (`write_info`, `read_info`)
-  and the new service exist; the string entry points only forward.
+  and the new service existed; PR 17 removed the string entry points.
 - The value record gains no new entries and loses none in call 3.
 
 ## Alternatives considered

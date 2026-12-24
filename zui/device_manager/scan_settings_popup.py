@@ -7,9 +7,8 @@ Two tables:
   empty bound means the default range.
 * **Readout channels**: Use in scans, channel, unit.
 
-The Device Manager opens it with everything editable. The main window's Scan
-Range window opens it with the ticks read-only (they are fixed after Enter
-ZMeter) and the scan ranges read-only while a scan or the queue runs.
+The Device Manager and the main window's Scan Range window open it. While a
+scan or the queue runs (``busy``) everything is read-only.
 
 "Set all to default" empties every scan range, so each control channel uses
 its default range. Closing the popup (Cancel, Esc or the window's close
@@ -63,9 +62,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         *,
         scan_ranges: Mapping[str, ScanRange],
         scan_channels: ScanChannels | None,
-        ticks_editable: bool = True,
-        ranges_editable: bool = True,
-        note: str = "",
+        busy: tuple[str, ...] = (),
         parent=None,
     ):
         super().__init__(parent)
@@ -73,27 +70,22 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         self.channels = channels
         self._initial_ranges = dict(scan_ranges)
         self._initial_channels = scan_channels
-        self.ticks_editable = bool(ticks_editable) and not channels.problem
-        self.ranges_editable = bool(ranges_editable) and not channels.problem
         self._ranges: dict[str, ScanRange | None] = {}
         self._problem = ""
-        # Why the ticks and the scan ranges are locked ("" when they can be
-        # changed); the tooltip of each greyed-out control.
+        # Why nothing can be changed ("" when it can); the note at the top and
+        # the tooltip of each greyed-out control.
+        self._locked = ""
         if channels.problem:
-            self._ticks_locked = self._ranges_locked = f"Nothing can be changed here: {channels.problem}."
-        else:
-            self._ticks_locked = "" if ticks_editable else "'Use in scans' is fixed after Enter ZMeter."
-            self._ranges_locked = "" if ranges_editable else (note or "Scan ranges cannot be changed now.")
+            self._locked = f"Nothing can be changed here: {channels.problem}."
+        elif busy:
+            self._locked = f"Read-only while ZMeter is busy ({', '.join(busy)})."
+        self.editable = not self._locked
 
         self.setWindowTitle(f"Scan settings: {device}")
         self.resize(760, 560)
         layout = QtWidgets.QVBoxLayout(self)
 
-        notes = [note] if note else []
-        if channels.problem:
-            notes.append(f"{device}: {channels.problem}. Nothing can be changed here.")
-        if not ticks_editable and not channels.problem:
-            notes.append("'Use in scans' is fixed after Enter ZMeter; only scan ranges can change here.")
+        notes = [self._locked] if self._locked else []
         kept = sorted(set(self._initial_ranges) - set(channels.control_names))
         if kept and not channels.problem:
             notes.append(f"Kept unchanged: scan ranges of channels this driver does not offer ({', '.join(kept)}).")
@@ -135,15 +127,15 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         row.addStretch(1)
         for title, state in (("Use all", True), ("Use none", False)):
             button = QtWidgets.QPushButton(title, box)
-            button.setEnabled(self.ticks_editable)
-            button.setToolTip(self._ticks_locked)
+            button.setEnabled(self.editable)
+            button.setToolTip(self._locked)
             button.clicked.connect(lambda _=False, k=kind, s=state: self.set_all_ticks(k, s))
             row.addWidget(button)
         if kind == CONTROL:
             self.default_button = QtWidgets.QPushButton("Set all to default", box)
-            self.default_button.setEnabled(self.ranges_editable and bool(self.channels.controls))
-            if self._ranges_locked:
-                self.default_button.setToolTip(self._ranges_locked)
+            self.default_button.setEnabled(self.editable and bool(self.channels.controls))
+            if self._locked:
+                self.default_button.setToolTip(self._locked)
             elif not self.channels.controls:
                 self.default_button.setToolTip("This device has no control channels.")
             else:
@@ -155,7 +147,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
     def _tick_item(self, checked: bool) -> QtWidgets.QTableWidgetItem:
         item = QtWidgets.QTableWidgetItem()
         flags = QtCore.Qt.ItemFlag.ItemIsEnabled
-        if self.ticks_editable:
+        if self.editable:
             flags |= QtCore.Qt.ItemFlag.ItemIsUserCheckable
         item.setFlags(flags)
         item.setCheckState(QtCore.Qt.CheckState.Checked if checked else QtCore.Qt.CheckState.Unchecked)
@@ -182,8 +174,8 @@ class ScanSettingsDialog(QtWidgets.QDialog):
             ):
                 edit = QtWidgets.QLineEdit(_bound_text(value), table)
                 edit.setPlaceholderText("default")
-                edit.setReadOnly(not self.ranges_editable)
-                edit.setToolTip(self._ranges_locked)
+                edit.setReadOnly(not self.editable)
+                edit.setToolTip(self._locked)
                 edit.textChanged.connect(self._validate)
                 table.setCellWidget(row, column, edit)
         table.resizeColumnsToContents()
@@ -222,8 +214,8 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         )
 
     def set_tick(self, kind: str, name: str, used: bool) -> None:
-        if not self.ticks_editable:
-            raise RuntimeError("the 'Use in scans' ticks are read-only here")
+        if not self.editable:
+            raise RuntimeError("the scan settings are read-only now")
         row = self._names(kind).index(name)
         self._table(kind).item(row, USE_COLUMN).setCheckState(
             QtCore.Qt.CheckState.Checked if used else QtCore.Qt.CheckState.Unchecked
@@ -239,16 +231,16 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         return table.cellWidget(row, LOW_COLUMN), table.cellWidget(row, HIGH_COLUMN)
 
     def set_range(self, name: str, low: str, high: str) -> None:
-        if not self.ranges_editable:
-            raise RuntimeError("the scan ranges are read-only here")
+        if not self.editable:
+            raise RuntimeError("the scan settings are read-only now")
         low_edit, high_edit = self.range_edits(name)
         low_edit.setText(low)
         high_edit.setText(high)
 
     def set_all_to_default(self) -> None:
         """Empty every scan range: each channel then uses its default range."""
-        if not self.ranges_editable:
-            raise RuntimeError("the scan ranges are read-only here")
+        if not self.editable:
+            raise RuntimeError("the scan settings are read-only now")
         for name in self.channels.control_names:
             for edit in self.range_edits(name):
                 edit.setText("")
@@ -265,7 +257,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
     def has_changes(self) -> bool:
         """True when a tick or a scan range differs from what the popup
         opened with."""
-        if not (self.ticks_editable or self.ranges_editable):
+        if not self.editable:
             return False
         return self._state() != self._initial_state
 
@@ -353,7 +345,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         return result
 
     def scan_channels(self) -> ScanChannels | None:
-        if not self.ticks_editable:
+        if not self.editable:
             return self._initial_channels
         return scan_channels_from_ticks(
             self.channels,

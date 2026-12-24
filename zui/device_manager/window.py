@@ -17,6 +17,12 @@ on Enter ZMeter and on Quit write; there is no Save button. Load... only
 reads the chosen file and replaces the list (it asks Save / Discard / Cancel
 first when the list has unsaved changes); Save as... writes a copy.
 
+After Enter ZMeter the window closes and the main window's Device Manager
+button opens it again: it shows the status, connects and disconnects, and
+while no scan and no queue runs it adds devices and changes scan settings
+("Use in scans" ticks, scan ranges). Each such change is saved at once.
+Remove, rename, Load and a new address are not possible any more.
+
 Names can be edited in the table (double-click) until Enter ZMeter. A name
 that is not valid or that repeats another name is marked red, while it is
 typed and in rows loaded from a file.
@@ -97,7 +103,8 @@ SEARCH_TOOLTIP = (
     "Sends nothing to any instrument and opens no port."
 )
 SCAN_SETTINGS_TOOLTIP = "Channels used in scans and their scan ranges"
-LIST_FIXED = "The device list is fixed after Enter ZMeter."
+LIST_FIXED = "After Enter ZMeter devices can only be added. Use Disconnect to stop using one."
+ADDRESS_FIXED = "The address is fixed after Enter ZMeter. The device's panel can connect at another one."
 # How the Session words the reason of a disconnect that failed.
 DISCONNECT_FAILED = "disconnect failed:"
 
@@ -457,7 +464,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             box.set_state(device.address, self._choices_for(device))
             box.setEnabled(valid and idle and not frozen)
             if frozen:
-                box.setToolTip(LIST_FIXED)
+                box.setToolTip(ADDRESS_FIXED)
             elif not valid:
                 box.setToolTip(self._not_built_reason(device))
             elif not idle:
@@ -510,18 +517,17 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def _refresh_controls(self) -> None:
         frozen = self.session.frozen
-        for button in (self.add_button, self.load_button):
-            button.setEnabled(not frozen)
-            button.setToolTip(LIST_FIXED if frozen else "")
+        self.load_button.setEnabled(not frozen)
+        self.load_button.setToolTip(LIST_FIXED if frozen else "")
         searching = self._search_thread is not None
-        self.search_button.setEnabled(self._search is not None and not searching and not frozen)
+        self.search_button.setEnabled(self._search is not None and not searching)
         self.search_button.setText("Searching…" if searching else "Search")
         if self._search is None:
             self.search_button.setToolTip("Search is not available in this start.")
         elif searching:
             self.search_button.setToolTip("A search is running. Wait until it ends.")
         else:
-            self.search_button.setToolTip(LIST_FIXED if frozen else SEARCH_TOOLTIP)
+            self.search_button.setToolTip(SEARCH_TOOLTIP)
         # Enter ZMeter waits for every connect that is still running; the
         # status events re-enable it when the last one ends.
         connecting = self.connecting_names()
@@ -529,7 +535,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.enter_button.setToolTip(
             f"Waiting for {_names_text(connecting)} to finish connecting." if connecting else ""
         )
-        dirty = " (unsaved changes; saved on Enter ZMeter or Quit)" if self.session.dirty else ""
+        dirty = ""
+        if self.session.dirty:
+            dirty = " (unsaved changes)" if self._entered else " (unsaved changes; saved on Enter ZMeter or Quit)"
         self.file_label.setText(f"Working file: {self.working_path}{dirty}")
 
     def _choices_for(self, device: SessionDevice):
@@ -626,7 +634,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         return None
 
     def add_device(self) -> None:
-        if self.session.frozen:
+        busy = self.session.busy()
+        if busy:
+            self.log_message("WARNING", f"No device can be added while ZMeter is busy ({', '.join(busy)}).")
             return
         drivers = sorted(
             (self.drivers[d] for d in self.addable_drivers if d in self.drivers), key=lambda info: info.driver_id
@@ -645,6 +655,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         if device is not None:
             where = f" at {device.address}" if device.address else ""
             self.log_message("INFO", f"Added {device.name} ({device.driver}){where}")
+            self._save_after_enter()
         return device
 
     def remove_device(self, name: str, index: int | None = None) -> None:
@@ -771,7 +782,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             channels,
             scan_ranges=device.entry.scan_ranges,
             scan_channels=device.entry.scan_channels,
-            ticks_editable=not self.session.frozen,
+            busy=self.session.busy(),
             parent=self,
         )
 
@@ -782,7 +793,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             dialog = self.scan_settings_dialog(name)
         except SessionError:
             return False
-        if dialog is None or not self.run_dialog(dialog):
+        if dialog is None or not self.run_dialog(dialog) or not dialog.editable:
             return False
         return self.apply_scan_settings(name, dialog)
 
@@ -797,13 +808,18 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         if device is None or device.entry == before:
             return False
         self.log_message("INFO", f"{name}: scan settings changed")
+        self._save_after_enter()
         return True
 
     # --- search ---------------------------------------------------------------
 
     def start_search(self) -> bool:
         """Run Search off the GUI thread. False when it cannot start."""
-        if self._search is None or self._search_thread is not None or self.session.frozen:
+        if self._search is None or self._search_thread is not None:
+            return False
+        busy = self.session.busy()
+        if busy:
+            self.log_message("WARNING", f"No search while ZMeter is busy ({', '.join(busy)}).")
             return False
         search = self._search
         signal = self._search_finished
@@ -830,8 +846,6 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def _apply_search(self, result: SearchResult) -> None:
         self._search_thread = None
-        if self._entered:
-            return
         self.found = tuple(result.found)
         self.last_search_at = result.finished_at or time.time()
         stamp = time.strftime("%H:%M:%S", time.localtime(self.last_search_at))
@@ -876,6 +890,11 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.log_message("INFO", f"Saved {len(self.session.names)} device(s) to {self.working_path}")
         self._refresh_controls()
         return True
+
+    def _save_after_enter(self) -> None:
+        """No Enter ZMeter or Quit follows any more that would save."""
+        if self._entered:
+            self.save()
 
     def save_as(self) -> bool:
         path = self.choose_save_file("Save the device list as", "Device config (*.json)")
@@ -1040,10 +1059,18 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 return False
         self.session.freeze()
         self._entered = True
-        self._bridge.close()
+        self.enter_button.hide()
+        self.quit_button.hide()
+        self.save_as_button.setToolTip("Write a copy. The device list itself is saved after every change.")
         self.entered.emit()
         self.close()
         return True
+
+    def end_session(self) -> None:
+        """The program ends: follow no events any more."""
+        self._quitting = True  # nothing to ask or save
+        self._bridge.close()
+        self.close()
 
     def request_quit(self) -> bool:
         """Save the list and quit ZMeter from the Device Manager. When the
@@ -1066,6 +1093,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         return True
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
+        # After Enter ZMeter closing only hides the window.
         if self._entered or self._quitting or self.request_quit():
             event.accept()
         else:

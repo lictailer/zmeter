@@ -3,7 +3,7 @@ PR 9).
 
 Both devices are built by the default registry into one real ``MainWindow``
 and measured through the real scan engine (``ScanLogic`` with
-``MainWindow.write_info``/``read_info`` and its array catalog). Each has its
+the main window's channel service and array catalog). Each has its
 own ``MockDeviceSimulator``. Simulated instruments only; no hardware.
 Offscreen Qt.
 
@@ -31,6 +31,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
+from core.device_management.channel_host import DeviceChannelHost
 from core.array_getters import describe_array_getter
 from core.array_levels import sync_fixed_levels
 from core.device_management import (
@@ -233,7 +234,7 @@ class ChannelSetParityTests(TwoDeviceWindowCase):
     router catalog (what other devices may read and write) follows it."""
 
     def test_router_catalog_is_the_mocks_plus_extras(self):
-        catalog = self.window.get_device_channel_catalog()
+        catalog = self.window.channels.router_catalog()
         self.assertEqual(set(catalog[SIM]["writable"]), set(catalog[MOCK]["writable"]))
         self.assertEqual(set(catalog[SIM]["readable"]), set(catalog[MOCK]["readable"]) | EXTRA_READOUTS)
         for label in (MOCK, SIM):
@@ -245,7 +246,10 @@ class SetupCaptureTests(TwoDeviceWindowCase):
         # The devices are connected directly, so the manager records are not
         # "connected"; the run is given the widgets the way MainWindow lists
         # equipment without records (as tests/test_zui_bridge.py does).
-        window = SimpleNamespace(equips={label: self.window.equips[label] for label in (MOCK, SIM)})
+        window = SimpleNamespace(channels=SimpleNamespace(
+            catalog=SimpleNamespace(equipment={label: self.window.equips[label] for label in (MOCK, SIM)}), devices=SimpleNamespace(records=()),
+            host=DeviceChannelHost(devices=()),
+        ))
         run = SnapshotRun(window, [MOCK, SIM], None, scan_key=object(), lab_folder=self.directory)
         targets = {target.device_id: target for target in run.targets()}
         self.assertEqual(set(targets[SIM].readers), {"gain", "temperature"})
@@ -286,7 +290,7 @@ class DeviceLimitTests(TwoDeviceWindowCase):
         self.assertIn("outside device limit", refused.reason)
         self.assertEqual(submitted, [])
         # A scan range does not limit the panel.
-        self.window.active_scan_range_limits = {(SIM, "channel_A"): (0.0, 0.1)}
+        self.window.channels.set_scan_range_limits({(SIM, "channel_A"): (0.0, 0.1)})
         self.assertTrue(panel._submit(Operation.set("channel_A", 0.5, source=Source.PANEL)).result(5).is_ok)
         self.assertEqual([operation.value for operation in submitted], [0.5])
 
@@ -308,17 +312,17 @@ class RunnerProviderGuardTests(TwoDeviceWindowCase):
 
         runner.submit = spy
         self.addCleanup(setattr, runner, "submit", submit)
-        self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.QUEUE)
-        self.window.read_info(f"{SIM}_channel_A")
+        self.window.channels.service.write(f"{SIM}_channel_A", 0.5, WriteSource.QUEUE)
+        self.window.channels.service.read(f"{SIM}_channel_A")
         self.assertEqual(seen, [1, 1])
 
     def test_closed_admission_refuses_runner_calls(self):
         reservation = self.window.device_manager.begin_shutdown()
         self.addCleanup(reservation.release)
         with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
-            self.window.write_info(0.5, f"{SIM}_channel_A", source=WriteSource.ROUTER)
+            self.window.channels.service.write(f"{SIM}_channel_A", 0.5, WriteSource.ROUTER)
         with self.assertRaisesRegex(Exception, "application shutdown is reserved"):
-            self.window.read_info(f"{SIM}_channel_A")
+            self.window.channels.service.read(f"{SIM}_channel_A")
 
 
 @unittest.skipUnless(

@@ -1,9 +1,12 @@
-"""The Session: the device list and its connections (ADR 005, decision 8).
+"""The Session: the device list, its connections and its channels (ADR 005,
+decision 8; ADR 006, section 10).
 
 The Session owns the ordered device entries of the JSON device config and the
 status of each device, before any window exists. The Device Manager window
 (phase 2 call 2) calls its operations and follows its events; the main window
-is built from the same devices after ``freeze()`` (Enter ZMeter).
+is built from the same devices after ``freeze()`` (Enter ZMeter). From then on
+``channels`` holds the channel service, the safety gate and the channel
+catalog of these devices (``zcore/channels/session_channels.py``).
 
 Qt-free: the Session reaches the device lifecycle only through a
 ``SessionHost`` (``core/device_management/session_host.py`` implements it on
@@ -20,9 +23,12 @@ Rules:
   in that row between Retry (``connect``: the checked connect again at the
   same address, for example after fixing a cable), Connect anyway
   (``connect`` with ``accept_identity``) and a new address.
-* After ``freeze()`` the list is fixed: add, remove, rename, set address and
-  replace are refused, and so is a change of the "Use in scans" ticks.
-  Connect, disconnect and scan range changes stay allowed.
+* After ``freeze()`` devices are only added: remove, rename, set address and
+  replace are refused (Disconnect stops using a device). Connect and
+  disconnect stay allowed. While no scan and no queue runs, a device can be
+  added and the scan settings ("Use in scans" ticks and scan ranges) can be
+  changed; both replace the channel catalog, and a refused replacement (a
+  queued scan still uses the channel) changes nothing.
 * A device that is connecting or connected must be disconnected before it is
   renamed or its address changes.
 * Status reports from the host may arrive on any thread. A report for an
@@ -54,7 +60,10 @@ from .device_config import (
     new_name_problem,
     save_device_config,
 )
+from .channels.catalog import DeviceCatalogReferenceError
+from .channels.session_channels import ChannelHost, SessionChannels
 from .events import ERROR, WARNING, EventBus, LogEntry
+from .scan_settings import DeviceChannels, scan_limits, wider_than_device
 
 
 class DeviceStatus(str, Enum):
@@ -98,7 +107,7 @@ class DeviceListChanged:
 
 @dataclass(frozen=True)
 class SessionFrozen:
-    """Enter ZMeter: the list is fixed from now on."""
+    """Enter ZMeter: from now on devices are only added."""
 
     names: tuple[str, ...]
 
@@ -108,6 +117,16 @@ class ScanSettingsChanged:
     """A device's scan ranges or "Use in scans" ticks changed."""
 
     device: str
+
+
+@dataclass(frozen=True)
+class ScanLimitReport:
+    """The scan ranges in use: how many channels have one, how many of those
+    are in the channel catalog, and what could not be applied."""
+
+    configured: int
+    active: int
+    problems: tuple[str, ...] = ()
 
 
 class SessionError(RuntimeError):
@@ -160,8 +179,14 @@ class SessionHost(Protocol):
     def freeze(self) -> None: ...
 
     def update_scan_channels(self, entry: DeviceEntry) -> None:
-        """The entry's "Use in scans" ticks changed (before freeze). The
-        device is not rebuilt; its connection stays."""
+        """The entry's "Use in scans" ticks changed. The device is not
+        rebuilt; its connection stays."""
+
+    def channel_info(self, name: str) -> DeviceChannels:
+        """The control and readout channels of a built device."""
+
+    def channel_host(self) -> ChannelHost:
+        """What ``SessionChannels`` needs from the devices."""
 
 
 class _Item:
@@ -211,6 +236,8 @@ class Session:
         self._items: list[_Item] = []
         self._config = DeviceConfig()
         self._frozen = False
+        self._channels: SessionChannels | None = None
+        self.scan_limits = ScanLimitReport(0, 0)
         self._dirty = False
         self._outbox: deque = deque()
         self._operation_thread: int | None = None
@@ -258,7 +285,19 @@ class Session:
         with self._lock:
             return replace(self._config, devices=tuple(item.entry for item in self._items))
 
-    # --- the list (refused after freeze) ------------------------------------
+    @property
+    def channels(self) -> SessionChannels:
+        """The channels of the devices, built on first use after ``freeze()``
+        (by the main window, on the GUI thread)."""
+        with self._lock:
+            if self._channels is None:
+                if not self._frozen:
+                    raise SessionError("the session has channels only after Enter ZMeter")
+                self._channels = SessionChannels(self.host.channel_host(), bus=self.bus)
+                self.update_scan_limits()
+            return self._channels
+
+    # --- the list (after freeze only add) -----------------------------------
 
     def replace(
         self,
@@ -294,9 +333,13 @@ class Session:
         """Add a device at the end of the list and build it. ``name``
         defaults to ``<driver>_<n>`` with the smallest free ``n``. Its
         "Use in scans" ticks come from the channel defaults (every channel
-        when the driver has none)."""
+        when the driver has none).
+
+        After Enter ZMeter this needs an idle ZMeter, and a device that
+        cannot be built or whose channels cannot be published is not kept:
+        it could not be removed any more."""
         with self._operation():
-            self._require_editable("add a device")
+            self._require_idle_session("add a device")
             if self._drivers and driver not in self._drivers:
                 raise SessionError(f"unknown driver {driver!r}")
             taken = self._names()
@@ -315,6 +358,17 @@ class Session:
             )
             self._items.append(item)
             self._build(item)
+            if self._channels is not None:
+                try:
+                    if not item.built:
+                        raise SessionError(item.reason)
+                    self._replace_catalog()
+                except Exception as exc:
+                    self._items.remove(item)
+                    item.attempt += 1
+                    self._terminate(item)
+                    self.update_scan_limits()
+                    raise SessionError(_text(exc)) from exc
             self._dirty = True
             self._emit(DeviceListChanged(self._names()))
             view = item.view()
@@ -382,28 +436,85 @@ class Session:
         """Set one device's scan ranges and "Use in scans" ticks (the scan
         settings popup). The device is not rebuilt and stays connected.
 
-        After Enter ZMeter the ticks are fixed: a call that changes them is
-        refused; scan ranges may still change (the caller makes sure no scan
-        or queue runs)."""
+        After Enter ZMeter this needs an idle ZMeter, and a tick cannot be
+        taken away from a channel that a queued scan or a window still uses."""
         with self._operation():
             item = self._item(name)
             self._require_valid(item, "given scan settings")
             entry = item.entry
             ticks_changed = scan_channels != entry.scan_channels
-            if ticks_changed and self._frozen:
-                raise SessionError(
-                    f"cannot change the 'Use in scans' ticks of {name}: they are fixed after Enter ZMeter"
-                )
             new_entry = replace(entry, scan_ranges=dict(scan_ranges), scan_channels=scan_channels)
             if new_entry == entry:
                 return item.view()
+            self._require_idle_session(f"change the scan settings of {name}")
             if ticks_changed and item.built:
                 self.host.update_scan_channels(new_entry)
             item.entry = new_entry
+            if self._channels is not None:
+                try:
+                    if ticks_changed:
+                        self._replace_catalog()
+                    else:
+                        self.update_scan_limits()
+                except Exception as exc:
+                    item.entry = entry
+                    if ticks_changed and item.built:
+                        self.host.update_scan_channels(entry)
+                    self.update_scan_limits()
+                    raise SessionError(_text(exc)) from exc
             self._dirty = True
             self._emit(ScanSettingsChanged(name))
             view = item.view()
         return view
+
+    def update_scan_limits(self) -> ScanLimitReport:
+        """Hand the scan ranges of every device to the safety gate, an empty
+        side taken from the device's maximum range. The Session does this
+        itself after each change; ``scan_limits`` is the last report."""
+        with self._lock:
+            limits = {}
+            problems = []
+            for item in self._items:
+                entry = item.entry
+                if entry.problem or item.status is DeviceStatus.BUILD_FAILED:
+                    continue
+                try:
+                    found = self.host.channel_info(entry.name)
+                except Exception as exc:
+                    problems.append(f"Scan ranges not applied for {entry.name}: {_text(exc)}")
+                    continue
+                if found.problem:
+                    if entry.scan_ranges:
+                        problems.append(f"Scan ranges not applied for {entry.name}: {found.problem}")
+                    continue
+                limits.update(scan_limits(entry, found))
+                problems.extend(wider_than_device(entry, found))
+            channels = self.channels
+            channels.set_scan_range_limits(limits)
+            active = len(channels.catalog.active_scan_range_limits)
+            self.scan_limits = ScanLimitReport(len(limits), active, tuple(problems))
+            return self.scan_limits
+
+    def _replace_catalog(self) -> None:
+        """The devices or ticks changed after Enter ZMeter. The scan ranges go
+        first, so a new channel is never in the catalog without its range."""
+        self.update_scan_limits()
+        try:
+            self._channels.refresh()
+        except DeviceCatalogReferenceError as exc:
+            raise SessionError(f"still used by {'; '.join(exc.references)}") from exc
+        self.update_scan_limits()
+
+    def busy(self) -> tuple[str, ...]:
+        """Why no device can be added and no scan setting changed now (a scan
+        or the queue runs); empty when they can."""
+        with self._lock:
+            return () if self._channels is None else self._channels.blockers()
+
+    def _require_idle_session(self, what: str) -> None:
+        blockers = self.busy()
+        if blockers:
+            raise SessionError(f"cannot {what} while ZMeter is busy ({', '.join(blockers)})")
 
     def save(self, path) -> None:
         """Write the list to ``path`` (atomic). The Session is clean after."""
@@ -413,7 +524,7 @@ class Session:
             self._dirty = False
 
     def freeze(self) -> None:
-        """Enter ZMeter: fix the list. Connect and disconnect stay allowed."""
+        """Enter ZMeter: from now on devices are only added."""
         with self._operation():
             if self._frozen:
                 return
@@ -519,7 +630,7 @@ class Session:
 
     def _require_editable(self, what: str) -> None:
         if self._frozen:
-            raise SessionError(f"cannot {what}: the device list is fixed after Enter ZMeter")
+            raise SessionError(f"cannot {what}: after Enter ZMeter devices can only be added")
 
     @staticmethod
     def _require_valid(item: _Item, what: str) -> None:

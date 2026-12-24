@@ -208,10 +208,10 @@ class WriteOrderCases(unittest.TestCase):
             (-1.0, 1.0),
             (-1.0, 1.0),
         )
-        self.window.on_artificial_channel_config_applied()
+        self.window.channels.refresh()
 
     def activate_shift_compensation(self):
-        logic = self.window.shift_compensation_logic
+        logic = self.window.channels.compensation
         mapping = logic.add_mapping()
         x = np.arange(0.0, COMP_PERIOD, 2.0)
         logic.set_points(mapping.mapping_id, x, comp_shift(x))
@@ -223,7 +223,7 @@ class WriteOrderCases(unittest.TestCase):
             target_read=COMP_TARGET,
         )
         logic.fit(mapping.mapping_id, model="cosine", options={"period": COMP_PERIOD})
-        self.window.apply_shift_compensation_change(lambda: logic.activate(mapping.mapping_id))
+        self.window.channels.change_compensation(lambda: logic.activate(mapping.mapping_id))
 
     # --- running and recording -----------------------------------------
 

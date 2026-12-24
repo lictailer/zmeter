@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 import numpy as np
 
 from core.scan_logic import ScanLogic
-from zcore.channels import ChannelId, ChannelSpec, Origin, WriteResult, WriteSource, WriteStatus
+from zcore.channels import ChannelId, ChannelSpec, Origin, WriteSource, WriteStatus
 from zcore.channels.artificial import (
     ArtificialChannelPair,
     ArtificialStateChanged,
