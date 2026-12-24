@@ -86,8 +86,10 @@ Compensated channels are virtual channels ([ADR 006](decisions/006-channel-layer
 section 7). In a scan point the channel service orders them by what they
 depend on: a compensated channel runs after the plain writes to its source and
 target devices, and a `compensated_target_*` channel after the
-`compensated_source_*` channels of its sources. Writes to other devices run in
-parallel. Each target channel has its own lock. Compensated getters are read
+`compensated_source_*` channels of its sources. The
+artificial channel is written before a compensated channel that uses one of
+its devices, so groups that run at the same time never share a device. Writes
+to other devices run in parallel. Each target channel has its own lock. Compensated getters are read
 after the plain getters of the same devices.
 
 Participating devices: a compensated channel pauses its source and all

@@ -909,12 +909,19 @@ class MainWindow(QtWidgets.QWidget):
         try:
             session.save(self.device_config_path)
         except Exception as exc:
-            session.set_scan_settings(
-                name,
-                scan_ranges=previous.scan_ranges,
-                scan_channels=previous.scan_channels,
-            )
-            message = f"[ScanRange] Could not save {self.device_config_path}: {exc}. The previous scan settings of {name} stay."
+            outcome = f"The previous scan settings of {name} stay."
+            try:
+                session.set_scan_settings(
+                    name,
+                    scan_ranges=previous.scan_ranges,
+                    scan_channels=previous.scan_channels,
+                )
+            except Exception as rollback_error:
+                outcome = (
+                    f"The new scan settings of {name} apply until ZMeter closes, because the "
+                    f"previous ones could not be put back: {rollback_error}"
+                )
+            message = f"[ScanRange] Could not save {self.device_config_path}: {exc}. {outcome}"
             self._log_scan_range("ERROR", message)
             self.log_system_message("ERROR", message)
             return f"could not save {self.device_config_path}: {exc}"

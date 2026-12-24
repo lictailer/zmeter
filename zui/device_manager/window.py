@@ -893,8 +893,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def _save_after_enter(self) -> None:
         """No Enter ZMeter or Quit follows any more that would save."""
-        if self._entered:
-            self.save()
+        if self._entered and not self.save():
+            self.log_message(
+                "WARNING",
+                "The change is in use, but it will be missing at the next start unless a later save "
+                "succeeds. The next change saves again.",
+            )
 
     def save_as(self) -> bool:
         path = self.choose_save_file("Save the device list as", "Device config (*.json)")

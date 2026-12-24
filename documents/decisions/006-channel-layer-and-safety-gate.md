@@ -163,8 +163,11 @@ the same checks as any other write. A refusal of a dependency write is the
 refusal of the virtual write, with the reason of the dependency.
 
 The service orders a batch by dependency: a group with virtual channels runs
-after the groups of the same point that hold a device it depends on; other
-groups run in parallel as before.
+after the groups of the same point that hold a device it uses, directly or
+through another virtual channel. Two virtual groups that use the same device
+run one after the other: the artificial channel, then the compensated source,
+then the compensated target. Other groups run in parallel as before. So two
+groups that run at the same time never share a device.
 A refused dependency write takes precedence over a partly done compound write:
 a compensated write whose correction a limit refused is `refused` with the
 reason of that channel (the source has moved), and `incomplete` stays for a
@@ -302,7 +305,8 @@ would disappear.
 The windows that list channels (scan list, menus, device buttons, command
 router; `core/catalog_view.py`) take part in the replacement through the
 `CatalogConsumer` interface: when one of them fails, all go back to the
-previous catalog. A bus event cannot do this, because a failing subscriber
+previous catalog, and a Shift Compensation mapping that the new catalog had
+switched off is active again. A bus event cannot do this, because a failing subscriber
 never reaches the publisher. `CatalogChanged` on the bus tells everyone else
 once the replacement is final.
 

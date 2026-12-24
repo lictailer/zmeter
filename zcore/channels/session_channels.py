@@ -291,6 +291,7 @@ class SessionChannels:
             consumer = self.consumer
             plan = None if consumer is None else consumer.prepare(staged)
             previous, previous_devices = self._catalog, self._devices
+            mappings = self.compensation.capture_state()
             try:
                 self._install(staged, devices)
                 if consumer is not None:
@@ -299,6 +300,7 @@ class SessionChannels:
                 failures = []
                 try:
                     self._install(previous, previous_devices)
+                    self.compensation.restore_state(mappings)
                 except Exception as rollback_error:
                     failures.append(("restore the previous catalog", rollback_error))
                 if consumer is not None:
@@ -307,7 +309,10 @@ class SessionChannels:
                     raise DeviceCatalogRollbackError(error, failures) from error
                 raise
             if consumer is not None:
-                consumer.finish(plan)
+                try:
+                    consumer.finish(plan)
+                except Exception as error:  # the new catalog is in use already
+                    self._log("ERROR", f"Cleaning up after a channel list change failed: {type(error).__name__}: {error}")
         finally:
             self._replacing = False
         self.bus.publish(CatalogChanged(staged))
@@ -392,14 +397,6 @@ class SessionChannels:
             }
         )
 
-    def _virtual_calls(self, device: str, names) -> tuple[dict, dict]:
-        """Catalog entries of a virtual device. The service itself reaches
-        these channels through their provider."""
-        full = {name: ChannelId(device, name) for name in names}
-        setters = {name: (lambda value, c=channel: self.service.write(c, value)) for name, channel in full.items()}
-        getters = {name: (lambda c=channel: self.service.read(c)) for name, channel in full.items()}
-        return setters, getters
-
     def _build(self, devices, *, artificial_names=None) -> DeviceCatalogSnapshot:
         generations = _generations(devices)
         equipment = dict(devices.equipment)
@@ -418,14 +415,13 @@ class SessionChannels:
         setters[SYSTEM_DEVICE] = self.system_device.setters()
         getters[SYSTEM_DEVICE] = {}
         names = self.artificial.artificial_channels if artificial_names is None else artificial_names
-        setters[ARTIFICIAL_DEVICE], getters[ARTIFICIAL_DEVICE] = self._virtual_calls(ARTIFICIAL_DEVICE, names)
         published = self.compensation.published_channels(self._raw_channels(setters), self._raw_channels(getters))
-        for group, names in zip((SOURCE_GROUP, TARGET_GROUP), published):
-            if names:
-                setters[group], getters[group] = self._virtual_calls(group, names)
-
-        setter_channels = {device: tuple(channels) for device, channels in setters.items()}
-        getter_channels = {device: tuple(channels) for device, channels in getters.items()}
+        # The service reaches the virtual channels through their providers, so
+        # the catalog has their names and no callables.
+        virtual = {ARTIFICIAL_DEVICE: tuple(names)}
+        virtual.update((group, tuple(found)) for group, found in zip((SOURCE_GROUP, TARGET_GROUP), published) if found)
+        setter_channels = {device: tuple(channels) for device, channels in setters.items()} | virtual
+        getter_channels = {device: tuple(channels) for device, channels in getters.items()} | virtual
         return DeviceCatalogSnapshot(
             profile_name=devices.profile_name,
             equipment=equipment,
