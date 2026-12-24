@@ -412,13 +412,14 @@ class WriteOrderCases(unittest.TestCase):
             },
         )
 
-    def test_refused_last_artificial_point_skips_the_following_outer_points(self):
-        """Pins a quirk (ADR 006 section 8, consequence 2): the last point of
-        the inner n sweep is refused, the artificial flag stays set, and every
-        following outer point is skipped with its inner sweep."""
+    def test_refused_last_artificial_point_leaves_the_following_outer_points(self):
+        """The last point of the inner n sweep is refused: only that point is
+        NaN, and every outer point runs its inner sweep. Re-recorded in phase
+        2 PR 14; before, the artificial flag stayed set and every following
+        outer point was skipped (ADR 006 section 8, consequence 2)."""
         self.configure_artificial()
         self.check(
-            "artificial_sticky_refusal",
+            "artificial_refused_last_point",
             {
                 "level0": level(
                     ["artificial_channel_n"], [0.0, 0.5, 3.0], [ORIGINAL_X, ORIGINAL_Y]
