@@ -310,6 +310,9 @@ class QtTests(unittest.TestCase):
         um_per_deg = 500 / (360 * 100 / 30)  # Previous autofocus gear/translator defaults.
 
         class Router:
+            def write_refusal(self, device, channel, value):
+                return None
+
             def route_command(self, request):
                 action, channel = request["action"], request["channel"]
                 if action == "list_catalog":

@@ -57,7 +57,10 @@ class ChannelSpec:
 
     ``limits`` is the device limit (maximum range) as ``(low, high)``, a side
     ``None`` meaning no bound on that side; ``None`` as a whole means "not
-    declared". ``shape`` is the array shape when known.
+    declared". ``shape`` is the array shape when known. ``max_step`` and
+    ``max_rate`` (units per second) are reserved for a device that needs a cap
+    on how far or how fast one write may move it; no device sets them yet and
+    nothing reads them.
     """
 
     id: ChannelId
@@ -67,6 +70,8 @@ class ChannelSpec:
     limits: tuple[float | None, float | None] | None = None
     shape: tuple[int, ...] | None = None
     origin: Origin = Origin.LEGACY
+    max_step: float | None = None
+    max_rate: float | None = None
 
     def __post_init__(self):
         if not isinstance(self.id, ChannelId):

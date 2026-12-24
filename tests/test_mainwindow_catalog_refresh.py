@@ -15,7 +15,7 @@ from PyQt6 import QtWidgets
 
 from devices.auto_position.position_main import AutoPositionMain
 from core.measurement_io import Channel
-from core.device_catalog import (
+from zcore.channels.catalog import (
     DeviceCatalogBusyError,
     DeviceCatalogError,
     DeviceCatalogReferenceError,
@@ -196,6 +196,7 @@ class _CatalogWindowCase(unittest.TestCase):
         getter_filters = getter_filters or {}
         return DeviceSnapshot(
             profile_name=profile,
+            generation=self.base_device_snapshot.generation,
             records=(),
             equipment=equipment,
             setter_filters={
@@ -222,7 +223,7 @@ class _CatalogWindowCase(unittest.TestCase):
         )
 
     def _apply_snapshot(self, snapshot):
-        return self.window._apply_device_snapshot_for_testing_or_legacy(snapshot)
+        return self.window.channels.replace_devices(snapshot)
 
     def _template_setter(self, channel):
         info = copy.deepcopy(self.window.scanlist.info)
@@ -238,7 +239,7 @@ class _ProfileDiscoveryTests:
     EXTRA_GETTERS = frozenset()
 
     def test_profile_device_channels_are_discovered_and_routed(self):
-        snapshot = self.window.catalog_snapshot
+        snapshot = self.window.channels.catalog
         setters = set(snapshot.setter_channels[self.label])
         self.assertEqual(setters, {"channel_A", "channel_B", "ramp_channel_A", "ramp_channel_B"})
         self.assertEqual(
@@ -246,12 +247,12 @@ class _ProfileDiscoveryTests:
             {"channel_A", "channel_B", "random_channel", "spectrum", "frame"} | self.EXTRA_GETTERS,
         )
         self.assertTrue(callable(snapshot.setter_callables[self.label]["channel_A"]))
-        router = self.window.get_device_channel_catalog()[self.label]
+        router = self.window.channels.router_catalog()[self.label]
         self.assertEqual(set(router["writable"]), setters)
         self.assertNotIn("spectrum", router["readable"])  # arrays are scan-only
 
     def test_snapshot_is_recursive_immutable_detached_and_repeat_is_idempotent(self):
-        first = self.window.catalog_snapshot
+        first = self.window.channels.catalog
         button_ids = [id(button) for button in self.window.open_equipment_buttons]
 
         with self.assertRaises(TypeError):
@@ -277,8 +278,10 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
     def test_add_remove_rebuilds_all_maps_buttons_router_choices_and_range_visibility(self):
         device = self._track(_CatalogDevice())
-        self.window.scan_range_limits[("lab_device", "alpha")] = (-2.0, 2.0)
-        old_snapshot = self.window.catalog_snapshot
+        self.window.channels.set_scan_range_limits(
+            {**self.window.channels.scan_range_limits, ("lab_device", "alpha"): (-2.0, 2.0)}
+        )
+        old_snapshot = self.window.channels.catalog
         added = self._with_device(
             "lab_device",
             device,
@@ -295,7 +298,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertEqual(self.window.setter_equipment_info["lab_device"], ["alpha"])
         self.assertEqual(self.window.getter_equipment_info["lab_device"], ["shared"])
         self.assertIs(
-            self.window.setter_equipment_info_for_scanning["lab_device"]["alpha"].__self__,
+            self.window.channels.catalog.setter_callables["lab_device"]["alpha"].__self__,
             device.logic,
         )
         self.assertEqual(
@@ -312,7 +315,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
             self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
         )
         self.assertEqual(
-            self.window.active_scan_range_limits[("lab_device", "alpha")],
+            self.window.channels.catalog.active_scan_range_limits[("lab_device", "alpha")],
             (-2.0, 2.0),
         )
         self.assertIs(device.command_router, self.window.command_router)
@@ -328,13 +331,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
         self._apply_snapshot(self.base_device_snapshot)
         self.assertNotIn("lab_device", self.window.equips)
-        self.assertNotIn("lab_device", self.window.get_device_channel_catalog())
+        self.assertNotIn("lab_device", self.window.channels.router_catalog())
         self.assertNotIn(
             "lab_device_alpha",
             self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
         )
-        self.assertNotIn(("lab_device", "alpha"), self.window.active_scan_range_limits)
-        self.assertIn(("lab_device", "alpha"), self.window.scan_range_limits)
+        self.assertNotIn(("lab_device", "alpha"), self.window.channels.catalog.active_scan_range_limits)
+        self.assertIn(("lab_device", "alpha"), self.window.channels.scan_range_limits)
         self.assertFalse(hasattr(device, "command_router"))
         show_calls = device.show_calls
         button.click()
@@ -353,12 +356,12 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         )
         self._apply_snapshot(filtered)
         self.assertNotIn(
-            "alpha", self.window.catalog_snapshot.setter_channels["lab_device"]
+            "alpha", self.window.channels.catalog.setter_channels["lab_device"]
         )
 
         self._template_setter("lab_device_silently_filtered_unknown")
         self._apply_snapshot(self.base_device_snapshot)
-        self.assertNotIn("lab_device", self.window.catalog_snapshot.equipment)
+        self.assertNotIn("lab_device", self.window.channels.catalog.equipment)
 
     def test_zero_channel_template_reference_does_not_block_removal(self):
         device = self._track(_CatalogDevice(_NoChannelLogic()))
@@ -367,7 +370,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self._template_setter("zero_device_unknown")
 
         self._apply_snapshot(self.base_device_snapshot)
-        self.assertNotIn("zero_device", self.window.catalog_snapshot.equipment)
+        self.assertNotIn("zero_device", self.window.channels.catalog.equipment)
 
     def test_device_owned_reference_provider_blocks_target_removal(self):
         target = self._track(_CatalogDevice())
@@ -375,7 +378,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         equipment = dict(self.base_device_snapshot.equipment)
         equipment.update(target_device=target, provider_device=provider)
         self._apply_snapshot(self._snapshot(equipment))
-        old_snapshot = self.window.catalog_snapshot
+        old_snapshot = self.window.channels.catalog
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
 
         equipment.pop("target_device")
@@ -387,15 +390,15 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
             provider.reference_queries[-1][2],
             frozenset({"target_device"}),
         )
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
         self.assertEqual(
             [id(button) for button in self.window.open_equipment_buttons],
             old_button_ids,
         )
 
     def test_busy_and_discovery_failures_leave_every_published_surface_unchanged(self):
-        old_snapshot = self.window.catalog_snapshot
-        old_router = self.window.get_device_channel_catalog()
+        old_snapshot = self.window.channels.catalog
+        old_router = self.window.channels.router_catalog()
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
         old_choices = self.window.artificial_channel_2d.ocx_nested_menu.choice_names
         device = self._track(_CatalogDevice(_BrokenDirectoryLogic()))
@@ -412,8 +415,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         with self.assertRaisesRegex(RuntimeError, "injected discovery failure"):
             self._apply_snapshot(staged)
 
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
-        self.assertEqual(self.window.get_device_channel_catalog(), old_router)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
+        self.assertEqual(self.window.channels.router_catalog(), old_router)
         self.assertEqual(
             [id(button) for button in self.window.open_equipment_buttons],
             old_button_ids,
@@ -437,8 +440,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertEqual(second.getter_channels["descriptor_device"], ())
 
     def test_consumer_failure_rolls_back_maps_choices_metadata_and_snapshot(self):
-        old_snapshot = self.window.catalog_snapshot
-        old_router = self.window.get_device_channel_catalog()
+        old_snapshot = self.window.channels.catalog
+        old_router = self.window.channels.router_catalog()
         old_choices = self.window.artificial_channel_2d.ocx_nested_menu.choice_names
         device = self._track(_CatalogDevice())
         staged = self._with_device("new_device", device)
@@ -455,8 +458,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
             with self.assertRaisesRegex(RuntimeError, "consumer failure"):
                 self._apply_snapshot(staged)
 
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
-        self.assertEqual(self.window.get_device_channel_catalog(), old_router)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
+        self.assertEqual(self.window.channels.router_catalog(), old_router)
         self.assertEqual(
             self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
             old_choices,
@@ -465,12 +468,12 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertNotIn("new_device", self.window.equips)
 
     def test_button_commit_exception_after_mutation_restores_previous_layout(self):
-        old_snapshot = self.window.catalog_snapshot
+        old_snapshot = self.window.channels.catalog
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
         old_labels = [button.text() for button in self.window.open_equipment_buttons]
         device = self._track(_CatalogDevice())
         staged = self._with_device("new_device", device)
-        original_commit = self.window._commit_device_button_reconciliation
+        original_commit = self.window.commit_device_buttons
 
         def commit_then_fail(plan):
             original_commit(plan)
@@ -478,13 +481,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
         with mock.patch.object(
             self.window,
-            "_commit_device_button_reconciliation",
+            "commit_device_buttons",
             side_effect=commit_then_fail,
         ):
             with self.assertRaisesRegex(RuntimeError, "post-commit failure"):
                 self._apply_snapshot(staged)
 
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
         self.assertEqual(
             [id(button) for button in self.window.open_equipment_buttons],
             old_button_ids,
@@ -496,7 +499,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertFalse(hasattr(device, "command_router"))
 
     def test_router_publication_failure_rolls_back_committed_buttons_and_metadata(self):
-        old_snapshot = self.window.catalog_snapshot
+        old_snapshot = self.window.channels.catalog
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
         device = self._track(_CatalogDevice())
         staged = self._with_device("new_device", device)
@@ -518,7 +521,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
                 self._apply_snapshot(staged)
 
         self.assertEqual(len(calls), 2)
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
         self.assertEqual(
             [id(button) for button in self.window.open_equipment_buttons],
             old_button_ids,
@@ -530,8 +533,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         device = self._track(_CatalogDevice())
         added = self._with_device("removal_target", device)
         self._apply_snapshot(added)
-        old_snapshot = self.window.catalog_snapshot
-        old_router = self.window.get_device_channel_catalog()
+        old_snapshot = self.window.channels.catalog
+        old_router = self.window.channels.router_catalog()
         button = self.window._equipment_buttons_by_label["removal_target"]
         old_buttons = tuple(self.window.open_equipment_buttons)
         original_publish = self.window.command_router.publish_catalog
@@ -554,7 +557,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertEqual(len(published), 2)
         self.assertNotIn("removal_target", published[0])
         self.assertEqual(published[1], old_router)
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
         self.assertIs(self.window.equips["removal_target"], device)
         self.assertIs(
             self.window._equipment_buttons_by_label["removal_target"],
@@ -626,13 +629,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertEqual(removed_response["error_code"], "unknown_device")
 
     def test_rollback_failure_is_aggregated_and_later_restoration_still_runs(self):
-        old_snapshot = self.window.catalog_snapshot
-        old_router = self.window.get_device_channel_catalog()
+        old_snapshot = self.window.channels.catalog
+        old_router = self.window.channels.router_catalog()
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
         device = self._track(_CatalogDevice())
         staged = self._with_device("new_device", device)
         original_publish = self.window.command_router.publish_catalog
-        original_button_rollback = self.window._rollback_device_button_reconciliation
+        original_button_rollback = self.window.rollback_device_buttons
         published = []
 
         def fail_first_publish(catalog):
@@ -651,7 +654,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
             side_effect=fail_first_publish,
         ), mock.patch.object(
             self.window,
-            "_rollback_device_button_reconciliation",
+            "rollback_device_buttons",
             side_effect=restore_buttons_then_raise,
         ):
             with self.assertRaises(DeviceCatalogRollbackError) as caught:
@@ -660,8 +663,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertIsInstance(caught.exception.apply_error, RuntimeError)
         self.assertEqual(caught.exception.failures[0][0], "restore device buttons")
         self.assertEqual(published[-1], old_router)
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
-        self.assertEqual(self.window.get_device_channel_catalog(), old_router)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
+        self.assertEqual(self.window.channels.router_catalog(), old_router)
         self.assertEqual(
             [id(button) for button in self.window.open_equipment_buttons],
             old_button_ids,
@@ -681,8 +684,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         )
         available_scan.all_level_setting.all_level_info = available_info
         checkpoint = logic.capture_configuration_state()
-        old_catalog = self.window.catalog_snapshot
-        old_equations = dict(self.window.equations)
+        old_catalog = self.window.channels.catalog
         targets = []
         states = []
         logic.sig_target_changed.connect(lambda value: targets.append(dict(value)))
@@ -691,14 +693,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
         with mock.patch.object(QtWidgets.QMessageBox, "warning"):
             self.assertFalse(artificial._on_set_config_clicked())
-        self.assertIs(self.window.catalog_snapshot, old_catalog)
+        self.assertIs(self.window.channels.catalog, old_catalog)
         self.assertEqual(logic.artificial_channel_x_name, checkpoint["artificial_channel_x_name"])
         self.assertEqual(logic.equations, checkpoint["equations"])
         np.testing.assert_array_equal(
             logic._original_to_artificial_matrix,
             checkpoint["_original_to_artificial_matrix"],
         )
-        self.assertEqual(self.window.equations, old_equations)
         self.assertEqual(targets, [])
         self.assertEqual(states, [])
 
@@ -706,15 +707,14 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         available_scan.all_level_setting.all_level_info = available_info
         artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
         with mock.patch.object(
-            self.window,
-            "apply_device_snapshot",
+            self.window.channels,
+            "replace_devices",
             side_effect=RuntimeError("forced post-apply failure"),
         ), mock.patch.object(QtWidgets.QMessageBox, "warning"):
             self.assertFalse(artificial._on_set_config_clicked())
         self.assertEqual(logic.artificial_channel_x_name, checkpoint["artificial_channel_x_name"])
         self.assertEqual(logic.equations, checkpoint["equations"])
-        self.assertIs(self.window.catalog_snapshot, old_catalog)
-        self.assertEqual(self.window.equations, old_equations)
+        self.assertIs(self.window.channels.catalog, old_catalog)
         self.assertEqual(targets, [])
         self.assertEqual(states, [])
 
@@ -726,12 +726,12 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         observed_state_catalogs = []
         logic.sig_target_changed.connect(
             lambda _value: observed_target_catalogs.append(
-                self.window.catalog_snapshot
+                self.window.channels.catalog
             )
         )
         logic.sig_state_changed.connect(
             lambda _value: observed_state_catalogs.append(
-                self.window.catalog_snapshot
+                self.window.channels.catalog
             )
         )
         artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
@@ -740,16 +740,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
         self.assertIn(
             "renamed_n",
-            self.window.catalog_snapshot.setter_channels["artificial_channel"],
+            self.window.channels.catalog.setter_channels["artificial_channel"],
         )
         self.assertNotIn(
             "n",
-            self.window.catalog_snapshot.setter_channels["artificial_channel"],
+            self.window.channels.catalog.setter_channels["artificial_channel"],
         )
-        self.assertEqual(
-            self.window.equations,
-            self.window.artificial_channel_logic.equations,
-        )
+        self.assertIn("renamed_n", logic.equations)
         self.assertEqual(len(observed_target_catalogs), 1)
         self.assertEqual(len(observed_state_catalogs), 1)
         self.assertIn(
@@ -768,12 +765,11 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         logic.sig_state_changed.connect(lambda value: states.append(dict(value)))
         artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
 
-        self.window._catalog_mutation_in_progress = True
-        try:
-            with mock.patch.object(QtWidgets.QMessageBox, "warning"):
-                self.assertFalse(artificial._on_set_config_clicked())
-        finally:
-            self.window._catalog_mutation_in_progress = False
+        with (
+            self.window.channels._staging(),
+            mock.patch.object(QtWidgets.QMessageBox, "warning"),
+        ):
+            self.assertFalse(artificial._on_set_config_clicked())
 
         self.assertEqual(logic.artificial_channel_x_name, checkpoint["artificial_channel_x_name"])
         self.assertEqual(logic.equations, checkpoint["equations"])
@@ -783,13 +779,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
     def test_router_hook_typeerror_runs_once_and_stable_label_rekey_is_rejected(self):
         device = self._track(_TypeErrorRouterDevice())
         staged = self._with_device("typed_device", device)
-        old_snapshot = self.window.catalog_snapshot
+        old_snapshot = self.window.channels.catalog
 
         with self.assertRaisesRegex(TypeError, "injected hook failure"):
             self._apply_snapshot(staged)
         self.assertEqual(device.configure_calls, 1)
         self.assertGreaterEqual(device.detach_calls, 1)
-        self.assertIs(self.window.catalog_snapshot, old_snapshot)
+        self.assertIs(self.window.channels.catalog, old_snapshot)
 
         existing = self.base_device_snapshot.equipment["mock_device_1"]
         rekeyed_equipment = dict(self.base_device_snapshot.equipment)
@@ -810,10 +806,10 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.window.command_router.sig_catalog_changed.connect(reenter)
         result = self._apply_snapshot(self.base_device_snapshot)
 
-        self.assertIs(result, self.window.catalog_snapshot)
+        self.assertIs(result, self.window.channels.catalog)
         self.assertEqual(len(reentrant_errors), 1)
         self.assertIsInstance(reentrant_errors[0], DeviceCatalogBusyError)
-        self.assertFalse(self.window._catalog_mutation_in_progress)
+        self.assertFalse(self.window.channels.replacing)
 
     def test_command_client_and_autofocus_shape_detach_are_idempotent(self):
         panel = self._track(AutoPositionMain())

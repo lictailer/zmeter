@@ -6,27 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from core.artificial_channel_logic import ArtificialChannelLogic
+from zcore.channels.artificial import ArtificialChannelPair
 from core.scan_logic import ScanLogic
-from tests.fake_channel_service import FakeChannelService
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 from tests.simulated_devices import DRIVERS, connected_logic
-
-
-class FakeArtificialChannelLogic:
-    artificial_channels = ("n", "E")
-
-    def __init__(self, rejected_values=()):
-        self.rejected_values = set(rejected_values)
-        self.skip_read = False
-
-    def has_artificial_channel(self, channel):
-        return channel == "E"
-
-    def set_channel_value(self, _channel, value, is_scan_write=False):
-        self.skip_read = is_scan_write and value in self.rejected_values
-        return {"skipped": self.skip_read}
-
-    def consume_skip_read_for_scan(self):
-        return self.skip_read
 
 
 class FakeMainWindow:
@@ -35,7 +18,9 @@ class FakeMainWindow:
 
     def __init__(self, rejected_values=()):
         self.equips = {"mock": object()}
-        self.artificial_channel_logic = FakeArtificialChannelLogic(rejected_values)
+        self.artificial_channel_logic = FakeArtificialPair(
+            lambda _name, value: value in rejected_values
+        )
         self.writes = []
         self.reads = []
 
@@ -68,7 +53,7 @@ class CoupledArtificialMainWindow:
             "device_1_channel_A": (logic_1, "channel_A"),
             "device_2_channel_B": (logic_2, "channel_B"),
         }
-        self.artificial_channel_logic = ArtificialChannelLogic(
+        self.artificial_channel_logic = ArtificialChannelLogic(ArtificialChannelPair(
             write_channel=self.write_info,
             read_channel=self.read_info,
             original_channel_x_name="device_1_channel_A",
@@ -78,7 +63,7 @@ class CoupledArtificialMainWindow:
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
             resolve_device_label=lambda _channel: "shared_device",
-        )
+        ))
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
     @property
@@ -251,11 +236,11 @@ class ArtificialRoutingTests(unittest.TestCase):
     the artificial channel logic."""
 
     def make_logic(self):
-        artificial = FakeArtificialChannelLogic()
+        artificial = FakeArtificialPair()
         artificial_calls = []
         original_set = artificial.set_channel_value
 
-        def set_channel_value(channel, value, is_scan_write=False):
+        def set_channel_value(channel, value, is_scan_write=False, ctx=None):
             artificial_calls.append(("write", channel, value))
             return original_set(channel, value, is_scan_write)
 

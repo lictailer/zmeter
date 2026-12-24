@@ -136,8 +136,8 @@ class BuildPlanTests(unittest.TestCase):
         scan = Scan(
             name="probe",
             info=info,
-            setter_equipment_info=self.main_window.setter_equipment_info,
-            getter_equipment_info=self.main_window.getter_equipment_info,
+            setter_equipment_info=self.main_window.channels.control_channels(),
+            getter_equipment_info=self.main_window.channels.readout_channels(),
             main_window=persistence_window,
         )
 
@@ -174,8 +174,8 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(
             find_unresolved(
                 written,
-                catalog_names(self.main_window.setter_equipment_info),
-                catalog_names(self.main_window.getter_equipment_info),
+                catalog_names(self.main_window.channels.control_channels()),
+                catalog_names(self.main_window.channels.readout_channels()),
             ),
             [],
         )
@@ -284,7 +284,7 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(list(out.iterdir()), [])
 
     def _array_system(self):
-        self.main_window.getter_equipment_info["andor_0"] = ["spectrum", "image"]
+        self.main_window.channels.readout_channels()["andor_0"] = ["spectrum", "image"]
         self.main_window.array_catalog = _ArrayCatalog()
         path = self.root / "zmeter_system_arrays.md"
         path.write_text(
@@ -319,8 +319,8 @@ class BuildPlanTests(unittest.TestCase):
         scan = Scan(
             name="probe",
             info=info,
-            setter_equipment_info=self.main_window.setter_equipment_info,
-            getter_equipment_info=self.main_window.getter_equipment_info,
+            setter_equipment_info=self.main_window.channels.control_channels(),
+            getter_equipment_info=self.main_window.channels.readout_channels(),
             main_window=persistence_window,
         )
 

@@ -7,7 +7,8 @@ shift of the galvo voltages (`ni6423_AO0`, `ni6423_AO1`). Nothing in the
 code is specific to that case: any channel with a setter and a getter can be
 a source or a target.
 
-Code: `core/shift_compensation/` (fits, logic, set files, window) and
+Code: `zcore/channels/shift_compensation/` (fits, logic, set files; Qt-free),
+`core/shift_compensation/window.py` (the window) and
 `zcore/channels/value_record.py`. Tests: `tests/test_shift_compensation_*.py`,
 `tests/test_channel_value_record.py`, `tests/test_shift_mapping_skill.py`.
 
@@ -74,28 +75,35 @@ Example: requested 0.10 V, correction +0.03 V. The device goes to 0.13 V and
 the getter records 0.13 V. Plot against the setter axis to see the
 compensated (aligned) picture, against the getter for the physical one.
 
-Every underlying write goes through `MainWindow.write_info`, so
-`scan_range_limits.json` applies to the raw source and target. If the source
-write is denied, the targets are left alone. A denied target write marks the
-point skipped as usual and logs the mapping. The source is not rolled back.
+Every underlying write goes through the channel service, so the scan ranges
+apply to the raw source and target. If the source write is refused, the
+targets are left alone. A refused source or target write is the refusal of
+the compensated write: the point is `NaN`, a queue manual set fails, and the
+reason names the raw channel. The other targets are still corrected, and the
+source is not rolled back.
 
-In a scan point, plain writes run first (in parallel per device), then the
-`compensated_source_*` group, then the `compensated_target_*` group; each
-target channel has its own lock. Compensated getters are read after the
-plain getters.
+Compensated channels are virtual channels ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)
+section 7). In a scan point the channel service orders them by what they
+depend on: a compensated channel runs after the plain writes to its source and
+target devices, and a `compensated_target_*` channel after the
+`compensated_source_*` channels of its sources. The
+artificial channel is written before a compensated channel that uses one of
+its devices, so groups that run at the same time never share a device. Writes
+to other devices run in parallel. Each target channel has its own lock. Compensated getters are read
+after the plain getters of the same devices.
 
 Participating devices: a compensated channel pauses its source and all
 coupled target devices during the scan.
 
 ## Value record and readback cache
 
-`MainWindow.channel_value_record` (owned by the channel service since phase 2 PR 11) keeps the newest value of every channel
-written or read through `write_info` / `read_info` (denied writes do not
+The value record of the channel service (`Session.channels.record`) keeps the
+newest value of every channel written or read through the channel service (refused writes do not
 count) and of the scan start and end setup snapshots. Values set from a
 device's own panel are not seen. The **Value record** button shows it.
 
 A compensated target setter reuses the recorded source reading unless the
-source's set channel was written through the main window after that reading
+source's set channel was written through the channel service after that reading
 (raw or compensated), or the reading predates scan start (every source is
 marked stale when a scan starts; the start snapshot then counts as a fresh
 reading). Inside a map at a fixed waveplate angle this means one angle read

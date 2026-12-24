@@ -23,12 +23,15 @@ import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
 from zcore import watchdog
+from zcore.channels.skip_count import count_skipped_points
 from .scan_hooks import ScanFinished
 from .scan_messages import (
     MessageLine,
+    ask_run_anyway,
     devices_not_restored_notice,
     finish_notice,
     load_failure_notice,
+    refused_write_lines,
     scan_error_notice,
     scan_file_problem,
     start_failure_notice,
@@ -884,6 +887,8 @@ class Scan(QtWidgets.QWidget):
             self._log_error(finish_message)
         else:
             self._log_warning(finish_message)
+        for line in refused_write_lines(self.logic):
+            self._log_warning(line)
 
         if self._run_error_message:
             self._log_error(f"Error summary: {self._run_error_message}")
@@ -1563,48 +1568,17 @@ class Scan(QtWidgets.QWidget):
 
     def _resolve_participating_device_ids(self):
         """Resolve the physical devices used by the current executable scan model."""
-        if self.main_window is None or not hasattr(self.main_window, "equips"):
+        service = _channel_service(self.main_window)
+        if service is None:
             return ()
-
-        physical_channels = []
+        selected = set()
         for reference in self.channel_references():
             if reference.kind.startswith("plot_"):
                 continue
-            channel = reference.channel
-            if channel.startswith("default_"):
+            if reference.access != "set" and reference.channel.startswith("artificial_channel_"):
                 continue
-            if channel.startswith("artificial_channel_"):
-                if reference.access != "set":
-                    continue
-                artificial_logic = getattr(
-                    self.main_window, "artificial_channel_logic", None
-                )
-                if artificial_logic is not None:
-                    physical_channels.extend(
-                        (
-                            artificial_logic.original_channel_x_name,
-                            artificial_logic.original_channel_y_name,
-                        )
-                    )
-                continue
-            if channel.startswith(("compensated_source_", "compensated_target_")):
-                compensation_logic = getattr(
-                    self.main_window, "shift_compensation_logic", None
-                )
-                if compensation_logic is not None:
-                    physical_channels.extend(
-                        compensation_logic.physical_channels(channel)
-                    )
-                continue
-            physical_channels.append(channel)
-
-        resolve = getattr(
-            self.main_window, "resolve_device_label_for_channel", None
-        )
-        if not callable(resolve):
-            return ()
-        selected = {resolve(channel) for channel in physical_channels}
-        return tuple(label for label in self.main_window.equips if label in selected)
+            selected.update(spec.id.device for spec in service.physical_channels(reference.channel))
+        return tuple(device for device in service.devices() if device in selected)
 
     def _capture_participating_device_ids(self):
         device_ids = self._resolve_participating_device_ids()
@@ -1668,15 +1642,16 @@ class Scan(QtWidgets.QWidget):
     _WRITTEN_REFERENCE_KINDS = ("setter", "manual_set_before", "manual_set_after")
 
     def _warn_channels_without_scan_limit(self, levels):
-        """Log once which written channels have no scan limit.  Never raises.
+        """Log once which written channels have no scan limit, the ones behind
+        artificial and compensated channels included.  Never raises.
 
         Warning only: writes are unchanged and the scan starts as usual.
         The owner decided on 2026-12-23 that this stays a warning for good;
         a missing scan limit never refuses a start.
         Returns the channels without a scan limit.
         """
-        check = getattr(self.main_window, "channels_without_scan_limit", None)
-        if not callable(check):
+        service = _channel_service(self.main_window)
+        if service is None:
             return []
         try:
             written = [
@@ -1684,7 +1659,7 @@ class Scan(QtWidgets.QWidget):
                 for reference in self.channel_references_from_models(levels, {})
                 if reference.kind in self._WRITTEN_REFERENCE_KINDS
             ]
-            missing = [str(channel) for channel in check(written)]
+            missing = service.channels_without_scan_limit(written)
         except Exception as exc:
             self._log_warning(
                 f"[ScanRange] Scan-limit check failed: {type(exc).__name__}: {exc}"
@@ -1916,6 +1891,9 @@ class Scan(QtWidgets.QWidget):
         """A Scan button was clicked: a start that fails says why on the
         message line instead of failing without a sign."""
         was_idle = self._scan_state == "idle"
+        if was_idle and not self._shutdown_requested and not self._confirm_skipped_points():
+            self._notify("Not started: the scan was cancelled.")
+            return
         try:
             self.when_scan_clicked()
         except Exception as exc:
@@ -1935,6 +1913,38 @@ class Scan(QtWidgets.QWidget):
                 "again by itself.",
                 "ERROR",
             )
+
+    def skipped_point_lines(self):
+        """One line per swept channel with points outside its limits (they
+        will be measured as NaN). A failed count is logged and never stops a
+        start."""
+        service = self.logic.channels
+        if service is None:
+            return []
+        try:
+            self.update_alllevel_setting_array()
+            levels = self.info["levels"]
+            counts = count_skipped_points(
+                service,
+                [
+                    (
+                        [setter["channel"] for setter in level["setters"].values()],
+                        level["setting_array"],
+                    )
+                    for level in (levels[f"level{index}"] for index in range(len(levels)))
+                ],
+            )
+        except Exception as exc:
+            self._log_warning(
+                f"The points outside the limits were not counted: {type(exc).__name__}: {exc}",
+                persist_current_run=False,
+            )
+            return []
+        return [count.text() for count in counts]
+
+    def _confirm_skipped_points(self) -> bool:
+        lines = self.skipped_point_lines()
+        return not lines or ask_run_anyway(self, "Scan points outside limits", lines)
 
     def when_scan_clicked(self):
         if self._shutdown_requested:
@@ -2630,9 +2640,10 @@ class Scan(QtWidgets.QWidget):
         the scan log.
         """
         self._shift_compensation_record = None
-        logic = getattr(self.main_window, "shift_compensation_logic", None)
-        if logic is None:
+        channels = getattr(self.main_window, "channels", None)
+        if channels is None:
             return []
+        logic = channels.compensation
         scan_name = str(self.info.get("name", "") or "")
         serial = ""
         try:
