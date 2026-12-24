@@ -139,7 +139,8 @@ class NestedMenu(QtWidgets.QWidget):
         self.unresolved_name = chosen
         self.button.setText(f"Unresolved: {chosen}")
         self.button.setToolTip(
-            f"The selected channel '{chosen}' is not available in the current catalog."
+            f"The channel '{chosen}' is not available on this setup: its device is "
+            "not connected or not ticked 'Use in scans'. Choose another channel."
         )
         return False
 

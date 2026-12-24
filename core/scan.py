@@ -24,6 +24,15 @@ from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
 from zcore import watchdog
 from .scan_hooks import ScanFinished
+from .scan_messages import (
+    MessageLine,
+    devices_not_restored_notice,
+    finish_notice,
+    load_failure_notice,
+    scan_error_notice,
+    scan_file_problem,
+    start_failure_notice,
+)
 from .slack_notify.capture import plots_png
 from .setup_capture import questionnaire as setup_questionnaire
 from .setup_capture.snapshot import changed_fields as setup_changed_fields
@@ -422,6 +431,10 @@ class Scan(QtWidgets.QWidget):
     def __init__(self,name=None, info=None,setter_equipment_info=None,main_window=None,getter_equipment_info=None):
         super(Scan, self).__init__()
         uic.loadUi("core/ui/scan.ui", self)
+        # One line under the tabs, visible on every tab: the latest refusal
+        # or notice as a plain sentence (the log box is on the settings tab).
+        self.message_line = MessageLine(self)
+        self.verticalLayout.addWidget(self.message_line)
 
         self.logic = ScanLogic(channels=_channel_service(main_window))
         self._pending_progress_text = {}
@@ -450,31 +463,31 @@ class Scan(QtWidgets.QWidget):
         self._scan_configuration_widget_states = ()
         self._configuration_widget_locks = {}
 
-        self.scan_button.clicked.connect(self.when_scan_clicked)
+        self.scan_button.clicked.connect(self._when_scan_button_clicked)
         self.stop_button.clicked.connect(self.when_stop_clicked)
         self.load_button.clicked.connect(self.when_load_clicked)
         self.save_setting_button.clicked.connect(self.when_save_setting_clicked)
 
-        self.scan_button_1.clicked.connect(self.when_scan_clicked)
+        self.scan_button_1.clicked.connect(self._when_scan_button_clicked)
         self.stop_button_1.clicked.connect(self.when_stop_clicked)
         self.pause_button_1.clicked.connect(self.when_pause_clicked)
         self.resume_button_1.clicked.connect(self.when_resume_clicked)
         self.save_plots_button_1.clicked.connect(self.when_save_plots_clicked)
-        self.update_plots_button_1.clicked.connect(self.update_all_plots)
+        self.update_plots_button_1.clicked.connect(self.when_update_plots_clicked)
 
-        self.scan_button_2.clicked.connect(self.when_scan_clicked)
+        self.scan_button_2.clicked.connect(self._when_scan_button_clicked)
         self.stop_button_2.clicked.connect(self.when_stop_clicked)
         self.pause_button_2.clicked.connect(self.when_pause_clicked)
         self.resume_button_2.clicked.connect(self.when_resume_clicked)
         self.save_plots_button_2.clicked.connect(self.when_save_plots_clicked)
-        self.update_plots_button_2.clicked.connect(self.update_all_plots)
+        self.update_plots_button_2.clicked.connect(self.when_update_plots_clicked)
 
-        self.scan_button_3.clicked.connect(self.when_scan_clicked)
+        self.scan_button_3.clicked.connect(self._when_scan_button_clicked)
         self.stop_button_3.clicked.connect(self.when_stop_clicked)
         self.pause_button_3.clicked.connect(self.when_pause_clicked)
         self.resume_button_3.clicked.connect(self.when_resume_clicked)
         self.save_plots_button_3.clicked.connect(self.when_save_plots_clicked)
-        self.update_plots_button_3.clicked.connect(self.update_all_plots)
+        self.update_plots_button_3.clicked.connect(self.when_update_plots_clicked)
         self._levels_lock_checkboxes = (
             self.lock_levels_checkbox_1,
             self.lock_levels_checkbox_2,
@@ -517,6 +530,10 @@ class Scan(QtWidgets.QWidget):
         self._run_start_time = None
         self._run_stop_reason = None
         self._run_error_message = None
+        # The plain sentence for the message line that goes with it.
+        self._run_error_notice = None
+        # Output problems logged on the UI thread while a run is finalized.
+        self._finish_problems = []
         # Set by the queue while it runs this scan; scan-finished hooks see
         # it as ScanFinished.queue_run (Slack then waits for the queue end).
         self._queue_run = False
@@ -588,9 +605,16 @@ class Scan(QtWidgets.QWidget):
             self.all_plot_setting.queue_level_remap
         )
         self.all_level_setting.sig_warning.connect(self._on_level_warning)
+        self.all_plot_setting.sig_message.connect(self._on_level_warning)
 
     def _on_level_warning(self, message):
-        self._log_warning(message, persist_current_run=False)
+        """A refusal or warning from the level or plot editor."""
+        self._notify(message)
+
+    @property
+    def last_run_error_notice(self):
+        """The plain error sentence of the last run, or None when it had no error."""
+        return self._run_error_notice
 
     @property
     def outputs_finalized(self) -> bool:
@@ -687,15 +711,27 @@ class Scan(QtWidgets.QWidget):
             )
         return tuple(widgets)
 
+    # Tooltip of a control while it is locked; the scan's own lock wins when
+    # both apply.  The control's previous tooltip returns with the unlock.
+    _LOCK_TOOLTIPS = (
+        ("scan", "Locked while the scan runs. Stop it or wait until it ends."),
+        (
+            "queue",
+            "Locked while the queue runs this scan. "
+            "Stop the queue or wait until the scan ends.",
+        ),
+    )
+
     def _apply_configuration_widget_lock(self, reason, widgets, locked):
         if locked:
             for widget in widgets:
                 state = self._configuration_widget_locks.get(widget)
                 if state is None:
-                    state = [widget.isEnabledTo(self), set()]
+                    state = [widget.isEnabledTo(self), set(), widget.toolTip()]
                     self._configuration_widget_locks[widget] = state
                 state[1].add(reason)
                 widget.setEnabled(False)
+                self._show_lock_tooltip(widget, state[1])
             return
 
         for widget, state in tuple(self._configuration_widget_locks.items()):
@@ -704,9 +740,17 @@ class Scan(QtWidgets.QWidget):
                 continue
             reasons.remove(reason)
             if reasons:
+                self._show_lock_tooltip(widget, reasons)
                 continue
             widget.setEnabled(state[0])
+            widget.setToolTip(state[2])
             del self._configuration_widget_locks[widget]
+
+    def _show_lock_tooltip(self, widget, reasons):
+        for reason, tooltip in self._LOCK_TOOLTIPS:
+            if reason in reasons:
+                widget.setToolTip(tooltip)
+                return
 
     def _set_scan_configuration_locked(self, locked):
         """Seal editable scan inputs across prepare, run, and finalization."""
@@ -782,12 +826,19 @@ class Scan(QtWidgets.QWidget):
                 )
         except Exception as exc:
             self._log_error(f"PPT save failed: {type(exc).__name__}: {exc}")
+            self._show_message(
+                f"The plots were not saved to {os.path.basename(file_name)}: {exc}. "
+                "Check the PPT path in the main window.",
+                "ERROR",
+            )
             return
 
         self._log_info(
             f"PPT save succeeded: {file_name} "
             f"(1 overview + {len(non_empty_tabs)} plot slide(s))"
         )
+        saved_notice = f"Plots saved to {os.path.basename(file_name)}."
+        backup_notice = None
 
         if os.path.exists(r"Z:\\"):
             backup_sub = self._backup_subfolder()
@@ -800,10 +851,17 @@ class Scan(QtWidgets.QWidget):
                     self._log_info(f"PPT backup succeeded: {backup_target}")
                 except Exception as exc:
                     self._log_warning(f"PPT backup failed: {type(exc).__name__}: {exc}")
+                    backup_notice = "The backup copy could not be written."
             else:
                 self._log_warning("PPT backup skipped: backup path is empty.")
+                backup_notice = "No backup copy was made: the backup path is empty."
         else:
             self._log_warning("PPT backup skipped: drive Z: not found.")
+            backup_notice = "No backup copy was made: drive Z: was not found."
+        if backup_notice:
+            self._show_message(f"{saved_notice} {backup_notice}", "WARNING")
+        else:
+            self._show_message(saved_notice)
 
 
     def scan_finished(self, _terminal_result=None):
@@ -902,7 +960,7 @@ class Scan(QtWidgets.QWidget):
         except Exception as exc:
             ppt_path = None
             slides = []
-            self._log_error(
+            self._log_finish_problem(
                 f"PPT capture failed: {type(exc).__name__}: {exc}"
             )
 
@@ -931,7 +989,7 @@ class Scan(QtWidgets.QWidget):
                 json_name = selected_name or json_name
         except Exception as exc:
             json_path = None
-            self._log_error(
+            self._log_finish_problem(
                 "Primary JSON path preparation failed; writing recovery JSON: "
                 f"{type(exc).__name__}: {exc}"
             )
@@ -981,11 +1039,12 @@ class Scan(QtWidgets.QWidget):
         """Capture Qt-owned pixels, then restore devices and persist off-thread."""
         self.flush_live_display()
         self._finish_context = self._capture_finish_context()
+        self._finish_problems = []
         snapshot = None
         try:
             snapshot = self._build_output_snapshot()
         except Exception as exc:
-            self._log_error(
+            self._log_finish_problem(
                 f"Output snapshot failed: {type(exc).__name__}: {exc}"
             )
         self._start_boundary_job(
@@ -993,11 +1052,35 @@ class Scan(QtWidgets.QWidget):
             lambda outcome: self._complete_scan_finalization(outcome, snapshot),
         )
 
+    def _log_finish_problem(self, message):
+        """Log an output problem and keep it for the finish notice."""
+        self._log_error(message)
+        self._finish_problems.append(("ERROR", message))
+
+    def _show_finish_notice(self, outcome):
+        """Show how the run ended and where its data went, as one line."""
+        messages = list(self._finish_problems)
+        json_path = None
+        if isinstance(outcome.value, _OutputJobResult):
+            messages.extend(outcome.value.messages)
+            json_path = outcome.value.json_path
+        status = self._get_finish_status()
+        if status == "error":
+            level = "ERROR"
+        elif any(level != "INFO" for level, _text in messages):
+            level = "WARNING"
+        else:
+            level = "INFO"
+        self._show_message(
+            finish_notice(status, self._run_error_notice, json_path, messages),
+            level,
+        )
+
     def _complete_scan_finalization(self, outcome, snapshot):
         restart_after_finalize = False
         try:
             if outcome.error is not None:
-                self._log_error(
+                self._log_finish_problem(
                     "Scan finalization worker failed: "
                     f"{type(outcome.error).__name__}: {outcome.error}"
                 )
@@ -1014,7 +1097,10 @@ class Scan(QtWidgets.QWidget):
                     self.handle_scan_error(
                         "Equipment restart failed: "
                         f"{type(result.restore_error).__name__}: "
-                        f"{result.restore_error}"
+                        f"{result.restore_error}",
+                        notice=self._with_run_error(
+                            devices_not_restored_notice(result.restore_error)
+                        ),
                     )
                 if result.json_path:
                     self._on_scan_file_saved(result.json_path)
@@ -1025,6 +1111,7 @@ class Scan(QtWidgets.QWidget):
             if snapshot is not None:
                 current_serial = self.main_window.scanlist.serial.value()
                 self.main_window.scanlist.serial.setValue(current_serial + 1)
+            self._show_finish_notice(outcome)
 
             # Before outputs_finalized is set, so a queue waiting on it sees
             # this scan's result already handed over.
@@ -1127,9 +1214,17 @@ class Scan(QtWidgets.QWidget):
         )
         hooks.emit_scan_finished(event, self._log_warning)
 
-    def handle_scan_error(self, error_message: str):
+    def _with_run_error(self, notice):
+        """``notice`` after the sentence of an earlier error of this run."""
+        return " ".join(filter(None, (self._run_error_notice, notice)))
+
+    def handle_scan_error(self, error_message: str, notice=None):
+        """Record a run error: log it and show ``notice`` (one plain sentence,
+        built from the engine's error text when not given) on the message line."""
         self._run_error_message = error_message
+        self._run_error_notice = notice or scan_error_notice(error_message)
         self._log_error(f"Scan error: {error_message}")
+        self._show_message(self._run_error_notice, "ERROR")
 
     def set_setter_equipment_info(self,info):
         self.setter_equipment_info=info
@@ -1369,12 +1464,23 @@ class Scan(QtWidgets.QWidget):
     def _log_error(self, message: str, *, persist_current_run=True):
         self._append_log_entry(message, level="ERROR", persist_current_run=persist_current_run)
 
+    def _show_message(self, message, level="INFO"):
+        """Show one plain sentence on the message line (visible on every tab)."""
+        self.message_line.show_message(message, level)
+
+    def _notify(self, message, level="WARNING"):
+        """A refusal or notice with no log line of its own: show it on the
+        message line and keep it in the log box (not in the saved run log)."""
+        self._show_message(message, level)
+        self._append_log_entry(message, level=level, persist_current_run=False)
+
     def _start_new_scan_log_session(self):
         self._current_scan_log = []
         self._sync_scan_log_to_info()
         self._run_start_time = _dt.datetime.now()
         self._run_stop_reason = None
         self._run_error_message = None
+        self._run_error_notice = None
         self._stop_intent_logged = False
 
     def _mark_stop_reason(self, reason: str):
@@ -1447,6 +1553,9 @@ class Scan(QtWidgets.QWidget):
         for gp in self.graphing_plots:
             gp.receive_plot_info(plot_setting_info)
         self.sig_info_changed.emit(self.info)
+        hidden = self._hidden_plots_notice()
+        if hidden:
+            self._show_message(hidden, "WARNING")
 
     def set_main_window(self, mainwindow):
         self.main_window = mainwindow
@@ -1507,8 +1616,13 @@ class Scan(QtWidgets.QWidget):
         """Accept a fresh scan and prepare its devices without blocking Qt."""
         if self._shutdown_requested:
             self._start_new_scan_after_stop = False
+            self._notify(self._START_SEALED)
             return False
         if self._scan_state != "idle":
+            self._notify(
+                "Not started: a scan is already in progress in this window. "
+                "Stop it or wait until it ends."
+            )
             return False
 
         self._acquire_runtime_activity_reservation()
@@ -1530,7 +1644,14 @@ class Scan(QtWidgets.QWidget):
             device_ids = self._capture_participating_device_ids()
             self.update_alllevel_setting_array()
             scan_config = {"levels": copy.deepcopy(self.info["levels"])}
-            self._warn_channels_without_scan_limit(scan_config["levels"])
+            unchecked = self._warn_channels_without_scan_limit(scan_config["levels"])
+            if unchecked:
+                self._show_message(
+                    f"No scan range is set for {', '.join(unchecked)}, so the "
+                    "values written there are not range-checked. Set one in the "
+                    "Scan Range window if a limit is needed.",
+                    "WARNING",
+                )
             self._start_boundary_job(
                 lambda: self._prepare_devices(device_ids, scan_config),
                 self._complete_scan_preparation,
@@ -1549,12 +1670,14 @@ class Scan(QtWidgets.QWidget):
     def _warn_channels_without_scan_limit(self, levels):
         """Log once which written channels have no scan limit.  Never raises.
 
-        Warning only: writes are unchanged.  In v2 a scan that writes a
-        channel without a scan limit will refuse to start (ADR 003).
+        Warning only: writes are unchanged and the scan starts as usual.
+        The owner decided on 2026-12-23 that this stays a warning for good;
+        a missing scan limit never refuses a start.
+        Returns the channels without a scan limit.
         """
         check = getattr(self.main_window, "channels_without_scan_limit", None)
         if not callable(check):
-            return
+            return []
         try:
             written = [
                 reference.channel
@@ -1566,12 +1689,13 @@ class Scan(QtWidgets.QWidget):
             self._log_warning(
                 f"[ScanRange] Scan-limit check failed: {type(exc).__name__}: {exc}"
             )
-            return
+            return []
         if missing:
             self._log_warning(
                 f"[ScanRange] No scan limit for {', '.join(missing)}; "
                 "these writes are not range-checked."
             )
+        return missing
 
     def _prepare_devices(self, device_ids, scan_config):
         phase = "device"
@@ -1623,6 +1747,13 @@ class Scan(QtWidgets.QWidget):
                     f"{type(result.restore_error).__name__}: {result.restore_error}"
                 )
             self._fail_preparation(result.error)
+            if result.restore_error is not None:
+                self._show_message(
+                    self._with_run_error(
+                        devices_not_restored_notice(result.restore_error)
+                    ),
+                    "ERROR",
+                )
             return
         if self._shutdown_requested or self._start_cancel_requested:
             self._begin_start_rollback(
@@ -1652,7 +1783,8 @@ class Scan(QtWidgets.QWidget):
     def _fail_preparation(self, error):
         self._last_start_error = error
         self.handle_scan_error(
-            f"Scan preparation failed: {type(error).__name__}: {error}"
+            f"Scan preparation failed: {type(error).__name__}: {error}",
+            notice=start_failure_notice(error),
         )
         self._set_scan_state("idle")
         self._outputs_finalized = True
@@ -1662,8 +1794,18 @@ class Scan(QtWidgets.QWidget):
     def _begin_start_rollback(self, error):
         self._last_start_error = error
         setup_runtime.release_scan_devices(id(self))
+        if self._start_cancel_requested:
+            notice = "Scan start cancelled. Nothing was measured or saved."
+        elif self._shutdown_requested:
+            notice = (
+                "Scan start cancelled because ZMeter is closing. "
+                "Nothing was measured or saved."
+            )
+        else:
+            notice = start_failure_notice(error)
         self.handle_scan_error(
-            f"Scan start failed: {type(error).__name__}: {error}"
+            f"Scan start failed: {type(error).__name__}: {error}",
+            notice=notice,
         )
         self._set_scan_state("finalizing")
         self._start_boundary_job(
@@ -1682,6 +1824,10 @@ class Scan(QtWidgets.QWidget):
                 self._log_error(
                     "Scan start rollback failed: "
                     f"{type(outcome.error).__name__}: {outcome.error}"
+                )
+                self._show_message(
+                    self._with_run_error(devices_not_restored_notice(outcome.error)),
+                    "ERROR",
                 )
         finally:
             self._set_scan_state("idle")
@@ -1726,40 +1872,93 @@ class Scan(QtWidgets.QWidget):
         if force_stop_error is not None:
             raise force_stop_error
 
+    _START_SEALED = "Not started: ZMeter is closing."
+    _RESTART_AFTER_SAVING = (
+        "The last run is still being saved; the scan starts again by itself "
+        "when that is done. Stop cancels this."
+    )
+
     def when_stop_clicked(self):
+        restart_was_waiting = self._start_new_scan_after_stop
         self._start_new_scan_after_stop = False
 
         if self._scan_state == "preparing":
             self._start_cancel_requested = True
             self._mark_stop_reason("user_stop")
             self._log_warning("Stop requested while scan preparation is running.")
+            self._show_message(
+                "Cancelling the scan start; nothing will be measured or saved.",
+                "WARNING",
+            )
             return
 
         # Do nothing when no scan thread is active; this avoids accidental save flows.
         if not self.logic.isRunning():
+            if restart_was_waiting:
+                self._notify("The scan will not start again: the waiting restart is cancelled.")
+            elif self._scan_state == "idle":
+                self._notify("No scan is running in this window, so there is nothing to stop.")
+            else:
+                self._notify("The scan has already ended and is being saved; there is nothing to stop.")
             return
 
         self._mark_stop_reason("user_stop")
         if not self._stop_intent_logged:
             self._log_warning("Stop requested by user.")
             self._stop_intent_logged = True
+        self._show_message(
+            "Stopping after the current step; the data so far will be saved.",
+            "WARNING",
+        )
         self._request_logic_stop()
+
+    def _when_scan_button_clicked(self):
+        """A Scan button was clicked: a start that fails says why on the
+        message line instead of failing without a sign."""
+        was_idle = self._scan_state == "idle"
+        try:
+            self.when_scan_clicked()
+        except Exception as exc:
+            if was_idle:
+                self._log_error(
+                    f"Scan start failed: {type(exc).__name__}: {exc}",
+                    persist_current_run=False,
+                )
+                self._show_message(start_failure_notice(exc), "ERROR")
+                return
+            # The click came during a run: the run was told to stop, but a
+            # device reported a problem with its stop call.
+            self._log_error(f"Stop before restart failed: {type(exc).__name__}: {exc}")
+            self._show_message(
+                "The run is stopping and will be saved, but a device reported a "
+                f"problem when it was told to stop: {exc}. The scan will not start "
+                "again by itself.",
+                "ERROR",
+            )
 
     def when_scan_clicked(self):
         if self._shutdown_requested:
             self._start_new_scan_after_stop = False
+            self._notify(self._START_SEALED)
             return False
 
         if self._scan_state == "preparing":
             self._log_warning("Scan start ignored: device preparation is still running.")
+            self._show_message(
+                "The scan is already starting; this click was ignored. "
+                "Wait, or click Stop to cancel the start.",
+                "WARNING",
+            )
             return False
         if self._scan_state == "finalizing":
             self._start_new_scan_after_stop = True
             self._log_info("Scan restart queued until finalization completes.")
+            self._show_message(self._RESTART_AFTER_SAVING)
             return False
         if self._scan_state == "running" and not self.logic.isRunning():
             self._start_new_scan_after_stop = True
             self._log_info("Scan restart queued while completion is being delivered.")
+            self._show_message(self._RESTART_AFTER_SAVING)
             return False
 
         # If a scan is already running (paused or not), stop it first.
@@ -1771,19 +1970,32 @@ class Scan(QtWidgets.QWidget):
                     "Scan button clicked during active run; requesting stop before restart."
                 )
                 self._stop_intent_logged = True
+            self._show_message(
+                "Scan clicked during a run: this run stops after the current step "
+                "and is saved, then the scan starts again. Click Stop to cancel "
+                "the restart.",
+                "WARNING",
+            )
             self._request_logic_stop()
             self._start_new_scan_after_stop = True
             return False
 
         self._start_new_scan_after_stop = False
+        # A fresh start: the previous notice no longer applies.
+        self.message_line.clear_message()
         return self._start_scan_now()
 
     def when_pause_clicked(self):
         """Pause the running scan thread (no-op if not running)."""
         if not self.logic.isRunning():
+            self._notify("No scan is running in this window, so there is nothing to pause.")
             return
 
         self._log_info("Pause requested.")
+        self._show_message(
+            "Pausing after the current step. The settings stay locked; "
+            "click Resume to go on or Stop to end the scan."
+        )
 
         # Preferred: use ScanLogic pause API if you added it
         if hasattr(self.logic, "request_pause"):
@@ -1795,9 +2007,11 @@ class Scan(QtWidgets.QWidget):
     def when_resume_clicked(self):
         """Resume a paused scan (no-op if not running)."""
         if not self.logic.isRunning():
+            self._notify("No scan is running in this window, so there is nothing to resume.")
             return
 
         self._log_info("Resume requested.")
+        self._show_message("The scan goes on.")
 
         if hasattr(self.logic, "request_resume"):
             self.logic.request_resume()
@@ -1819,6 +2033,38 @@ class Scan(QtWidgets.QWidget):
         self.update_alllevel_setting_array()
         for gp in self.graphing_plots:
             gp.update_plots()
+
+    def _hidden_plots_notice(self):
+        """A sentence when more plots are set than the plot tabs can show."""
+        plots = self.info.get("plots") if isinstance(self.info, dict) else None
+        if not isinstance(plots, dict):
+            return None
+        total = sum(len(plots.get(key) or {}) for key in ("line_plots", "image_plots"))
+        layout = self.PlotsPerPage.currentText()
+        rows, _, columns = layout.partition("x")
+        try:
+            shown = len(self.graphing_plots) * int(rows) * int(columns)
+        except ValueError:
+            return None
+        if total <= shown:
+            return None
+        return (
+            f"Only the first {shown} of {total} plots are shown "
+            f"({len(self.graphing_plots)} tabs of {layout}). "
+            "Choose more plots per page to see the others."
+        )
+
+    def when_update_plots_clicked(self):
+        """Update Plots button: rebuild the plots and say what that hides."""
+        self.update_all_plots()
+        hidden = self._hidden_plots_notice()
+        if hidden:
+            self._show_message(hidden, "WARNING")
+        elif self.logic.isRunning():
+            self._show_message(
+                "Plots rebuilt: points measured before this click are not drawn "
+                "again, but they stay in the data."
+            )
 
     def new_data(self,info):
         """Record a new point in the live plots; the redraw timer draws it."""
@@ -2117,8 +2363,14 @@ class Scan(QtWidgets.QWidget):
                 f"Setting save failed: {type(exc).__name__}: {exc}",
                 persist_current_run=False,
             )
+            self._show_message(
+                f"The setting was not saved to {os.path.basename(fileName)}: {exc}. "
+                "Choose another folder or file name.",
+                "ERROR",
+            )
             return None
         self._log_info(f"Scan setting saved: {fileName}", persist_current_run=False)
+        self._show_message(f"Scan setting saved as {os.path.basename(fileName)}.")
         return fileName
 
     def when_load_clicked(self):
@@ -2140,8 +2392,30 @@ class Scan(QtWidgets.QWidget):
                 f"Load failed: {type(e).__name__}: {e}",
                 persist_current_run=False,
             )
+            self._show_message(load_failure_notice(fileName, e), "ERROR")
             return
-        self.load_info(loaded_info, fileName)
+        # Refuse a file that is not a scan before anything in the window
+        # is replaced.
+        problem = scan_file_problem(loaded_info)
+        if problem:
+            self._notify(
+                f"Cannot load '{os.path.basename(fileName)}': {problem}. "
+                "Nothing in this window was changed.",
+                "ERROR",
+            )
+            return
+        try:
+            self.load_info(loaded_info, fileName)
+        except Exception as e:
+            self._log_error(
+                f"Load failed: {type(e).__name__}: {e}",
+                persist_current_run=False,
+            )
+            self._show_message(
+                f"'{os.path.basename(fileName)}' could not be loaded completely: {e}. "
+                "This window may be incomplete; load the file or another one again.",
+                "ERROR",
+            )
 
     def _show_plots_per_page(self, value):
         """Select the stored plots-per-page layout; keep the current one if unknown."""
@@ -2237,6 +2511,7 @@ class Scan(QtWidgets.QWidget):
         else:
             message = f"Loaded scan JSON: {fileName} (loaded {len(loaded_log_lines)} log lines)."
         self._log_info(message, persist_current_run=False)
+        self._show_message(f"Loaded {os.path.basename(fileName)}.")
         self._log_unresolved_channels(os.path.basename(fileName))
 
     def _log_unresolved_channels(self, source):
@@ -2251,6 +2526,12 @@ class Scan(QtWidgets.QWidget):
         self._log_warning(
             f"{count_text(len(uses), 'unresolved channel')} in {source}:",
             persist_current_run=False,
+        )
+        self._show_message(
+            f"Loaded {source}, but it uses {count_text(len(uses), 'channel')} "
+            "not available on this setup (marked 'unresolved'). "
+            "Choose other channels before scanning.",
+            "WARNING",
         )
         for use in uses:
             self._append_log_entry(
@@ -2435,6 +2716,10 @@ class Scan(QtWidgets.QWidget):
         controller = self._setup_controller()
         if controller is None:
             self.questionnaire_tab.set_busy("Setup capture is not available in this window.")
+            self._show_message(
+                "No questions were made: setup capture is not available in this window.",
+                "WARNING",
+            )
             return
         self.update_alllevel_setting_array()
         plan = copy.deepcopy([setup_questionnaire.summarize_scan(self.info)])
@@ -2548,6 +2833,11 @@ class Scan(QtWidgets.QWidget):
             self.questionnaire_tab.set_save_state(
                 "The scan file is not saved yet. Answers go into it when the scan saves."
             )
+            self._show_message(
+                "Answers not saved separately: the scan file is not saved yet. "
+                "They go into it when the scan saves.",
+                "WARNING",
+            )
             return False
         payload = {
             "format_version": 1,
@@ -2569,6 +2859,7 @@ class Scan(QtWidgets.QWidget):
                     pass
             self._log_error(f"Answer save failed: {type(exc).__name__}: {exc}")
             self.questionnaire_tab.set_save_state(f"Answer save failed: {exc}")
+            self._show_message(f"The answers were not saved: {exc}.", "ERROR")
             return False
         controller = self._setup_controller()
         if controller is not None:
@@ -2621,6 +2912,11 @@ class Scan(QtWidgets.QWidget):
             self._log_info(f"Autosave succeeded: {fileName}")
         except Exception as e:
             self._log_error(f"Autosave failed: {type(e).__name__}: {e}")
+            self._show_message(
+                f"The hourly autosave to {os.path.basename(fileName)} failed: {e}. "
+                "The scan goes on.",
+                "ERROR",
+            )
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
