@@ -20,6 +20,7 @@ from zcore.channels.artificial import (
 )
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService, dependency_phases
+from zcore.channels.skip_count import count_skipped_points
 from zcore.channels.virtual import UndeclaredDependencyError, VirtualProvider
 from zcore.safety import SafetyGate
 from zcore.events import LogEntry
@@ -245,6 +246,47 @@ class ArtificialChannelTests(unittest.TestCase):
         )
         np.testing.assert_allclose(logic.level_data_arrays[1][0], [1.0, 2.0])
         np.testing.assert_allclose(logic.level_data_arrays[0][0], [[0.0, np.nan]] * 2, atol=1e-12)
+
+
+    def test_the_end_report_counts_the_points_the_question_before_the_scan_counted(self):
+        """The points of the artificial pair, which are NaN in the data."""
+        plain = level(["stage_x"], [1.0, 2.0], ["stage_x"])
+        cases = {
+            "both in one level": (
+                {"level0": level([N, E], [[0.0, 1.0, 2.5, 0.5], [0.0, 0.0, 0.0, 2.5]], ["gate1_V"])},
+                2,
+            ),
+            "split over neighbouring levels": (
+                {"level0": level([N], [0.0, 1.5], ["gate1_V"]), "level1": level([E], [0.0, 1.0], [E])},
+                1,
+            ),
+            "split with a plain level between": (
+                {
+                    "level0": level([N], [0.0, 2.5], ["gate1_V"]),
+                    "level1": plain,
+                    "level2": level([E], [0.0, 2.5], [E]),
+                },
+                6,
+            ),
+        }
+        for label, (levels, expected) in cases.items():
+            with self.subTest(label):
+                lab = self.make()
+                (count,) = count_skipped_points(
+                    lab.service,
+                    [
+                        ([setter["channel"] for setter in item["setters"].values()], item["setting_array"])
+                        for item in levels.values()
+                    ],
+                )
+                logic, errors = lab.scan(levels)
+                self.assertEqual(errors, [])
+                self.assertEqual(count.skipped, expected)
+                self.assertEqual(
+                    {name: refused.count for name, refused in logic.refused_points.items()},
+                    {f"{E} and {N}": expected},
+                )
+                self.assertEqual(np.isnan(logic.level_data_arrays[0][0]).sum(), expected)
 
 
 class _Sum:
