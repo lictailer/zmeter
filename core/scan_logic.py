@@ -20,6 +20,7 @@ import datetime
 import time
 import random
 from copy import deepcopy
+from dataclasses import dataclass
 import re
 
 from zcore.channels import ChannelId, UnknownChannelError, WriteSource, WriteStatus
@@ -123,6 +124,17 @@ ScanInfo = {
 AVERAGE_GETTER_REGEX = re.compile(r"^level(\d+)_average_(.+)$")
 
 
+
+@dataclass
+class RefusedPoints:
+    """The refused sweep points of one channel in one scan, with the first
+    refused value and its reason."""
+
+    value: object
+    reason: str
+    count: int = 0
+
+
 class ScanLogic(QtCore.QThread):
     """
     Multi-level scanning logic thread that executes hierarchical parameter sweeps.
@@ -180,6 +192,8 @@ class ScanLogic(QtCore.QThread):
         self.last_auto_hour_triggered = 0
         self.fixed_level_count = 0
         self.array_block_shape = ()
+        self.refused_points = {}
+        self.refused_manual_sets = {}
 
     @staticmethod
     def count_fixed_levels(scan_config):
@@ -244,6 +258,9 @@ class ScanLogic(QtCore.QThread):
         self.level_settle_times = []       # Delay between write and read for each level
         self.level_start_wait_times = []   # One-time extra wait on first successful set per level loop
         self.stop_scan = False             # Flag for graceful scan termination
+        # What the limits refused during this scan, for its log.
+        self.refused_points: dict[str, RefusedPoints] = {}
+        self.refused_manual_sets: dict[tuple, str] = {}
         
         # Extract configuration data for each scanning level
         level_number = len(scan_config['levels'])
@@ -515,7 +532,7 @@ class ScanLogic(QtCore.QThread):
                 if self._pause_gate() or self.received_stop:
                     return
                 try:
-                    self.channels.write(key, value, WriteSource.SCAN)
+                    self._manual_set(key, value)
                 except Exception as exc:
                     self._raise_scan_io_error(
                         operation="manual_before",
@@ -539,15 +556,17 @@ class ScanLogic(QtCore.QThread):
             if self._pause_gate() or self.received_stop:
                 return
 
-            # ADR 006 section 8: a point is skipped when the artificial
-            # channel refused its target (from the write results), or when a
-            # scan range refused a write (the flag, consumed here).
+            # ADR 006 section 8: the readouts of a point are NaN when one of
+            # its writes was refused. A target the artificial channel itself
+            # refused also skips the lower levels.
+            self._count_refused(current_level, results)
             skip_by_artificial = any(result.refused_by_virtual for result in results)
             if pair_incomplete and not skip_by_artificial:
                 pair_incomplete = not self._writes_coupled_channel(results)
             skip_by_artificial = skip_by_artificial or pair_incomplete
-            skip_by_global_limit = self.channels.consume_scan_limit_refusal()
-            skip_current_point = bool(skip_by_artificial or skip_by_global_limit)
+            skip_current_point = skip_by_artificial or any(
+                result.refused for result in results
+            )
 
             if (not skip_current_point) and (not first_success_wait_done) and start_wait_time > 0:
                 time.sleep(start_wait_time)
@@ -650,7 +669,7 @@ class ScanLogic(QtCore.QThread):
                 if self._pause_gate() or self.received_stop:
                     return
                 try:
-                    self.channels.write(key, value, WriteSource.SCAN)
+                    self._manual_set(key, value)
                 except Exception as exc:
                     self._raise_scan_io_error(
                         operation="manual_after",
@@ -661,6 +680,27 @@ class ScanLogic(QtCore.QThread):
                     )
 
         self.current_target_indices[current_level] = 0
+
+    def _manual_set(self, channel, value):
+        """One "manual set before/after" write. A refused one changes no
+        readout, so it is kept for the report at the end of the scan."""
+        result = self.channels.write(channel, value, WriteSource.SCAN)
+        if result.refused:
+            self.refused_manual_sets.setdefault((channel, value), result.reason)
+
+    def _count_refused(self, level_index, results):
+        """Count the refused writes of one point for the report at the end of
+        the scan. A target of the artificial pair that the level below still
+        completes is not final, so the points below count instead."""
+        for result in results:
+            if not result.refused:
+                continue
+            if result.refused_by_virtual and self._lower_level_completes_artificial_pair(level_index):
+                continue
+            refused = self.refused_points.setdefault(
+                result.channel, RefusedPoints(value=result.value, reason=result.reason)
+            )
+            refused.count += 1
 
     def _lower_level_completes_artificial_pair(self, current_level):
         """True when this level writes one channel of the artificial pair and
@@ -927,7 +967,7 @@ class ScanLogic(QtCore.QThread):
         terminal_error = None
         try:
             # Start recursive scanning from the outermost level
-            self.channels.reset_scan_refusals()
+            self.channels.scan_boundary()
             ScanLogic.take_setup_snapshot(self, "start")
             self.looping(self.max_level)
         except Exception as exc:
@@ -937,8 +977,8 @@ class ScanLogic(QtCore.QThread):
         finally:
             # Ensure proper cleanup regardless of how scan ends
             self.reset_flags()
-            self.channels.reset_scan_refusals()
-            
+            self.channels.scan_boundary()
+
             # Read the end snapshot while participating devices are still paused;
             # the Scan terminal-result handler restores them afterwards.
             ScanLogic.take_setup_snapshot(self, "end")

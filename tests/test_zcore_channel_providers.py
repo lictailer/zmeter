@@ -133,42 +133,33 @@ class ServiceWithRunnerTests(unittest.TestCase):
         self.assertEqual(calls, [("dev_x", 1.0)])
         self.assertEqual(service.record.latest_write("sim_channel_A").value, 0.5)
 
-    def test_device_limit_refusal_of_a_sweep_point_is_a_refused_result(self):
+    def test_value_outside_the_device_limit_never_reaches_the_runner(self):
+        runner = FakeRunner()
+        service, _calls = service_with(runner)
+        for source in WriteSource:
+            with self.subTest(source=source):
+                result = service.write("sim_channel_A", 20.0, source)
+                self.assertIs(result.status, WriteStatus.REFUSED)
+                self.assertEqual(
+                    result.reason, "outside device limit: 20.0 not in [-10.0, 10.0] V"
+                )
+        self.assertEqual(runner.submitted, [])
+        self.assertIsNone(service.record.latest_write("sim_channel_A"))
+
+    def test_limit_rejection_of_the_runner_behind_the_gate_is_a_refused_result(self):
         runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
         service, _calls = service_with(runner)
-        result = service.write(ChannelId("sim", "channel_A"), 20.0, scan_point=True)
-        self.assertIs(result.status, WriteStatus.REFUSED)
-        self.assertEqual(result.reason, LIMIT_REASON)
-        self.assertTrue(service.consume_scan_limit_refusal())
+        for scan_point in (True, False):
+            result = service.write(ChannelId("sim", "channel_A"), 5.0, scan_point=scan_point)
+            self.assertIs(result.status, WriteStatus.REFUSED)
+            self.assertEqual(result.reason, LIMIT_REASON)
         self.assertIsNone(service.record.latest_write("sim_channel_A"))
 
     def test_other_device_refusals_still_raise(self):
-        runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
-        service, _calls = service_with(runner)
-        # Not a sweep point (write_info, a queue or router write): an error, as before.
-        with self.assertRaises(DeviceOperationError):
-            service.write("sim_channel_A", 20.0, WriteSource.QUEUE)
-        self.assertFalse(service.consume_scan_limit_refusal())
         invalid = FakeRunner(answer=lambda operation: Result.failed("invalid value: 'x' is not a number"))
         service, _calls = service_with(invalid)
         with self.assertRaises(DeviceOperationError):
-            service.write(ChannelId("sim", "channel_A"), "x", scan_point=True)
-
-
-    def test_device_rejection_inside_a_compound_write_stays_an_error(self):
-        # Shift Compensation writes its physical channels with write_info
-        # (not a sweep point); a rejection there must not become a refused
-        # compensated sweep point.
-        runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
-        service, _calls = service_with(runner)
-
-        def compensated(value):
-            service.write("sim_channel_A", value)  # the inner write, as write_info
-
-        service._provider._setters()["compensated_target"] = {"sim_channel_A": compensated}
-        with self.assertRaises(DeviceOperationError):
-            service.write(ChannelId("compensated_target", "sim_channel_A"), 20.0, scan_point=True)
-        self.assertFalse(service.consume_scan_limit_refusal())
+            service.write(ChannelId("sim", "channel_A"), 5.0, scan_point=True)
 
     def test_guard_wraps_every_runner_call(self):
         runner = FakeRunner(answer=lambda operation: Result.ok(1.0))

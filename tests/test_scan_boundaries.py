@@ -43,6 +43,9 @@ class _ProbeLogic:
         self.level_setters = []
         self.level_getters = []
         self.participating_device_ids = ()
+        self.channels = None
+        self.refused_points = {}
+        self.refused_manual_sets = {}
 
     def reset_flags(self):
         return None

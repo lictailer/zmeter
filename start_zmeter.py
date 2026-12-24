@@ -23,6 +23,8 @@ from zui import watchdog_timer
 REPOSITORY_ROOT = Path(__file__).resolve().parent
 # The watchdog's log (zcore/watchdog.py); ``data/`` is not under version control.
 WATCHDOG_LOG_DIR = REPOSITORY_ROOT / "data" / "watchdog"
+# The write audit log (zcore/safety.py), next to it.
+WRITE_LOG_DIR = REPOSITORY_ROOT / "data" / "write_log"
 # The workbook of the old start: offered for import on a first start, and
 # still started with ``--profile device_config.xlsx`` until phase 2 call 5.
 DEFAULT_PROFILE_PATH = REPOSITORY_ROOT / "device_config.xlsx"
@@ -184,6 +186,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
                     device_session=start.session,
                     device_channels=start.channel_info,
                     device_config_path=start.working_path,
+                    write_log_dir=WRITE_LOG_DIR,
                 )
                 main_window.setWindowTitle("Main Window")
                 main_window.show()
@@ -304,6 +307,7 @@ def main(argv=None):
             ),
             device_manager=device_manager,
             startup_report=startup_report,
+            write_log_dir=WRITE_LOG_DIR,
         )
         window.setWindowTitle("Main Window")
         _report_system_or_stderr(window, "WARNING", WORKBOOK_START_REMOVAL)

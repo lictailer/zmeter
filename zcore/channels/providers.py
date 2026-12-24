@@ -30,6 +30,12 @@ from .specs import Access, ChannelKind, ChannelSpec, Origin
 CallableMaps = Mapping[str, Mapping[str, Callable[..., Any]]]
 
 
+def _access(writable: bool, readable: bool) -> Access:
+    if writable:
+        return Access.READ_WRITE if readable else Access.WRITE
+    return Access.READ
+
+
 class LegacyProvider:
     """Today's reflected callables: ``{device: {channel: callable}}`` maps for
     the setters and the getters.
@@ -78,23 +84,24 @@ class LegacyProvider:
     def read(self, device: str, name: str, full: str):
         return _callable(self._getters(), device, name, full)()
 
+    def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
+        """A legacy spec: access from the maps, no unit, no limits."""
+        writable = name in self._setters().get(device, {})
+        readable = name in self._getters().get(device, {})
+        if not (writable or readable):
+            raise missing_channel_error(device, name, full or f"{device}_{name}")
+        return ChannelSpec(
+            ChannelId(device, name), access=_access(writable, readable), origin=Origin.LEGACY
+        )
+
     def specs(self) -> tuple[ChannelSpec, ...]:
-        """One legacy spec per channel: access from the maps, no unit, no
-        limits."""
+        """One spec per channel."""
         setters, getters = self._setters(), self._getters()
-        specs = []
-        for device in self.devices():
-            writable = setters.get(device, {})
-            readable = getters.get(device, {})
-            for name in dict.fromkeys([*writable, *readable]):
-                if name in writable and name in readable:
-                    access = Access.READ_WRITE
-                elif name in writable:
-                    access = Access.WRITE
-                else:
-                    access = Access.READ
-                specs.append(ChannelSpec(ChannelId(device, name), access=access, origin=Origin.LEGACY))
-        return tuple(specs)
+        return tuple(
+            self.spec(device, name)
+            for device in self.devices()
+            for name in dict.fromkeys([*setters.get(device, {}), *getters.get(device, {})])
+        )
 
 
 RUNNER_SOURCES = {
@@ -125,8 +132,8 @@ class RunnerProvider:
     facade does. A
     result other than ok raises ``DeviceOperationError``; a write that a scan
     Stop halted (cancelled while the Runner is halted) is not an error, as in
-    the facade. The channel service turns a device-limit rejection of a sweep
-    point into a refused ``WriteResult``.
+    the facade. The channel service turns a device-limit rejection into a
+    refused ``WriteResult``.
     """
 
     origin = Origin.PHYSICAL
@@ -174,44 +181,46 @@ class RunnerProvider:
             raise DeviceOperationError(runner.name, operation.describe(), result)
         return result.value
 
+    def submit_panel_write(self, device: str, operation):
+        """Submit a ``set`` operation of ``device``'s own panel and return the
+        Runner's future at once. Panel-only parameters are allowed here."""
+        return self._runners()[device].submit(operation)
+
+    def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
+        """The spec from the device's declaration: unit, device limit, access,
+        scalar or array. Panel-only parameters have one too (a panel writes
+        them)."""
+        declared = type(self._runners()[device].device).spec()
+        channel = ChannelId(device, name)
+        array = declared.arrays.get(name)
+        if array is not None:
+            return ChannelSpec(
+                channel,
+                kind=ChannelKind.ARRAY,
+                access=Access.READ,
+                unit=array.unit or None,
+                origin=self.origin,
+            )
+        parameter = declared.parameters.get(name)
+        writable = name in declared.controls
+        readable = name in declared.readouts or name in declared.snapshot
+        if not (writable or readable or parameter is not None or name in declared.triggers):
+            raise missing_channel_error(device, name, full or channel.full)
+        return ChannelSpec(
+            channel,
+            access=_access(writable, readable),
+            unit=getattr(parameter, "unit", None) or None,
+            limits=_numeric_limits(getattr(parameter, "limits", None)),
+            origin=self.origin,
+        )
+
     def specs(self) -> tuple[ChannelSpec, ...]:
-        """Specs from each device's declaration: unit, device limit, access,
-        scalar or array."""
+        """The specs of the channels scans can use."""
         specs = []
         for device, runner in self._runners().items():
-            spec = type(runner.device).spec()
-            writable = set(spec.controls)
-            readable = [*spec.readouts, *(n for n in spec.snapshot if n not in spec.readouts)]
-            names = list(dict.fromkeys([*spec.controls, *readable, *spec.arrays]))
-            for name in names:
-                array = spec.arrays.get(name)
-                if array is not None:
-                    specs.append(
-                        ChannelSpec(
-                            ChannelId(device, name),
-                            kind=ChannelKind.ARRAY,
-                            access=Access.READ,
-                            unit=array.unit or None,
-                            origin=self.origin,
-                        )
-                    )
-                    continue
-                if name in writable and name in readable:
-                    access = Access.READ_WRITE
-                elif name in writable:
-                    access = Access.WRITE
-                else:
-                    access = Access.READ
-                parameter = spec.parameters.get(name)
-                specs.append(
-                    ChannelSpec(
-                        ChannelId(device, name),
-                        access=access,
-                        unit=getattr(parameter, "unit", None) or None,
-                        limits=_numeric_limits(getattr(parameter, "limits", None)),
-                        origin=self.origin,
-                    )
-                )
+            declared = type(runner.device).spec()
+            names = [*declared.controls, *declared.readouts, *declared.snapshot, *declared.arrays]
+            specs.extend(self.spec(device, name) for name in dict.fromkeys(names))
         return tuple(specs)
 
 

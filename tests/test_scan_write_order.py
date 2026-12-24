@@ -352,10 +352,11 @@ class WriteOrderCases(unittest.TestCase):
             },
         )
 
-    def test_refused_write_before_a_level_marks_its_first_point_nan(self):
-        """Pins a quirk (ADR 006 section 8, consequence 1): a refused write
-        before a level makes the first point of that level NaN, although that
-        point's own writes passed."""
+    def test_refused_write_before_a_level_leaves_its_points_alone(self):
+        """A refused write before a level changes no readout: only a refused
+        write of the point itself makes it NaN. (Until phase 2 PR 16 the first
+        point of the level was NaN: ADR 006 section 8, consequence 1.) The
+        scan log names the refused manual set."""
         self.check(
             "refused_manual_set",
             {

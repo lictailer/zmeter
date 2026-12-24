@@ -3,6 +3,7 @@ import sys
 import copy
 import time
 import math
+import re
 import datetime as _dt
 import traceback
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from .channel_check import (
 from .queue_files import read_queue, save_queue
 from .nested_menu import NestedMenu
 from .queue_model import LiveQueueModel, QueueItemState
+from .scan_messages import ask_run_anyway
 from .setup_capture.queue_session import QueueQuestionnaireSession
 from .slack_notify import SLACK_NOTIFICATION_CHANNEL
 
@@ -77,6 +79,13 @@ def manual_set_refusal_text(value, status, reason=""):
 
     reason = str(reason or "")
     detail = reason.partition(": ")[2].strip()
+    behind = re.fullmatch(r"(?P<detail>.*) \(channel '(?P<channel>[^']*)', value (?P<value>.*)\)", detail)
+    if behind:
+        # An artificial or compensated channel: a channel it writes refused.
+        why = manual_set_refusal_text(
+            behind["value"], status, f"{reason.partition(': ')[0]}: {behind['detail']}"
+        )
+        return f"channel {behind['channel']}: {why}"
     if reason.startswith(OUTSIDE_SCAN_LIMIT):
         allowed = detail[detail.find("[") :] if "[" in detail else ""
         return f"value {value!r} is outside its scan range {allowed}".rstrip()
@@ -1733,6 +1742,10 @@ class ScanList(QtWidgets.QWidget):
                 + "\n".join(line.strip() for line in problems),
             )
             return
+        skipped = self._queue_skipped_point_lines()
+        if skipped and not ask_run_anyway(self, "Queue points outside limits", skipped):
+            self._log_info("Queue not started: cancelled.")
+            return
 
         reservation = None
         reserve = getattr(self.main_window, "reserve_runtime_activity", None)
@@ -1816,6 +1829,16 @@ class ScanList(QtWidgets.QWidget):
             for place, problem in level_problems(payload["scan"]):
                 problems.append(f'  #{position} "{name}" {place}: {problem}')
         return problems
+
+    def _queue_skipped_point_lines(self):
+        """The points outside a limit of every pending scan, for the one
+        question at the start of a queue. Nothing is asked while it runs."""
+        return [
+            f'#{position} "{entry.item.scan.lineEdit.text() or entry.item.name}": {line}'
+            for position, entry in enumerate(self.queue_model.ordered_queue_entries(), start=1)
+            if entry.state is QueueItemState.PENDING and isinstance(entry.item, ScanItem)
+            for line in entry.item.scan.skipped_point_lines()
+        ]
 
     def _prepare_queue_questionnaire(self):
         """Mark queued scans before the first one starts (queue box wins)."""

@@ -31,7 +31,8 @@ Code and tests remain authoritative for what the current application does.
 | `write_info` return value, skip flags | write result, `WriteResult` | Outcome of one write: written, skipped (NaN), refused (with a reason), incomplete or aborted |
 | (new term) | provider | What the channel service reaches a device's channels through: legacy (reflected callables), Runner (declarative devices) or virtual |
 | `default_*` channels | system device | The built-in device `default` with `wait`, `count` and `slack_notification` |
-| (new term) | write source | Who asked for a write: `scan`, `queue`, `router`, `panel` or `bench` |
+| (new term) | safety gate, `SafetyGate` | The one check before every write through the channel service: finite value, device limit, scan range |
+| (new term) | write source | Who asked for a write: `scan`, `queue`, `router`, `window`, `panel` or `bench` |
 | (new term) | identity | The short text a device's `identify()` returns at connect, for example the `*IDN?` answer |
 
 ## General rules

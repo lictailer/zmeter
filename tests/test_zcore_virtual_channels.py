@@ -20,6 +20,7 @@ from zcore.channels.artificial import (
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService, dependency_phases
 from zcore.channels.virtual import UndeclaredDependencyError, VirtualProvider
+from zcore.safety import SafetyGate
 from zcore.events import LogEntry
 
 
@@ -40,7 +41,7 @@ class Lab:
             getters[device][name] = lambda full=full: self._read(full)
         self.service = ChannelService(
             LegacyProvider(lambda: setters, lambda: getters),
-            scan_limits=lambda: scan_limits or {},
+            gate=SafetyGate(lambda: scan_limits or {}),
         )
 
     def _write(self, full, value):
