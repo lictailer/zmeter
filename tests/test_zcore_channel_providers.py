@@ -8,7 +8,9 @@ import unittest
 from concurrent.futures import Future
 
 from devices.sim_device.sim_device import SimDevice
+from tests.fake_channel_service import FakeArtificialPair
 from zcore.channels import Access, ChannelId, ChannelKind, Origin, WriteSource, WriteStatus
+from zcore.channels.artificial import artificial_provider
 from zcore.channels.providers import LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelIOError, ChannelService
 from zcore.channels.system import COUNT_PAUSE_S, SystemDevice
@@ -67,7 +69,7 @@ class RunnerProviderTests(unittest.TestCase):
             (WriteSource.ROUTER, Source.ROUTER),
             (WriteSource.PANEL, Source.PANEL),
         ):
-            self.assertTrue(provider.write("sim", "channel_A", 0.5, "sim_channel_A", source))
+            provider.write("sim", "channel_A", 0.5, "sim_channel_A", source)
             operation, priority = runner.submitted[-1]
             self.assertIs(operation.kind, Kind.SET)
             self.assertEqual((operation.name, operation.value), ("channel_A", 0.5))
@@ -91,7 +93,7 @@ class RunnerProviderTests(unittest.TestCase):
         with self.assertRaises(DeviceOperationError):
             provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A")
         runner.halted = True
-        self.assertTrue(provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A"))
+        provider.write("sim", "ramp_channel_A", 1.0, "sim_ramp_channel_A")  # no error
 
     def test_names_outside_the_scan_catalog_keep_the_old_error(self):
         runner = FakeRunner()
@@ -131,42 +133,33 @@ class ServiceWithRunnerTests(unittest.TestCase):
         self.assertEqual(calls, [("dev_x", 1.0)])
         self.assertEqual(service.record.latest_write("sim_channel_A").value, 0.5)
 
-    def test_device_limit_refusal_of_a_sweep_point_is_a_refused_result(self):
+    def test_value_outside_the_device_limit_never_reaches_the_runner(self):
+        runner = FakeRunner()
+        service, _calls = service_with(runner)
+        for source in WriteSource:
+            with self.subTest(source=source):
+                result = service.write("sim_channel_A", 20.0, source)
+                self.assertIs(result.status, WriteStatus.REFUSED)
+                self.assertEqual(
+                    result.reason, "outside device limit: 20.0 not in [-10.0, 10.0] V"
+                )
+        self.assertEqual(runner.submitted, [])
+        self.assertIsNone(service.record.latest_write("sim_channel_A"))
+
+    def test_limit_rejection_of_the_runner_behind_the_gate_is_a_refused_result(self):
         runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
         service, _calls = service_with(runner)
-        result = service.write(ChannelId("sim", "channel_A"), 20.0, scan_point=True)
-        self.assertIs(result.status, WriteStatus.REFUSED)
-        self.assertEqual(result.reason, LIMIT_REASON)
-        self.assertTrue(service.consume_scan_limit_refusal())
+        for scan_point in (True, False):
+            result = service.write(ChannelId("sim", "channel_A"), 5.0, scan_point=scan_point)
+            self.assertIs(result.status, WriteStatus.REFUSED)
+            self.assertEqual(result.reason, LIMIT_REASON)
         self.assertIsNone(service.record.latest_write("sim_channel_A"))
 
     def test_other_device_refusals_still_raise(self):
-        runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
-        service, _calls = service_with(runner)
-        # Not a sweep point (write_info, a queue or router write): an error, as before.
-        with self.assertRaises(DeviceOperationError):
-            service.write("sim_channel_A", 20.0, WriteSource.QUEUE)
-        self.assertFalse(service.consume_scan_limit_refusal())
         invalid = FakeRunner(answer=lambda operation: Result.failed("invalid value: 'x' is not a number"))
         service, _calls = service_with(invalid)
         with self.assertRaises(DeviceOperationError):
-            service.write(ChannelId("sim", "channel_A"), "x", scan_point=True)
-
-
-    def test_device_rejection_inside_a_compound_write_stays_an_error(self):
-        # Shift Compensation writes its physical channels with write_info
-        # (not a sweep point); a rejection there must not become a refused
-        # compensated sweep point.
-        runner = FakeRunner(answer=lambda operation: Result.failed(LIMIT_REASON))
-        service, _calls = service_with(runner)
-
-        def compensated(value):
-            service.write("sim_channel_A", value)  # the inner write, as write_info
-
-        service._provider._setters()["compensated_target"] = {"sim_channel_A": compensated}
-        with self.assertRaises(DeviceOperationError):
-            service.write(ChannelId("compensated_target", "sim_channel_A"), 20.0, scan_point=True)
-        self.assertFalse(service.consume_scan_limit_refusal())
+            service.write(ChannelId("sim", "channel_A"), 5.0, scan_point=True)
 
     def test_guard_wraps_every_runner_call(self):
         runner = FakeRunner(answer=lambda operation: Result.ok(1.0))
@@ -190,25 +183,6 @@ class ServiceWithRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             refused.write("sim", "channel_A", 0.5, "sim_channel_A")
         self.assertEqual(len(runner.submitted), before)
-
-
-class ArtificialProviderNameTests(unittest.TestCase):
-    def test_names_that_are_not_artificial_channels_keep_the_old_error(self):
-        from zcore.channels.providers import ArtificialScanProvider
-
-        class Logic:
-            artificial_channels = ("n", "E")
-
-            def set_channel_value(self, name, value, is_scan_write=False):
-                raise AssertionError("not reached")
-
-            read_channel_value = set_channel_value
-
-        provider = ArtificialScanProvider(Logic())
-        with self.assertRaisesRegex(KeyError, "Variable 'nidaq_AO0' not found in equipment 'artificial_channel'"):
-            provider.write_point("nidaq_AO0", 1.0, WriteSource.SCAN)
-        with self.assertRaisesRegex(KeyError, "Variable 'x' not found in equipment 'artificial_channel'"):
-            provider.read_point("x")
 
 
 class SystemDeviceTests(unittest.TestCase):
@@ -301,24 +275,18 @@ class GroupedCallTests(unittest.TestCase):
         self.assertIs(service._pool, pool)
         service.close()
 
-    def test_channels_of_one_device_in_order_and_later_phases_after(self):
+    def test_channels_of_one_device_run_in_order(self):
         devices = _Devices()
         service = devices.service()
-        service.write_many(
-            {"c": {"c_x": 0.0}, "a": {"a_y": 1.0, "a_x": 2.0}, "b": {"b_x": 3.0}},
-            later_phases=(("c",), ("b",)),
-        )
-        channels = [channel for _event, channel, _name in devices.events]
-        self.assertLess(channels.index("a_y"), channels.index("a_x"))
-        self.assertEqual(channels[-2:], ["c_x", "b_x"])
+        service.write_many({"a": {"a_y": 1.0, "a_x": 2.0}})
+        self.assertEqual([channel for _event, channel, _name in devices.events], ["a_y", "a_x"])
         service.close()
 
-    def test_read_many_merges_values_and_runs_later_phase_after(self):
+    def test_read_many_merges_the_values_of_every_device(self):
         devices = _Devices()
         service = devices.service()
-        values = service.read_many({"b": ["b_x"], "a": ["a_y", "a_x"]}, later_phases=(("b",),))
+        values = service.read_many({"b": ["b_x"], "a": ["a_y", "a_x"]})
         self.assertEqual(values, {"b_x": "b_x", "a_y": "a_y", "a_x": "a_x"})
-        self.assertEqual([channel for _event, channel, _name in devices.events], ["a_y", "a_x", "b_x"])
         service.close()
 
     def test_first_error_in_submission_order_after_the_phase_finishes(self):
@@ -359,16 +327,9 @@ class GroupedCallTests(unittest.TestCase):
     def test_aborted_write_stops_the_rest_of_its_device(self):
         devices = _Devices()
         service = devices.service()
-
-        class Abort:
-            device = "artificial_channel"
-
-            def write_point(self, name, value, source):
-                return __import__("zcore.channels", fromlist=["WriteResult"]).WriteResult.aborted(
-                    f"artificial_channel_{name}", value, "stopped", source
-                )
-
-        service._artificial = Abort()
+        pair = FakeArtificialPair()
+        pair.answer = {"aborted": True}
+        service.add_provider(artificial_provider(pair))
         results = service.write_many(
             {
                 "artificial_channel": {

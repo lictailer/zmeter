@@ -1,8 +1,7 @@
 """Last-value record of channels written or read through the channel service.
 
-The channel service records every successful write and read it runs for the
-main window's ``write_info`` and ``read_info`` and for the scan engine, and
-the scan engine records the start/end setup snapshots (moved here from
+The channel service records every successful write and read, and the scan
+engine records the start/end setup snapshots (moved here from
 ``core/channel_value_record.py`` in phase 2 PR 11, ADR 006). Values set
 from a device's own panel are not seen, so the record is a reference, not a
 guarantee.

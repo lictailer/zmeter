@@ -17,7 +17,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
-from core.device_management.manager import DeviceManager, DeviceManagerError, DeviceManagerLoadError
+from core.device_management.manager import (
+    DeviceManager,
+    DeviceManagerError,
+    DeviceManagerLoadError,
+    DeviceMutationBusyError,
+)
 from core.device_management.models import DriverConfigSpec
 from core.device_management.registry import DriverRegistration, DriverRegistry, build_default_registry
 from core.device_management.session_host import ManagerSessionHost, device_config_for, runner_of
@@ -377,14 +382,24 @@ class ManagerRulesTests(HostTestCase):
         with self.assertRaises(DeviceManagerError):
             self.manager.build_device(self.config("a"))
 
-    def test_build_and_terminate_are_refused_after_freeze(self):
+    def test_after_freeze_devices_are_only_added_while_idle(self):
         self.manager.build_device(self.config("a"))
         self.manager.freeze()
         self.assertTrue(self.manager.frozen)
         with self.assertRaises(DeviceManagerError):
-            self.manager.build_device(self.config("b"))
-        with self.assertRaises(DeviceManagerError):
             self.manager.terminate_device("a")
+        with mock.patch.object(self.manager, "_manager_idle_blockers_locked", return_value=("scan running",)):
+            with self.assertRaises(DeviceMutationBusyError):
+                self.manager.build_device(self.config("b"))
+            with self.assertRaises(DeviceMutationBusyError):
+                self.manager.set_scan_filters("a", (), None)
+        generation = self.manager.snapshot().records[0].generation
+        self.manager.build_device(self.config("b"))
+        self.assertEqual([r.device_id for r in self.manager.snapshot().records], ["a", "b"])
+        # Calls bound before keep working.
+        self.assertEqual({r.generation for r in self.manager.snapshot().records}, {generation})
+        self.manager.terminate_device("b", undo_build=True)
+        self.assertEqual([r.device_id for r in self.manager.snapshot().records], ["a"])
         self.assertIs(self.manager.connect_device("a"), True)
         self.manager.disconnect_device("a")
 

@@ -43,6 +43,9 @@ class _ProbeLogic:
         self.level_setters = []
         self.level_getters = []
         self.participating_device_ids = ()
+        self.channels = None
+        self.refused_points = {}
+        self.refused_manual_sets = {}
 
     def reset_flags(self):
         return None
@@ -201,7 +204,9 @@ class ScanBoundaryTests(unittest.TestCase):
             checked.append(list(channels))
             return [channel for channel in channels if channel == "keithley_0_voltage"]
 
-        self.main_window.channels_without_scan_limit = channels_without_scan_limit
+        self.main_window.channel_service = SimpleNamespace(
+            channels_without_scan_limit=channels_without_scan_limit
+        )
         log_at_prepare = []
         self.main_window.stop_callback = lambda _ids: log_at_prepare.append(
             list(self.scan.info["scan_log"])

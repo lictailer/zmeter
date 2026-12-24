@@ -25,25 +25,30 @@ def fake_main_window(data_folder="C:/data/run"):
         SimpleNamespace(device_id="Keithley_bg", driver_id="keithley24xx", state=DeviceState.CONNECTED),
         SimpleNamespace(device_id="montana2_0", driver_id="montana2", state=DeviceState.DISCONNECTED),
     )
+    controls = {
+        "SR860_0": ["ampl", "frequency"],
+        "Keithley_bg": ["V"],
+        "default": ["wait", "count"],
+        "artificial_channel": [],
+    }
+    readouts = {
+        "SR860_0": ["X", "Y"],
+        "Keithley_bg": ["V", "I"],
+        "default": [],
+        "artificial_channel": [],
+    }
+    limits = {
+        ("Keithley_bg", "V"): (-5.0, 5.0),
+        ("SR860_0", "ampl"): (0.0, float("inf")),
+        ("SR860_0", "frequency"): (float("-inf"), float("inf")),
+    }
     return SimpleNamespace(
-        _applied_device_snapshot=SimpleNamespace(profile_name="device_config.xlsx", records=records),
-        setter_equipment_info={
-            "SR860_0": ["ampl", "frequency"],
-            "Keithley_bg": ["V"],
-            "default": ["wait", "count"],
-            "artificial_channel": [],
-        },
-        getter_equipment_info={
-            "SR860_0": ["X", "Y"],
-            "Keithley_bg": ["V", "I"],
-            "default": [],
-            "artificial_channel": [],
-        },
-        active_scan_range_limits={
-            ("Keithley_bg", "V"): (-5.0, 5.0),
-            ("SR860_0", "ampl"): (0.0, float("inf")),
-            ("SR860_0", "frequency"): (float("-inf"), float("inf")),
-        },
+        channels=SimpleNamespace(
+            devices=SimpleNamespace(profile_name="device_config.xlsx", records=records),
+            catalog=SimpleNamespace(active_scan_range_limits=limits),
+            control_channels=lambda: controls,
+            readout_channels=lambda: readouts,
+        ),
         save_info_path=SimpleNamespace(toPlainText=lambda: data_folder),
     )
 
@@ -83,8 +88,8 @@ class SystemExportTests(unittest.TestCase):
         text = system_export.export_markdown(system_export.system_info(main_window), {}, [], "")
         self.assertNotIn("| compensated_source |", text)
 
-        main_window.setter_equipment_info["compensated_source"] = ["k10cr1_0_angle"]
-        main_window.setter_equipment_info["compensated_target"] = ["ni6423_AO0"]
+        main_window.channels.control_channels()["compensated_source"] = ["k10cr1_0_angle"]
+        main_window.channels.control_channels()["compensated_target"] = ["ni6423_AO0"]
         info = system_export.system_info(main_window)
         text = system_export.export_markdown(info, {}, [], "")
 

@@ -425,9 +425,11 @@ class ScanWindowMessageTests(unittest.TestCase):
         self.assertEqual(self.scan.info["scan_log"], [])
 
     def test_channels_without_a_scan_range_are_named_at_start(self):
-        self.main_window.channels_without_scan_limit = lambda channels: [
-            channel for channel in channels if channel == "nidaq_0_AO1"
-        ]
+        self.main_window.channel_service = SimpleNamespace(
+            channels_without_scan_limit=lambda channels: [
+                channel for channel in channels if channel == "nidaq_0_AO1"
+            ]
+        )
 
         self.assertTrue(self.scan.when_scan_clicked())
         self._wait_until(lambda: self.logic.started)

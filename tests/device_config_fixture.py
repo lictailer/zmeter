@@ -81,7 +81,6 @@ def create_main_window(start, save_path, *, info=None, **options):
         backup_main_path=None,
         device_manager=start.manager,
         device_session=start.session,
-        device_channels=start.channel_info,
         device_config_path=start.working_path,
         **options,
     )

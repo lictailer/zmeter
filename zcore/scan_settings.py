@@ -6,12 +6,13 @@ values on a ``DeviceEntry``:
 
 * ``scan_channels``: the channels ticked "Use in scans". ``None`` for a kind
   means every channel of that kind is used, so a file stays short and a
-  channel added to a driver later is used too. The ticks are fixed after
-  Enter ZMeter (the main window's channel lists are built once).
+  channel added to a driver later is used too.
 * ``scan_ranges``: the scan range of a control channel, ``[low, high]`` with
   ``null`` for an open bound. An empty scan range (or an open bound) means
-  the default range, which is the driver's maximum range. Scan ranges may be
-  changed in the main window too, but not while a scan or the queue runs.
+  the default range, which is the driver's maximum range.
+
+After Enter ZMeter both may change too, but not while a scan or the queue
+runs (``Session.set_scan_settings``).
 
 The maximum range is declared by the driver: a declarative device's
 ``Parameter(limits=...)`` (``unlimited("reason")`` declares that there is
@@ -209,6 +210,27 @@ def scan_limits(entry: DeviceEntry, channels: DeviceChannels) -> dict[tuple[str,
         if bounds is not None:
             limits[(entry.name, channel.name)] = bounds
     return limits
+
+
+def wider_than_device(entry: DeviceEntry, channels: DeviceChannels) -> list[str]:
+    """One line for each stored scan range that reaches beyond the driver's
+    maximum range (a hand-edited file, or a driver whose range changed). Both
+    limits are checked at every write, so the narrower one applies."""
+    lines = []
+    for channel in channels.controls:
+        scan_range = entry.scan_ranges.get(channel.name)
+        if scan_range is None or channel.max_range is None:
+            continue
+        low, high = channel.max_range
+        if any(
+            value is not None and not low <= value <= high
+            for value in (scan_range.low, scan_range.high)
+        ):
+            lines.append(
+                f"The scan range of {entry.name}_{channel.name} reaches beyond the "
+                f"device's range {low:g} to {high:g}; the narrower limit applies."
+            )
+    return lines
 
 
 # --- channel defaults file ---------------------------------------------------

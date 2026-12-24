@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -66,7 +67,7 @@ class FakeSource:
 
 class FakeRouter:
     def __init__(self):
-        self.main_window = SimpleNamespace(active_scan_range_limits={})
+        self.limits = {}
         self.catalog = {
             "arduino_steppers": {"writable": ["stepperA_angle"], "readable": ["stepperA_angle"]},
             "nidaq": {"writable": ["AO0", "AO1"], "readable": ["AI0"]},
@@ -76,6 +77,10 @@ class FakeRouter:
         self.values["arduino_steppers", "stepperA_angle"] = 0
         self.requests, self.writes = [], []
         self.read_value = lambda: 2 * self.values[("nidaq", "AO0")] + 3 * self.values[("nidaq", "AO1")]
+
+    def write_refusal(self, device, channel, value):
+        low, high = self.limits.get((device, channel), (-math.inf, math.inf))
+        return None if low <= value <= high else f"outside scan limit: {value} not in [{low}, {high}]"
 
     def route_command(self, request):
         self.requests.append(dict(request))
@@ -475,10 +480,10 @@ class HardwareAdapterTests(unittest.TestCase):
             self.assertEqual(AutofocusSettings.from_dict(AutofocusSettings(z=settings).to_dict()).z, settings)
             router = FakeRouter()
             ref = settings.setter
-            router.main_window.active_scan_range_limits[ref.device, ref.channel] = (-2, 2)
+            router.limits[ref.device, ref.channel] = (-2, 2)
             axis = RoutedZAxis(settings, RouterIO(router))
             axis.connect(threading.Event())
-            with self.assertRaisesRegex(ValueError, "global limits"):
+            with self.assertRaisesRegex(ValueError, "outside scan limit"):
                 axis.validate_path(settings.from_native(-3), settings.from_native(3))
             self.assertEqual(router.writes, [])
         with self.assertRaisesRegex(ValueError, "nonzero calibrated"):
@@ -546,10 +551,10 @@ class HardwareAdapterTests(unittest.TestCase):
 
     def test_global_raster_bounds_and_channel_failures_prevent_z_motion(self):
         router = FakeRouter()
-        router.main_window.active_scan_range_limits[("nidaq", "AO0")] = (-0.01, 0.01)
+        router.limits[("nidaq", "AO0")] = (-0.01, 0.01)
         settings = replace(quick_settings(metric="gradient"), source=replace(SourceSettings(), mode="raster"))
         axis = FakeAxis()
-        with self.assertRaisesRegex(ValueError, "global limits"):
+        with self.assertRaisesRegex(ValueError, "outside scan limit"):
             run_focus(axis, RasterSource(settings.source, RouterIO(router)), settings, threading.Event())
         self.assertEqual(axis.moves, [])
         self.assertEqual(router.writes, [])
@@ -571,9 +576,9 @@ class HardwareAdapterTests(unittest.TestCase):
         axis = RoutedZAxis(settings, io)
         axis.connect(stop)
         self.assertEqual(axis.move_to(1.5, stop), 1.5)
-        router.main_window.active_scan_range_limits[("piezo_stage", "Z")] = (-1, 1)
+        router.limits[("piezo_stage", "Z")] = (-1, 1)
         before = list(router.writes)
-        with self.assertRaisesRegex(ValueError, "global limits"):
+        with self.assertRaisesRegex(ValueError, "outside scan limit"):
             axis.validate_path(-2, 2)
         self.assertEqual(router.writes, before)
         axis.disconnect()

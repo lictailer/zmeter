@@ -13,6 +13,7 @@ from zcore.channels import (
 )
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
+from zcore.safety import SafetyGate
 
 
 class _Catalog:
@@ -27,14 +28,11 @@ class _Catalog:
                 "a": lambda value: self._set("dev_a", value),
                 "b": lambda value: self._set("dev_b", value),
             },
-            "compensated_target": {"dev_b": lambda value: self._compensated(value)},
             "default": {"wait": lambda value: self.calls.append(("default_wait", value))},
         }
         self.getters = {
             "dev": {"a": lambda: self._get("dev_a"), "c": lambda: 7.0},
-            "compensated_target": {"dev_b": lambda: self._get("dev_b")},
         }
-        self.compensated_result = None
 
     def _set(self, channel, value):
         self.calls.append((channel, value))
@@ -45,20 +43,12 @@ class _Catalog:
         self.calls.append((channel, "read"))
         return self.values[channel]
 
-    def _compensated(self, value):
-        self.calls.append(("compensated_target_dev_b", value))
-        return self.compensated_result
-
 
 def _service(catalog, limits=None, log=None):
     return ChannelService(
-        LegacyProvider(
-            lambda: catalog.setters,
-            lambda: catalog.getters,
-            incomplete_on_false=("compensated_source", "compensated_target"),
-        ),
-        scan_limits=lambda: {} if limits is None else limits,
-        on_scan_limit_refusal=None if log is None else log.append,
+        LegacyProvider(lambda: catalog.setters, lambda: catalog.getters),
+        gate=SafetyGate(lambda: {} if limits is None else limits),
+        log=None if log is None else lambda level, message: log.append((level, message)),
     )
 
 
@@ -82,24 +72,31 @@ class WriteTests(unittest.TestCase):
         self.assertFalse(result.refused)
         self.assertEqual(self.catalog.calls, [])
         self.assertIsNone(self.service.record.latest("dev_a"))
-        self.assertFalse(self.service.consume_scan_limit_refusal())
 
-    def test_scan_limit_refusal_has_a_reason_a_log_line_and_sets_the_flag_once(self):
+    def test_scan_limit_refusal_has_a_reason_and_a_log_line(self):
         result = self.service.write("dev_a", 2.0)
         self.assertIs(result.status, WriteStatus.REFUSED)
         self.assertTrue(result.reason.startswith("outside scan limit"))
         self.assertEqual(
-            self.log, ["[ScanRange] Denied write 'dev_a'=2.0 outside [-1.0, 1.0]."]
+            self.log,
+            [
+                (
+                    "WARNING",
+                    "Write refused (scan): dev_a = 2.0, outside scan limit: 2.0 not in [-1.0, 1.0].",
+                )
+            ],
         )
         self.assertEqual(self.catalog.calls, [])
         self.assertIsNone(self.service.record.latest("dev_a"))
-        self.assertTrue(self.service.consume_scan_limit_refusal())
-        self.assertFalse(self.service.consume_scan_limit_refusal())
 
-    def test_refusal_from_any_source_sets_the_flag_and_reset_clears_it(self):
-        self.service.write("dev_a", -3.0, WriteSource.QUEUE)
-        self.service.reset_scan_limit_refusal()
-        self.assertFalse(self.service.consume_scan_limit_refusal())
+    def test_refused_sweep_points_are_logged_once_per_channel_and_scan(self):
+        for value in (2.0, 3.0):
+            self.service.write("dev_a", value, scan_point=True)
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("counted in the scan log", self.log[0][1])
+        self.service.scan_boundary()
+        self.service.write("dev_a", 2.0, scan_point=True)
+        self.assertEqual(len(self.log), 2)
 
     def test_limit_bounds_are_inclusive_and_other_channels_unlimited(self):
         self.assertTrue(self.service.write("dev_a", 1.0).written)
@@ -117,16 +114,6 @@ class WriteTests(unittest.TestCase):
             "Variable 'z' not found in equipment 'dev'. Check your channel name 'dev_z'.",
         )
 
-    def test_partial_compensated_write_is_incomplete_and_not_recorded(self):
-        self.catalog.compensated_result = False
-        result = self.service.write("compensated_target_dev_b", 0.1)
-        self.assertIs(result.status, WriteStatus.INCOMPLETE)
-        self.assertFalse(result.written)
-        self.assertIsNone(self.service.record.latest("compensated_target_dev_b"))
-        self.assertFalse(self.service.consume_scan_limit_refusal())
-        self.catalog.compensated_result = None
-        self.assertTrue(self.service.write("compensated_target_dev_b", 0.1).written)
-
     def test_a_device_setter_returning_false_is_still_written(self):
         self.catalog.setters["dev"]["a"] = lambda value: False
         self.assertTrue(self.service.write("dev_a", 0.1).written)
@@ -140,12 +127,12 @@ class WriteTests(unittest.TestCase):
             self.service.write("dev_a", 0.1)
         self.assertIsNone(self.service.record.latest("dev_a"))
 
-    def test_channel_id_skips_the_label_search(self):
+    def test_a_full_name_and_a_channel_id_reach_the_same_device(self):
         self.catalog.setters["dev_a"] = {"x": lambda value: self.catalog.calls.append(("dev_a_x", value))}
-        # The string rule takes the first matching label ("dev"); the id names
-        # its device.
+        # "dev" and "dev_a" both start the name; the longest one is meant.
         self.assertTrue(self.service.write(ChannelId("dev_a", "x"), 0.2).written)
-        self.assertEqual(self.catalog.calls, [("dev_a_x", 0.2)])
+        self.assertTrue(self.service.write("dev_a_x", 0.3).written)
+        self.assertEqual(self.catalog.calls, [("dev_a_x", 0.2), ("dev_a_x", 0.3)])
 
     def test_replaced_maps_are_seen_at_the_next_call(self):
         self.catalog.setters = {"new": {"y": lambda value: self.catalog.calls.append(("new_y", value))}}
@@ -199,7 +186,7 @@ class LegacyProviderTests(unittest.TestCase):
     def test_devices_and_specs(self):
         catalog = _Catalog()
         provider = LegacyProvider(lambda: catalog.setters, lambda: catalog.getters)
-        self.assertEqual(provider.devices(), ("dev", "compensated_target", "default"))
+        self.assertEqual(provider.devices(), ("dev", "default"))
         specs = {spec.id.full: spec for spec in provider.specs()}
         self.assertIs(specs["dev_a"].access, Access.READ_WRITE)
         self.assertIs(specs["dev_b"].access, Access.WRITE)

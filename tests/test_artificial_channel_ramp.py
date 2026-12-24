@@ -18,9 +18,10 @@ from PyQt6 import QtWidgets
 
 from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
+from zcore.channels.artificial import ArtificialChannelPair
 from core.mainWindow import MainWindow
 from core.scan_logic import ScanLogic
-from tests.fake_channel_service import FakeChannelService
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 
 
 IDENTITY_COORDINATES = (
@@ -38,7 +39,7 @@ def make_logic(
     should_abort=None,
     resolve_device_label=None,
 ):
-    logic = ArtificialChannelLogic(
+    logic = ArtificialChannelLogic(ArtificialChannelPair(
         write_channel=write_channel,
         read_channel=lambda _channel: 0.0,
         original_channel_x_name="device_x_output",
@@ -50,7 +51,7 @@ def make_logic(
         original_channel_y_limits=limits_y,
         should_abort_ramp=should_abort,
         resolve_device_label=resolve_device_label,
-    )
+    ))
     logic.RAMP_INTER_STEP_DELAY_S = 0.0
     return logic
 
@@ -61,7 +62,7 @@ def make_coupled_logic(
     read_channel=None,
     should_abort=None,
 ):
-    logic = ArtificialChannelLogic(
+    logic = ArtificialChannelLogic(ArtificialChannelPair(
         write_channel=write_channel,
         read_channel=read_channel or (lambda _channel: 0.0),
         original_channel_x_name="device_A",
@@ -72,7 +73,7 @@ def make_coupled_logic(
         original_channel_y_limits=(-1.0, 1.0),
         should_abort_ramp=should_abort,
         resolve_device_label=lambda _channel: "shared_device",
-    )
+    ))
     logic.RAMP_INTER_STEP_DELAY_S = 0.0
     return logic
 
@@ -244,7 +245,6 @@ class ArtificialChannelRampTests(unittest.TestCase):
         self.assertEqual(result["reason"], "original_limit_exceeded")
         self.assertEqual(writes, [])
         self.assertEqual(logic._commanded_artificial_values, {"x": 0.0, "y": 0.0})
-        self.assertTrue(logic.consume_skip_read_for_scan())
 
     def test_scan_skip_retains_target_for_complementary_channel(self):
         writes = []
@@ -330,7 +330,7 @@ class ArtificialChannelRampTests(unittest.TestCase):
         )
 
         logic.set_channel_value("n", 2.0, is_scan_write=True)
-        logic.reset_skip_next_scan_read()
+        logic.forget_pending_target()
         self.assertEqual(
             logic._scan_target_artificial_values,
             logic._commanded_artificial_values,
@@ -427,27 +427,17 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
 class ScanAbortTests(unittest.TestCase):
     def test_aborted_ramp_stops_remaining_artificial_channel_writes(self):
-        calls = []
-
-        class ArtificialChannel:
-            artificial_channels = ("x", "y")
-
-            @staticmethod
-            def set_channel_value(channel, _value, is_scan_write=False):
-                calls.append((channel, is_scan_write))
-                return {"aborted": True}
-
-        scan_logic = ScanLogic(
-            channels=FakeChannelService((), artificial=ArtificialChannel())
-        )
+        pair = FakeArtificialPair()
+        pair.answer = {"aborted": True}
+        scan_logic = ScanLogic(channels=FakeChannelService((), artificial=pair))
         scan_logic.received_stop = False
         scan_logic._build_write_payload = lambda *_indices: {
-            "artificial_channel": {"x": 0.1, "y": 0.2}
+            "artificial_channel": {"n": 0.1, "E": 0.2}
         }
 
         scan_logic.multi_thread_write(0, 0)
 
-        self.assertEqual(calls, [("x", True)])
+        self.assertEqual(pair.calls, [("n", 0.1, True)])
         self.assertTrue(scan_logic.received_stop)
 
 
@@ -464,16 +454,16 @@ class ForceStopFlagTests(unittest.TestCase):
                 pass
 
         main_window = SimpleNamespace(
-            _force_stop_requested=False,
+            channels=SimpleNamespace(stop_requested=False),
             equips={"device": Equipment()},
         )
 
         MainWindow.force_stop_equipments(main_window)
         MainWindow.stop_equipments_for_scanning(main_window)
-        self.assertTrue(main_window._force_stop_requested)
+        self.assertTrue(main_window.channels.stop_requested)
 
         MainWindow.start_equipments(main_window)
-        self.assertFalse(main_window._force_stop_requested)
+        self.assertFalse(main_window.channels.stop_requested)
 
     def test_equipment_restart_is_suppressed_during_shutdown(self):
         class Manager:
@@ -487,7 +477,7 @@ class ForceStopFlagTests(unittest.TestCase):
 
         manager = Manager()
         main_window = SimpleNamespace(
-            _force_stop_requested=True,
+            channels=SimpleNamespace(stop_requested=True),
             _session_shutdown_in_progress=True,
             _shutdown_retry_required=False,
             _session_shutdown_complete=False,
@@ -496,7 +486,7 @@ class ForceStopFlagTests(unittest.TestCase):
         )
 
         self.assertIsNone(MainWindow.start_equipments(main_window))
-        self.assertTrue(main_window._force_stop_requested)
+        self.assertTrue(main_window.channels.stop_requested)
         self.assertEqual(manager.start_calls, 0)
 
 

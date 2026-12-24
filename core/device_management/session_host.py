@@ -21,7 +21,8 @@ Repeat connects: before freeze, an old-style device that has had a connect
 attempt is terminated and rebuilt before the next one, so each instance sees
 at most one startup callback, as with the workbook start (the callbacks were
 not written to be called twice; see the table in phase 2 PR 5). After freeze
-the list is fixed, so such a device is connected again from its own panel.
+no device is rebuilt, because scans hold its channels, so such a device is
+connected again from its own panel.
 
 An address change rebuilds the device (the Session terminates and builds it).
 
@@ -47,8 +48,11 @@ from PyQt6 import QtCore
 from zcore.device_config import DeviceEntry
 from zcore.events import EventBus, StateChanged
 from zcore.runner import WRONG_INSTRUMENT, DeviceState, Operation, Runner, Source
+from zcore.scan_settings import DeviceChannels
 from zcore.session import DeviceStatus, Reporter
 
+from .channel_host import DeviceChannelHost
+from .channel_info import device_channels
 from .manager import DeviceLifecycleError, DeviceManager
 from .models import ChannelFilters, DeviceConfig
 
@@ -146,7 +150,9 @@ class ManagerSessionHost(QtCore.QObject):
         self._forget_instance(name)
         if not self._has_record(name):
             return  # an old-style rebuild failed; nothing is left to tear down
-        report = self.manager.terminate_device(name)
+        # After Enter ZMeter the Session terminates only a device whose adding
+        # failed half-way.
+        report = self.manager.terminate_device(name, undo_build=self.manager.frozen)
         if not report.succeeded:
             raise DeviceLifecycleError(report)
 
@@ -193,6 +199,12 @@ class ManagerSessionHost(QtCore.QObject):
         channels = device_config_for(entry).scan_channels
         self.manager.set_scan_filters(entry.name, channels.setters, channels.getters)
         self._entries[entry.name] = entry
+
+    def channel_info(self, name: str) -> DeviceChannels:
+        return device_channels(self.manager.device_instance(name))
+
+    def channel_host(self) -> DeviceChannelHost:
+        return DeviceChannelHost(self.manager)
 
     # --- panel connects -----------------------------------------------------
 

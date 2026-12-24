@@ -56,7 +56,7 @@ class SystemDevice:
         write.__name__ = f"set_{name}"
         return write
 
-    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> bool:
+    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> None:
         if name == "wait":
             self._sleep(float(value))
         elif name == "count":
@@ -65,13 +65,14 @@ class SystemDevice:
             self._slack_sender(value)
         else:
             raise missing_channel_error(device, name, full)
-        return True
 
     def read(self, device: str, name: str, full: str):
         raise missing_channel_error(device, name, full)
 
+    def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
+        if name not in self.CHANNELS:
+            raise missing_channel_error(device, name, full or f"{device}_{name}")
+        return ChannelSpec(ChannelId(self.device, name), access=Access.WRITE, origin=self.origin)
+
     def specs(self) -> tuple[ChannelSpec, ...]:
-        return tuple(
-            ChannelSpec(ChannelId(self.device, name), access=Access.WRITE, origin=self.origin)
-            for name in self.CHANNELS
-        )
+        return tuple(self.spec(self.device, name) for name in self.CHANNELS)

@@ -51,16 +51,14 @@ Reports label the evidence "agent-executed bench test (test PC, no sample)". It 
 
 ## Ranges, units, and configuration
 
-Output limits have two tiers ([ADR 003](decisions/003-v2-architecture.md), decision 4).
+Output limits have two tiers ([ADR 003](decisions/003-v2-architecture.md), decision 4). One check, the **safety gate** (`zcore/safety.py`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md) section 9), runs before every write that goes through the channel service: scans, queue manual sets, the command router, Set Value of the Artificial Channel window, the writes of artificial and compensated channels to their physical channels, and the panels of declarative devices. It refuses, in this order, a value that is not finite, a value outside the device limit (every source), and a value outside the scan limit (every source except a panel). With both limits set, the narrower one applies. A refused value never reaches the device.
 
 **Device limit.** The permitted range of one instrument output, changed only through code review.
 
-- Declarative devices declare it in code: the `limits` of each settable `float` or `int` `Parameter`, and the options of a `Choice` ([device_contract.md](device_contract.md#declarative-devices-v2)). The device's Runner checks every write before any driver call, for every source: scan, queue, router, panel, every ramp step, and the safe values. A value that is not finite, lies outside the limit, is not an option, or has the wrong type never reaches the driver; the call fails with a reason starting "outside device limit" or "invalid value". Through the bridge adapter that failure is an exception, so a scan stops with an error rather than storing `NaN`. A parameter declared `limits=unlimited("reason")` has no device limit, and the Runner logs the reason as a warning in the device log at every connect.
-- Old-style devices: the device logic/hardware must validate finite values, units, device limits, and experiment/profile limits before an operation. Device-specific physical limits remain in device code, configuration, and README. Panel writes reach the device logic directly and are checked only by that code.
+- Declarative devices declare it in code: the `limits` of each settable `float` or `int` `Parameter`, and the options of a `Choice` ([device_contract.md](device_contract.md#declarative-devices-v2)). The gate checks it, and the device's Runner checks every write again before any driver call, for every source: scan, queue, router, panel, every ramp step, and the safe values. A value that is not finite, lies outside the limit, is not an option, or has the wrong type never reaches the driver. A value outside the limit is a refused write (in a scan the point is `NaN`); a value of the wrong type is an error, so a scan stops. A parameter declared `limits=unlimited("reason")` has no device limit, and the Runner logs the reason as a warning in the device log at every connect.
+- Old-style devices: the device logic/hardware must validate finite values, units, device limits, and experiment/profile limits before an operation. Device-specific physical limits remain in device code, configuration, and README. Panel writes reach the device logic directly and are checked only by that code, until the device is migrated (phase 5).
 
-**Scan limit.** Unchanged for both device styles. Repository-wide scan limits are loaded from `scan_range_limits.json` and keyed by registered device label plus channel. `MainWindow.write_info()` forwards to the channel service ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)), which applies them to scan, queue, and router writes; device panel writes do not pass through it. A scan that writes a physical channel without a scan limit logs one `[ScanRange] No scan limit for ...` warning at start and still runs; this stays a warning permanently (decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4); see `scan_engine.md`.
-
-A scan limit must lie inside the device limit and must never weaken it. Nothing checks this when `scan_range_limits.json` is loaded: that load-time check arrives with the SafetyGate in phase 2. Until then, review each scan limit against the device limit by hand. For a declarative device, a scan value inside a too-wide scan limit but outside the device limit is still refused by the Runner.
+**Scan limit.** The scan range the operator sets for one channel of this setup: `scan_ranges` in the device config (Device Manager start), with an empty side taken from the device limit, or `scan_range_limits.json` (workbook start). It never weakens the device limit, because both are checked. A scan range that reaches beyond the declared device limit is named in the log when the ranges are loaded. A missing scan range refuses nothing and is a warning permanently (decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4): a scan names the channels without one at its start, those behind artificial and compensated channels included, and a queue, router or window write to such a channel is named once per channel and session.
 
 Units and configuration:
 
@@ -68,7 +66,14 @@ Units and configuration:
 - A missing, mismatched, or uncertain label/channel/unit is a configuration error; fail safely rather than guessing.
 - Keep addresses, serials, enabled devices, calibration, and lab-specific limits outside shared core logic.
 
-When the channel service (through `MainWindow.write_info()`) rejects a configured scan value, it does not call the setter and marks the associated measurement to be stored as `NaN`. Preserve that skip behavior and make rejection visible to the operator.
+What a refused write does:
+
+- **Scan:** the setter is not called and the readouts of that point are stored as `NaN`. The scan log names each channel with the number of its refused points at the end.
+- **Queue manual set:** the item fails with the reason, and the queue stops while "Stop on failure" is ticked.
+- **Router:** an error response with the reason, so a coordinator such as autofocus stops. A coordinator asks the gate before it moves (`RouterIO.validate`).
+- **Panel of a declarative device:** the panel's log shows the reason.
+
+Every refusal is also one line in the main window's log (for the points of a scan, one line per channel). The **audit log** `data/write_log/zmeter_writes.log` has one line per refused write and per write that is not part of a scan: time, source, channel, value, outcome, reason. Above 5 MB it is kept once as `zmeter_writes.old.log`. Writes of a scan that ran are not logged. Preserve the skip behavior and keep every refusal visible to the operator.
 
 ## Safe ramps and writes
 
@@ -82,7 +87,7 @@ On stop or failure, preserve the last confirmed completed waypoint. Do not repor
 - **Resume** continues only after the state remains coherent.
 - **Stop** requests scan-worker exit, releases a paused wait, and propagates `force_stop()` to equipment.
 - **Force stop** must promptly interrupt bounded device operations where supported and remain asserted until the lifecycle deliberately clears it. Current `MainWindow` clears its global force-stop flag in `start_equipments()` after scan cleanup. For a declarative device the force stop is `Runner.halt()`: it stops ramps and motion, keeps the outputs, and refuses scan writes until the scan engine's next `begin_scan()`/`end_scan()` (the same `start_equipments()` cleanup); safe values are written only by the panel's emergency stop (`Runner.force_stop()`), never on disconnect, terminate or program close, which leave the outputs where they are ([ADR 004](decisions/004-declarative-device-sdk.md), amended 2026-12-23).
-- **Abort/error** must stop further unsafe writes, retain confirmed state, report contextual failure, reset transient skip/control flags, and run cleanup.
+- **Abort/error** must stop further unsafe writes, retain confirmed state, report contextual failure, reset transient control flags, and run cleanup.
 
 An array getter read (a camera exposure) is one bounded acquisition: its timeout comes from the device's own timing, it is never retried silently (a retry exposes the detector again), and force stop aborts the exposure without disconnecting or changing the cooler. Cooled cameras must not be switched off by a reconnect; see [devices/andor/README.md](../devices/andor/README.md).
 
@@ -99,9 +104,9 @@ change OptiCool or any other device's limits, timeout, or abort contract.
 
 ## Range rejection and skipped measurements
 
-Global range rejection and artificial-channel rejection can suppress a write/read and store `NaN`. Artificial channels may coordinate two underlying channels and ramp through waypoints; a rejected higher-level point normally suppresses lower recursion, except when the immediately lower level completes the paired artificial target.
+A write that a limit refuses and a target the artificial channel refuses are not performed, and the point's readouts are stored as `NaN`. Only the writes of the point itself count, with the writes a virtual channel makes for it: a refused manual set before a level changes no readout and is named in the scan log. Artificial channels may coordinate two underlying channels and ramp through waypoints; a target the artificial channel refuses at a higher level normally suppresses lower recursion, except when the immediately lower level completes the paired target. Before a scan starts, and once before a queue starts, ZMeter counts the points that a limit will refuse and asks **Run anyway** or **Cancel**.
 
-Changes require tests for no forbidden write, correct `NaN` location, skip-flag consumption/reset, paired-level behavior, retained commanded/target state, and recovery on the next point.
+Changes require tests for no forbidden write, correct `NaN` location, paired-level behavior, retained commanded/target state, and recovery on the next point.
 
 ## Partial failure
 

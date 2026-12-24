@@ -19,15 +19,25 @@ from typing import Callable
 from PyQt6 import QtCore, QtWidgets
 
 from ..nested_menu import NestedMenu
-from .fitting import (
+from zcore.channels.shift_compensation.fitting import (
     MAX_POLYNOMIAL_ORDER,
     MODEL_COSINE,
     MODEL_POLYNOMIAL,
     MappingCsvError,
     load_mapping_csv,
 )
-from .logic import Mapping, ShiftCompensationLogic, evaluate_points
-from .persistence import SET_FILE_FILTER, MappingSetError, load_set, save_set
+from zcore.channels.shift_compensation.logic import (
+    Mapping,
+    MappingsChanged,
+    ShiftCompensationLogic,
+    evaluate_points,
+)
+from zcore.channels.shift_compensation.persistence import (
+    SET_FILE_FILTER,
+    MappingSetError,
+    load_set,
+    save_set,
+)
 
 NO_CHOICES = [{"none": ["none"]}]
 
@@ -575,6 +585,8 @@ class ValueRecordWindow(QtWidgets.QWidget):
 class ShiftCompensationWindow(QtWidgets.QWidget):
     """Stack of mapping blocks with Add, Save set and Load set."""
 
+    _mappings_changed = QtCore.pyqtSignal()
+
     def __init__(
         self,
         logic: ShiftCompensationLogic,
@@ -600,12 +612,18 @@ class ShiftCompensationWindow(QtWidgets.QWidget):
         self.setWindowTitle("Shift Compensation")
         self.resize(820, 720)
         self._build()
-        logic.sig_changed.connect(self.refresh_blocks)
+        # The logic publishes on the thread that changed it; the signal brings
+        # the change to this window's thread.
+        self._mappings_changed.connect(self.refresh_blocks)
+        logic.events.subscribe(self._on_mappings_changed, MappingsChanged)
         self._busy_timer = QtCore.QTimer(self)
         self._busy_timer.setInterval(500)
         self._busy_timer.timeout.connect(self.update_busy)
         self.refresh_blocks()
         self.update_busy()
+
+    def _on_mappings_changed(self, _event) -> None:
+        self._mappings_changed.emit()
 
     def showEvent(self, event):
         super().showEvent(event)
