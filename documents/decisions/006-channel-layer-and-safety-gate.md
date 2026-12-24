@@ -163,8 +163,11 @@ the same checks as any other write. A refusal of a dependency write is the
 refusal of the virtual write, with the reason of the dependency.
 
 The service orders a batch by dependency: a group with virtual channels runs
-after the groups of the same point that hold a device it depends on; other
-groups run in parallel as before.
+after the groups of the same point that hold a device it uses, directly or
+through another virtual channel. Two virtual groups that use the same device
+run one after the other: the artificial channel, then the compensated source,
+then the compensated target. Other groups run in parallel as before. So two
+groups that run at the same time never share a device.
 A refused dependency write takes precedence over a partly done compound write:
 a compensated write whose correction a limit refused is `refused` with the
 reason of that channel (the source has moved), and `incomplete` stays for a

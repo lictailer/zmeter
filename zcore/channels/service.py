@@ -267,8 +267,7 @@ class ChannelService:
         scan_point: bool = False,
     ) -> dict[str, object]:
         """Read one scan point: ``batches`` is ``{group: [channel, ...]}``,
-        run as in ``write_many``, except that virtual groups do not wait for
-        each other. Returns ``{full name: value}``."""
+        run as in ``write_many``. Returns ``{full name: value}``."""
 
         def run(channels):
             values = {}
@@ -279,7 +278,7 @@ class ChannelService:
                     raise ChannelIOError("read", _full(channel), None, exc) from exc
             return values
 
-        return self._run_phases(self._phases(batches, reading=True), run, dict.update, {})
+        return self._run_phases(self._phases(batches), run, dict.update, {})
 
     def _run_phases(self, phases, run, merge, combined):
         for phase in phases:
@@ -383,28 +382,40 @@ class ChannelService:
         except KeyError:
             return ()
 
-    def _phases(self, batches, *, reading=False):
+    def _phases(self, batches):
         """``batches`` split into phases that run one after another."""
-        dependencies = self._group_dependencies(batches)
-        if reading:
-            virtual = {d for provider in self._virtual_providers() for d in provider.devices()}
-            dependencies = {group: others - virtual for group, others in dependencies.items()}
-        return dependency_phases(batches, dependencies)
+        return dependency_phases(batches, self._group_dependencies(batches))
+
+    def _devices_behind(self, channels) -> set[str]:
+        """The devices, virtual ones included, that the virtual channels among
+        ``channels`` use, directly or through another virtual channel."""
+        devices, waiting, seen = set(), list(channels), set()
+        while waiting:
+            for name in self.depends_on(waiting.pop()):
+                if name in seen:
+                    continue
+                seen.add(name)
+                waiting.append(name)
+                try:
+                    devices.add(self.channel_id(name).device)
+                except KeyError:  # reported when the channel is used
+                    continue
+        return devices
 
     def _group_dependencies(self, batches) -> dict[str, set[str]]:
-        """``{group: groups of the batch it depends on}``. A virtual group
-        depends on every group that holds a device of its dependencies, so it
-        never shares a device with a group that runs at the same time."""
-        dependencies = {}
-        for group, channels in batches.items():
-            devices = set()
-            for channel in channels:
-                for name in self.depends_on(channel):
-                    try:
-                        devices.add(self.channel_id(name).device)
-                    except KeyError:  # reported when the channel is used
-                        continue
-            dependencies[group] = devices & set(batches) - {group}
+        """``{group: groups of the batch it waits for}``. A virtual group
+        waits for every group whose device it uses. Two virtual groups that
+        use one device run in the order of their providers (the artificial
+        channel, then Shift Compensation). So two groups that run at the same
+        time never use the same device."""
+        behind = {group: self._devices_behind(channels) for group, channels in batches.items()}
+        dependencies = {group: used & set(batches) - {group} for group, used in behind.items()}
+        order = [device for provider in self._virtual_providers() for device in provider.devices()]
+        groups = [device for device in order if behind.get(device)]
+        for index, group in enumerate(groups):
+            for earlier in groups[:index]:
+                if behind[group] & behind[earlier] and group not in dependencies[earlier]:
+                    dependencies[group].add(earlier)
         return dependencies
 
 
