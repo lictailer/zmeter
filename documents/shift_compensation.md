@@ -95,13 +95,13 @@ coupled target devices during the scan.
 
 ## Value record and readback cache
 
-`MainWindow.channel_value_record` (owned by the channel service since phase 2 PR 11) keeps the newest value of every channel
-written or read through the channel service (refused writes do not
+The value record of the channel service (`Session.channels.record`) keeps the
+newest value of every channel written or read through the channel service (refused writes do not
 count) and of the scan start and end setup snapshots. Values set from a
 device's own panel are not seen. The **Value record** button shows it.
 
 A compensated target setter reuses the recorded source reading unless the
-source's set channel was written through the main window after that reading
+source's set channel was written through the channel service after that reading
 (raw or compensated), or the reading predates scan start (every source is
 marked stale when a scan starts; the start snapshot then counts as a fresh
 reading). Inside a map at a fixed waveplate angle this means one angle read
