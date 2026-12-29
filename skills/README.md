@@ -31,6 +31,12 @@ compensation CSVs from this alignment notebook"); it picks the skill from the
 | [`zmeter-shift-mapping`](zmeter-shift-mapping/SKILL.md) | Turns analysis results (notebooks, shift tables, NumPy files) into the two-column mapping CSVs that the Shift Compensation window loads, one CSV per source → target pair, with zmeter's sign convention. |
 | [`zmeter-scan-planner`](zmeter-scan-planner/SKILL.md) | Plans a scan or queue from a plain-language request and the `zmeter_system.md` export (Setup capture, Export system info), and writes scan setting files or a queue folder for Load / load queue. |
 
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| [`zmeter-scan-editor`](zmeter-scan-editor/README.md) | One HTML file, opened in a browser on any computer: loads `zmeter_system.md`, then shows, edits and exports scan settings and queue folders without ZMeter. Used by people, so it has no `SKILL.md`. |
+
 ## Adding a skill
 
 1. Make a folder `skills/<name>/` with a `SKILL.md` whose front matter has
