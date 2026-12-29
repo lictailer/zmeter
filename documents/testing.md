@@ -438,7 +438,9 @@ Montana2 address mapping, asynchronous panel-worker connection paths,
 lifecycle hooks, startup-only policy, and visible rejection of the remaining
 deferred IDs. `tests.test_phase2_driver_behavior` intercepts every vendor/native
 boundary while checking OptiCool lazy-load retry and TLPM first-resource,
-failure, stop, join, and disconnect behavior. Run both with the existing Four9
+failure, stop, join, and disconnect behavior. `tests.test_opticool_stable_waits`
+checks the OptiCool field and temperature waits against a simulated cryostat
+with a delayed status. Run these with the existing Four9
 fake suite; none of these selectors opens a laboratory connection or DLL.
 
 ## Documentation-only validation
