@@ -285,9 +285,11 @@ class ScanWindowMessageTests(unittest.TestCase):
             self.assertGreater(line.geometry().top(), self.scan.ScanTab.geometry().bottom() - 1)
         self.assertLessEqual(line.height(), line.fontMetrics().height() + 6)
 
+        # Large screen fonts can make the window wider than 900 from the start.
+        width = self.scan.width()
         self.scan._show_message("x " * 2000, "ERROR")
         self.app.processEvents()
-        self.assertEqual(self.scan.width(), 900)
+        self.assertEqual(self.scan.width(), width)
         self.assertTrue(line.text().endswith("\u2026"))
 
     def test_log_only_messages_keep_their_log_line_and_new_ones_are_not_saved(self):
