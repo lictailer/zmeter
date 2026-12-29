@@ -140,7 +140,9 @@ class VirtualProvider:
         self._reset = reset
 
     def devices(self) -> tuple[str, ...]:
-        return (self.device,)
+        """The device name while it has channels (Shift Compensation has none
+        without an active mapping)."""
+        return (self.device,) if self._channels() else ()
 
     def channel(self, name: str, full: str | None = None) -> VirtualChannel:
         try:

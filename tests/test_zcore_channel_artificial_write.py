@@ -12,12 +12,15 @@ import unittest
 
 import numpy as np
 
-from core.shift_compensation.logic import ShiftCompensationLogic
 from tests.fake_channel_service import FakeArtificialPair
 from zcore.channels import WriteSource, WriteStatus
 from zcore.channels.artificial import artificial_provider
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
+from zcore.channels.shift_compensation.logic import (
+    ShiftCompensationLogic,
+    compensation_providers,
+)
 
 
 class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
@@ -69,7 +72,7 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
     """Shift Compensation with the artificial channel as a mapping source
     writes through the channel service: when the artificial channel refuses
     the source value, the source did not move, so the target correction is
-    not written and the compensated write reports False."""
+    not written and the compensated write is refused."""
 
     def setUp(self):
         self.artificial = FakeArtificialPair(lambda _name, value: value > 5.0)
@@ -96,13 +99,9 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
         self.service.add_provider(artificial_provider(self.artificial))
         self.addCleanup(self.service.close)
 
-        self.logic = ShiftCompensationLogic(
-            write_channel=lambda value, channel: self.service.write(
-                channel, value
-            ).written,
-            read_channel=self.service.read,
-            value_record=self.service.record,
-        )
+        self.logic = ShiftCompensationLogic(value_record=self.service.record)
+        for provider in compensation_providers(self.logic):
+            self.service.add_provider(provider)
         self.logic.set_available_channels(
             ("artificial_channel_n", "daq_AO0"), ("artificial_channel_n", "daq_AI0")
         )
@@ -119,16 +118,21 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
         self.logic.fit(mapping.mapping_id, model="polynomial", options={"degree": 1})
         self.logic.activate(mapping.mapping_id)
 
+    def _write_source(self, value):
+        return self.service.write("compensated_source_artificial_channel_n", value)
+
     def test_accepted_source_value_moves_the_source_and_corrects_the_target(self):
-        self.assertTrue(self.logic.write_source("artificial_channel_n", 2.0))
+        self.assertTrue(self._write_source(2.0).written)
         self.assertEqual(self.artificial.values["n"], 2.0)
         self.assertEqual(self.target_writes, [0.12])
 
-    def test_refused_source_value_leaves_the_target_alone_and_reports_false(self):
-        self.assertTrue(self.logic.write_source("artificial_channel_n", 2.0))
+    def test_refused_source_value_leaves_the_target_alone_and_is_refused(self):
+        self.assertTrue(self._write_source(2.0).written)
         self.target_writes.clear()
 
-        self.assertFalse(self.logic.write_source("artificial_channel_n", 9.0))
+        result = self._write_source(9.0)
+        self.assertIs(result.status, WriteStatus.REFUSED)
+        self.assertIn("refused by the artificial channel", result.reason)
 
         self.assertEqual(self.artificial.values["n"], 2.0)  # the source did not move
         self.assertEqual(self.target_writes, [])  # no correction was written

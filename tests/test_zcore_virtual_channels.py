@@ -4,6 +4,7 @@ two fake physical channels."""
 
 import io
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -298,6 +299,94 @@ class VirtualContextTests(unittest.TestCase):
         self.lab.service.write_many({"virtual": {"virtual_sum": 1.0}, "gate1": {"gate1_V": 0.3}})
         self.assertEqual(order[0], "gate1_V")
         self.assertEqual(self.lab.values["gate1_V"], 0.5)
+
+
+class _Uses:
+    """A virtual channel that writes and reads every channel it uses."""
+
+    def __init__(self, device, name, *uses):
+        self.spec = ChannelSpec(ChannelId(device, name), origin=Origin.VIRTUAL)
+        self.depends_on = uses
+
+    def read(self, ctx):
+        return sum(ctx.read(name) for name in self.depends_on)
+
+    def write(self, value, ctx):
+        for name in self.depends_on:
+            ctx.write(name, value)
+        return ctx.ok()
+
+
+class SharedDeviceTests(unittest.TestCase):
+    """Old-style drivers are not made for two threads: groups of one point
+    that use the same device never run at the same time."""
+
+    def setUp(self):
+        self.lab = Lab()
+        self.addCleanup(self.lab.service.close)
+        for channel in (
+            _Uses("first", "pair", "gate1_V", "gate2_V"),
+            _Uses("second", "direct", "gate2_V"),
+            _Uses("second", "nested", "first_pair"),
+            _Uses("second", "other", "stage_x"),
+        ):
+            self.add(channel)
+        self.busy, self.overlaps = set(), []
+        for name in ("_write", "_read"):
+            setattr(self.lab, name, self.watched(getattr(self.lab, name)))
+
+    def add(self, channel):
+        device = channel.spec.id.device
+        channels = self.channels = getattr(self, "channels", {})
+        if device not in channels:
+            channels[device] = {}
+            self.lab.service.add_provider(VirtualProvider(device, lambda: channels[device]))
+        channels[device][channel.spec.id.name] = channel
+
+    def watched(self, call):
+        def run(full, *args):
+            device = full.split("_")[0]
+            if device in self.busy:
+                self.overlaps.append(full)
+            self.busy.add(device)
+            time.sleep(0.005)
+            self.busy.discard(device)
+            return call(full, *args)
+
+        return run
+
+    def write(self, *channels):
+        batches = {}
+        for value, channel in enumerate(channels, start=1):
+            batches.setdefault(channel.split("_")[0], {})[channel] = float(value)
+        self.lab.writes.clear()
+        self.lab.service.write_many(batches)
+        self.assertEqual(self.overlaps, [])
+        return self.lab.writes
+
+    def test_a_device_behind_another_virtual_channel(self):
+        """As a compensated source on an artificial channel, with a plain
+        write to a device of the pair."""
+        writes = self.write("second_nested", "gate1_V")
+        self.assertEqual(writes, [("gate1_V", 2.0), ("gate1_V", 1.0), ("gate2_V", 1.0)])
+
+    def test_two_virtual_groups_on_one_device(self):
+        """As a compensated target on a device of the artificial pair: the
+        artificial channel is written first, whatever the batch order."""
+        expected = [("gate1_V", 2.0), ("gate2_V", 2.0), ("gate2_V", 1.0)]
+        self.assertEqual(self.write("second_direct", "first_pair"), expected)
+
+    def test_virtual_groups_on_different_devices_run_together(self):
+        service = self.lab.service
+        batches = {"second": {"second_other": 1.0}, "first": {"first_pair": 1.0}, "gate1": {"gate1_V": 1.0}}
+        self.assertEqual([list(phase) for phase in service._phases(batches)], [["second", "gate1"], ["first"]])
+
+    def test_reads_do_not_overlap_either(self):
+        values = self.lab.service.read_many(
+            {"second": ["second_nested", "second_direct"], "first": ["first_pair"], "gate2": ["gate2_V"]}
+        )
+        self.assertEqual(len(values), 4)
+        self.assertEqual(self.overlaps, [])
 
 
 class DependencyPhaseTests(unittest.TestCase):

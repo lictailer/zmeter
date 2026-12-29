@@ -23,17 +23,17 @@ from copy import deepcopy
 import re
 
 from zcore.channels import ChannelId, UnknownChannelError, WriteSource, WriteStatus
+from zcore.channels.artificial import ARTIFICIAL_DEVICE
 from zcore.channels.service import ChannelIOError
+from zcore.channels.shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP
+from zcore.channels.system import SYSTEM_DEVICE
 
-from .shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP
 from .array_getters import validate_array
 from .array_levels import FIXED_AXIS_KEY
 from zcore import watchdog
 
-# Write phases after the plain writes of one scan point (see multi_thread_write).
-COMPENSATED_WRITE_ORDER = (SOURCE_GROUP, TARGET_GROUP)
 # Device names the scan engine knew before the channel service (PR 12).
-BUILT_IN_GROUPS = ("artificial_channel", *COMPENSATED_WRITE_ORDER, "default")
+BUILT_IN_GROUPS = (ARTIFICIAL_DEVICE, SOURCE_GROUP, TARGET_GROUP, SYSTEM_DEVICE)
 
 # Example scan configuration structure showing the expected data format
 ScanInfo = {
@@ -790,8 +790,8 @@ class ScanLogic(QtCore.QThread):
     def multi_thread_read(self, device_channels, level_index, target_index):
         """Read one point's direct getters through the channel service:
         devices in parallel, the channels of one device in order.
-        Compensated getters read the same devices as the plain getters, so
-        they run afterwards instead of in parallel with them."""
+        Compensated getters run after the plain getters of the devices they
+        read (the service orders them by their dependencies)."""
         if len(device_channels) == 0:
             return {}
         batches = {
@@ -799,9 +799,7 @@ class ScanLogic(QtCore.QThread):
             for device, channels in device_channels.items()
         }
         try:
-            return self.channels.read_many(
-                batches, scan_point=True, later_phases=(COMPENSATED_WRITE_ORDER,)
-            )
+            return self.channels.read_many(batches, scan_point=True)
         except ChannelIOError as error:
             self._raise_scan_io_error(
                 operation="read",
@@ -857,10 +855,10 @@ class ScanLogic(QtCore.QThread):
 
     def multi_thread_write(self, level_index, target_index):
         """Write one point through the channel service: devices in parallel,
-        the channels of one device in setter order. Shift-compensation groups
-        run after the plain writes of the point: compensated sources next,
-        compensated targets last, so a target correction always sees the
-        source value written at this point. An aborted write (a force stop
+        the channels of one device in setter order. The service orders the
+        virtual channels by their dependencies: a compensated target runs
+        after its source, so its correction always sees the source value
+        written at this point. An aborted write (a force stop
         during an artificial ramp) stops the scan. Returns the results."""
         writing_device_channels = self._build_write_payload(level_index, target_index)
         if len(writing_device_channels) == 0:
@@ -873,12 +871,7 @@ class ScanLogic(QtCore.QThread):
             for device, channel_values in writing_device_channels.items()
         }
         try:
-            results = self.channels.write_many(
-                batches,
-                WriteSource.SCAN,
-                scan_point=True,
-                later_phases=tuple((group,) for group in COMPENSATED_WRITE_ORDER),
-            )
+            results = self.channels.write_many(batches, WriteSource.SCAN, scan_point=True)
         except ChannelIOError as error:
             self._stop_if_aborted(error.results)
             self._raise_scan_io_error(

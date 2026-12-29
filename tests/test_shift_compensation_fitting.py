@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from core.shift_compensation.fitting import (
+from zcore.channels.shift_compensation.fitting import (
     MODEL_COSINE,
     MODEL_POLYNOMIAL,
     FitResult,

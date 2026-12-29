@@ -11,13 +11,13 @@ devices to their Runner with the real write source, as the bridge facade does
 for the old catalog. The system device (``default``) is in ``system.py``, the
 provider of virtual channels in ``virtual.py``.
 
-A provider's ``write`` returns True for a write that ran, False for a partial
-write; it raises for an unknown channel and for a device error.
+A provider's ``write`` returns when the write ran; it raises for an unknown
+channel and for a device error.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from zcore.results import DeviceOperationError, Status
@@ -37,10 +37,6 @@ class LegacyProvider:
     The maps are read through ``setters()`` and ``getters()`` at every call,
     because the main window replaces them whenever its channel catalog
     changes (artificial channel names, Shift Compensation mappings).
-
-    For devices in ``incomplete_on_false`` a setter that returns ``False``
-    reports a partial write (the compensated groups of Shift Compensation);
-    the return value of any other setter carries no meaning.
     """
 
     origin = Origin.LEGACY
@@ -49,12 +45,9 @@ class LegacyProvider:
         self,
         setters: Callable[[], CallableMaps],
         getters: Callable[[], CallableMaps],
-        *,
-        incomplete_on_false: Collection[str] = (),
     ):
         self._setters = setters
         self._getters = getters
-        self._incomplete_on_false = frozenset(incomplete_on_false)
 
     # --- device names --------------------------------------------------
 
@@ -76,13 +69,11 @@ class LegacyProvider:
 
     # --- calls -----------------------------------------------------------
 
-    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> bool:
-        """Call the setter. Returns False only for a partial write of a
-        device in ``incomplete_on_false``. ``full`` is the name the caller
-        used, for the error text. Reflected callables take no source."""
-        setter = _callable(self._setters(), device, name, full)
-        result = setter(value)
-        return not (device in self._incomplete_on_false and result is False)
+    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> None:
+        """Call the setter; its return value carries no meaning. ``full`` is
+        the name the caller used, for the error text. Reflected callables take
+        no source."""
+        _callable(self._setters(), device, name, full)(value)
 
     def read(self, device: str, name: str, full: str):
         return _callable(self._getters(), device, name, full)()
@@ -160,7 +151,7 @@ class RunnerProvider:
         _callable(maps, device, name, full)
         return self._runners()[device]
 
-    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> bool:
+    def write(self, device: str, name: str, value, full: str, source: WriteSource = WriteSource.SCAN) -> None:
         runner = self._runner(self._setters(), device, name, full)
         try:
             runner_source = RUNNER_SOURCES[WriteSource(source)]
@@ -171,10 +162,9 @@ class RunnerProvider:
         if result.status is Status.CANCELLED and runner.halted:
             # A scan Stop halted this write (a ramp stops where it is), as an
             # old device's force stop ends its ramp early: not an error.
-            return True
+            return
         if not result.is_ok:
             raise DeviceOperationError(runner.name, operation.describe(), result)
-        return True
 
     def read(self, device: str, name: str, full: str):
         runner = self._runner(self._getters(), device, name, full)
