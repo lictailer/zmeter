@@ -1,6 +1,7 @@
 """Only synthetic maps, fake routed channels and temporary directories."""
 from dataclasses import asdict, replace
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -38,11 +39,15 @@ class FakeRouter:
         self.geometry, self.template, self.shift = geometry, template((geometry.y_points, geometry.x_points)), (0, 0)
         self.values = {geometry.x: 0, geometry.y: 0}
         self.writes, self.requests = [], []
-        self.main_window = SimpleNamespace(active_scan_range_limits={})
+        self.limits = {}
         self.catalog = {}
         for ref, access in ((geometry.x, "writable"), (geometry.y, "writable"), (geometry.signal, "readable")):
             self.catalog.setdefault(ref.device, {"writable": [], "readable": []})[access].append(ref.channel)
         self.on_write = self.on_read = None
+
+    def write_refusal(self, device, channel, value):
+        low, high = self.limits.get((device, channel), (-math.inf, math.inf))
+        return None if low <= value <= high else f"outside scan limit: {value} not in [{low}, {high}]"
 
     def route_command(self, request):
         self.requests.append(request)
@@ -257,8 +262,8 @@ class PositionWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             logic, router = self.make_logic(directory)
             g = logic.settings.map
-            router.main_window.active_scan_range_limits[(g.x.device, g.x.channel)] = (-0.01, 0.01)
-            with self.assertRaisesRegex(ValueError, "global limits"): logic.acquire_reference()
+            router.limits[(g.x.device, g.x.channel)] = (-0.01, 0.01)
+            with self.assertRaisesRegex(ValueError, "outside scan limit"): logic.acquire_reference()
             self.assertEqual(router.writes, [])
             path = Path(directory) / "file-not-directory"
             path.write_text("existing data")

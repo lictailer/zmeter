@@ -211,6 +211,27 @@ def scan_limits(entry: DeviceEntry, channels: DeviceChannels) -> dict[tuple[str,
     return limits
 
 
+def wider_than_device(entry: DeviceEntry, channels: DeviceChannels) -> list[str]:
+    """One line for each stored scan range that reaches beyond the driver's
+    maximum range (a hand-edited file, or a driver whose range changed). Both
+    limits are checked at every write, so the narrower one applies."""
+    lines = []
+    for channel in channels.controls:
+        scan_range = entry.scan_ranges.get(channel.name)
+        if scan_range is None or channel.max_range is None:
+            continue
+        low, high = channel.max_range
+        if any(
+            value is not None and not low <= value <= high
+            for value in (scan_range.low, scan_range.high)
+        ):
+            lines.append(
+                f"The scan range of {entry.name}_{channel.name} reaches beyond the "
+                f"device's range {low:g} to {high:g}; the narrower limit applies."
+            )
+    return lines
+
+
 # --- channel defaults file ---------------------------------------------------
 
 

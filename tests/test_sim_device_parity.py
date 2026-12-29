@@ -48,7 +48,7 @@ from core.setup_capture.runtime import SKIP_NO_GETTERS, SnapshotRun
 from core.shared_runtime import RuntimeServices
 from devices.sim_device.driver import ROOM_TEMPERATURE_K
 from zcore.channels import WriteSource
-from zcore.results import DeviceOperationError
+from zcore.runner import Operation, Source
 
 SEED = 12345
 MOCK = "mock_device_0"
@@ -261,7 +261,7 @@ class DeviceLimitTests(TwoDeviceWindowCase):
     """Phase 2 PR 13: sim_device's channels go through its Runner in the
     channel service (``RunnerProvider``). A sweep point outside the device
     limit is a refused write: that point's readouts are NaN and the scan goes
-    on. Other writes outside the limit still raise, as through the facade."""
+    on."""
 
     def test_sweep_point_outside_the_device_limit_is_nan(self):
         logic = self.run_scan(SIM, ["channel_B"], (0.5, 20.0, 1.0))
@@ -270,9 +270,25 @@ class DeviceLimitTests(TwoDeviceWindowCase):
         self.assertFalse(np.isnan(data[[0, 2]]).any())
         self.assertAlmostEqual(self.logic(SIM).get_channel_A(), 1.0, delta=0.01)
 
-    def test_write_info_outside_the_device_limit_still_raises(self):
-        with self.assertRaisesRegex(DeviceOperationError, "outside device limit"):
-            self.window.write_info(20.0, f"{SIM}_channel_A", source=WriteSource.QUEUE)
+    def test_other_writes_outside_the_device_limit_are_refused(self):
+        result = self.window.channel_service.write(f"{SIM}_channel_A", 20.0, WriteSource.QUEUE)
+        self.assertTrue(result.refused)
+        self.assertIn("outside device limit", result.reason)
+
+    def test_panel_writes_go_through_the_safety_gate(self):
+        panel = self.window.equips[SIM]
+        submitted = []
+        submit = panel.runner.submit
+        panel.runner.submit = lambda operation, *args: submitted.append(operation) or submit(operation, *args)
+        self.addCleanup(setattr, panel.runner, "submit", submit)
+        refused = panel._submit(Operation.set("channel_A", 20.0, source=Source.PANEL)).result(5)
+        self.assertFalse(refused.is_ok)
+        self.assertIn("outside device limit", refused.reason)
+        self.assertEqual(submitted, [])
+        # A scan range does not limit the panel.
+        self.window.active_scan_range_limits = {(SIM, "channel_A"): (0.0, 0.1)}
+        self.assertTrue(panel._submit(Operation.set("channel_A", 0.5, source=Source.PANEL)).result(5).is_ok)
+        self.assertEqual([operation.value for operation in submitted], [0.5])
 
 
 class RunnerProviderGuardTests(TwoDeviceWindowCase):

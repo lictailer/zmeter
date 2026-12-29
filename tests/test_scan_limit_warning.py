@@ -9,46 +9,43 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from core.mainWindow import MainWindow
 from core.scan import Scan
+from zcore.channels import ChannelId, ChannelSpec, Origin
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
+from zcore.channels.system import SystemDevice
+from zcore.channels.virtual import VirtualProvider
+from zcore.safety import SafetyGate
 
 
 def _noop(_value):
     return None
 
 
-def _catalog_window(setters, limits):
-    window = SimpleNamespace(
-        setter_equipment_info_for_scanning=setters,
-        active_scan_range_limits=limits,
-    )
-    window._setter_label_for_channel = (
-        lambda channel: MainWindow._setter_label_for_channel(window, channel)
-    )
-    window.get_variable = lambda channel, label: MainWindow.get_variable(
-        window, channel, label
-    )
-    return window
-
-
 class ChannelsWithoutScanLimitTests(unittest.TestCase):
     def setUp(self):
-        self.window = _catalog_window(
-            {
-                "nidaq_0": {"AO0": _noop, "AO1": _noop},
-                "keithley_0": {"voltage": _noop},
-                "default": {"wait": _noop, "count": _noop, "slack_notification": _noop},
-                "artificial_channel": {"x": _noop},
-                "compensated_source": {"nidaq_0_AO0": _noop},
-                "compensated_target": {"nidaq_0_AO1": _noop},
-            },
-            {("nidaq_0", "AO0"): (-1.0, 1.0)},
+        self.limits = {("nidaq_0", "AO0"): (-1.0, 1.0)}
+        setters = {
+            "nidaq_0": {"AO0": _noop, "AO1": _noop},
+            "keithley_0": {"voltage": _noop},
+        }
+        self.service = ChannelService(
+            LegacyProvider(lambda: setters, lambda: {"nidaq_0": {"AI0": _noop}}),
+            gate=SafetyGate(lambda: self.limits),
         )
+        self.service.add_provider(SystemDevice(_noop))
 
     def _missing(self, channels):
-        return MainWindow.channels_without_scan_limit(self.window, channels)
+        return self.service.channels_without_scan_limit(channels)
+
+    def _virtual(self, device, **depends_on):
+        channels = {
+            name: SimpleNamespace(
+                spec=ChannelSpec(ChannelId(device, name), origin=Origin.VIRTUAL), depends_on=names
+            )
+            for name, names in depends_on.items()
+        }
+        self.service.add_provider(VirtualProvider(device, lambda: channels))
 
     def test_lists_exactly_the_unlimited_physical_channels_once_in_order(self):
         self.assertEqual(
@@ -59,39 +56,33 @@ class ChannelsWithoutScanLimitTests(unittest.TestCase):
         )
 
     def test_nothing_when_all_written_channels_have_limits(self):
-        self.window.active_scan_range_limits[("nidaq_0", "AO1")] = (0.0, 2.0)
-        self.window.active_scan_range_limits[("keithley_0", "voltage")] = (-5.0, 5.0)
+        self.limits[("nidaq_0", "AO1")] = (0.0, 2.0)
+        self.limits[("keithley_0", "voltage")] = (-5.0, 5.0)
         self.assertEqual(
             self._missing(["nidaq_0_AO0", "nidaq_0_AO1", "keithley_0_voltage"]), []
         )
 
-    def test_virtual_channels_are_skipped(self):
+    def test_built_in_channels_and_readouts_are_not_listed(self):
         self.assertEqual(
-            self._missing(
-                [
-                    "default_wait",
-                    "default_count",
-                    "default_slack_notification",
-                    "artificial_channel_x",
-                    "compensated_source_nidaq_0_AO0",
-                    "compensated_target_nidaq_0_AO1",
-                ]
-            ),
-            [],
+            self._missing(["default_wait", "default_slack_notification", "nidaq_0_AI0"]), []
+        )
+
+    def test_virtual_channels_name_the_channels_behind_them(self):
+        self._virtual("artificial_channel", n=("nidaq_0_AO0", "nidaq_0_AO1"))
+        self._virtual(
+            "compensated_target",
+            nidaq_0_AO0=("nidaq_0_AO0", "artificial_channel_n", "keithley_0_voltage"),
+        )
+        self.assertEqual(self._missing(["artificial_channel_n"]), ["nidaq_0_AO1"])
+        self.assertEqual(
+            self._missing(["compensated_target_nidaq_0_AO0"]),
+            ["keithley_0_voltage", "nidaq_0_AO1"],
         )
 
     def test_channels_missing_from_the_catalog_are_skipped(self):
-        self.assertEqual(self._missing(["sr860_0_amplitude", "nidaq_0_AO7"]), [])
-
-    def test_label_is_resolved_with_the_write_info_prefix_rule(self):
-        window = _catalog_window(
-            {"lockin": {"0_x": _noop}, "lockin_0": {"x": _noop}},
-            {("lockin_0", "x"): (-1.0, 1.0)},
-        )
-        # write_info takes the first matching label: "lockin", channel "0_x".
+        self._virtual("artificial_channel", n=("gone_AO0", "nidaq_0_AO7"))
         self.assertEqual(
-            MainWindow.channels_without_scan_limit(window, ["lockin_0_x"]),
-            ["lockin_0_x"],
+            self._missing(["sr860_0_amplitude", "nidaq_0_AO7", "artificial_channel_n"]), []
         )
 
 
@@ -108,8 +99,8 @@ class WriteInfoLabelTests(unittest.TestCase):
         }
         self.service = ChannelService(
             LegacyProvider(lambda: setters, dict),
-            scan_limits=lambda: {("lockin", "0_x"): (-1.0, 1.0)},
-            on_scan_limit_refusal=self.logged.append,
+            gate=SafetyGate(lambda: {("lockin", "0_x"): (-1.0, 1.0)}),
+            log=lambda _level, message: self.logged.append(message),
         )
 
     def _write(self, value, channel):
@@ -122,7 +113,7 @@ class WriteInfoLabelTests(unittest.TestCase):
     def test_limit_denies_the_write(self):
         self.assertFalse(self._write(2.0, "lockin_0_x"))
         self.assertEqual(self.calls, [])
-        self.assertIn("Denied write 'lockin_0_x'=2.0", self.logged[0])
+        self.assertIn("lockin_0_x = 2.0, outside scan limit", self.logged[0])
 
     def test_nan_is_skipped(self):
         self.assertFalse(self._write(float("nan"), "lockin_0_x"))

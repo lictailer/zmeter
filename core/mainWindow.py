@@ -7,6 +7,7 @@ import time
 from copy import deepcopy
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 
 import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
@@ -24,7 +25,8 @@ from zcore.channels.shift_compensation.logic import (
 )
 from zcore.channels.system import SystemDevice
 from zcore.events import LogEntry
-from zcore.scan_settings import scan_limits
+from zcore.safety import AuditLog, SafetyGate
+from zcore.scan_settings import scan_limits, wider_than_device
 from zcore.session import DeviceStatus
 from zui.bridge.facade import LogicFacade
 from zui.device_log import append_device_log, configure_device_log
@@ -117,6 +119,7 @@ class MainWindow(QtWidgets.QWidget):
         device_session=None,
         device_channels=None,
         device_config_path=None,
+        write_log_dir=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/mainwindow.ui", self)
@@ -234,17 +237,27 @@ class MainWindow(QtWidgets.QWidget):
             else str(device_config_path or "")
         )
         # Every channel read and write goes through the channel service
-        # (ADR 006); write_info and read_info forward to it. It owns the
-        # newest value of each channel written or read (and the scan setup
-        # snapshots). The legacy provider reads the catalog maps at every
-        # call, because a catalog change replaces them.
+        # (ADR 006); write_info and read_info forward to it. Its safety gate
+        # is the one place that refuses a value. It owns the newest value of
+        # each channel written or read (and the scan setup snapshots). The
+        # legacy provider reads the catalog maps at every call, because a
+        # catalog change replaces them. ``write_log_dir``: folder of the write
+        # audit log, None for no such file (tests).
         self.channel_service = ChannelService(
             LegacyProvider(
                 lambda: self.setter_equipment_info_for_scanning,
                 lambda: self.getter_equipment_info_for_scanning,
             ),
-            scan_limits=lambda: self.active_scan_range_limits,
-            on_scan_limit_refusal=lambda message: self._log_scan_range("WARNING", message),
+            gate=SafetyGate(lambda: self.active_scan_range_limits),
+            audit=(
+                None
+                if write_log_dir is None
+                else AuditLog(
+                    write_log_dir,
+                    on_error=lambda message: self.log_system_message("WARNING", message),
+                )
+            ),
+            log=self._log_channel_write,
         )
         self.channel_value_record = self.channel_service.record
 
@@ -353,7 +366,20 @@ class MainWindow(QtWidgets.QWidget):
         initial_button_plan = self._prepare_device_button_reconciliation(self.equips)
         self._commit_device_button_reconciliation(initial_button_plan)
         self._finalize_device_button_reconciliation(initial_button_plan)
+        self._route_panel_writes()
         self._configure_device_manager_shutdown_hooks()
+
+    def _route_panel_writes(self):
+        """Send the parameter writes of declarative devices' panels through
+        the channel service (source ``panel``)."""
+        for label in self._declarative_runners():
+            self.equips[label].submit_write = partial(self.channel_service.panel_write, label)
+
+    def _log_channel_write(self, level, message):
+        """A line of the channel service: a refused write, or a write to a
+        channel without a scan range. May be called from any thread."""
+        self._log_scan_range(level, message)
+        self.log_system_message(level, message)
 
     def log_system_message(self, level, message) -> bool:
         """Queue one concise application-level message for the System Log."""
@@ -991,15 +1017,16 @@ class MainWindow(QtWidgets.QWidget):
             try:
                 channels = self._session_device_channels(device.name)
             except Exception as exc:
-                problems.append(f"{device.name}: {exc}")
+                problems.append(f"Scan ranges not applied for {device.name}: {exc}")
                 continue
             if channels.problem:
                 if device.entry.scan_ranges:
-                    problems.append(f"{device.name}: {channels.problem}")
+                    problems.append(f"Scan ranges not applied for {device.name}: {channels.problem}")
                 continue
             limits.update(scan_limits(device.entry, channels))
+            problems.extend(wider_than_device(device.entry, channels))
         for problem in problems:
-            message = f"[ScanRange] Scan ranges not applied for {problem}"
+            message = f"[ScanRange] {problem}"
             self._log_scan_range("WARNING", message)
             self.log_system_message("WARNING", message)
         self.scan_range_limits = limits
@@ -2471,46 +2498,15 @@ class MainWindow(QtWidgets.QWidget):
 
         Returns True when the write ran, False when it was skipped (NaN),
         denied by a scan-range limit, or a compensated write was incomplete.
-        ``source`` says who asked (ADR 006); nothing depends on it yet.
+        ``source`` says who asked (ADR 006).
         """
 
         return self.channel_service.write(master, val, source).written
 
-    def _setter_label_for_channel(self, channel):
-        """Device label of a writable channel, as ``write_info`` resolves it.
-
-        The first label in ``setter_equipment_info_for_scanning`` that the
-        channel starts with, followed by an underscore; None when none does.
-        """
-        for label in self.setter_equipment_info_for_scanning:
-            if channel.startswith(f"{label}_"):
-                return label
-        return None
-
     def channels_without_scan_limit(self, channels):
-        """Physical channels in ``channels`` that have no active scan limit.
-
-        Labels are resolved like ``write_info`` does.  Channels that are not
-        physical device channels are skipped: the built-in ``default_*``
-        setters, artificial channels and Shift Compensation channels; the
-        physical writes they cause go through ``write_info`` and are what the
-        limits apply to.  Channels missing from the catalog are skipped too
-        (the scan reports those itself).  Each channel is listed once, in the
-        order given.
-        """
-        virtual_labels = {"default", "artificial_channel", *SHIFT_COMPENSATION_GROUPS}
-        limits = getattr(self, "active_scan_range_limits", {})
-        missing = []
-        for channel in dict.fromkeys(channels):
-            label = self._setter_label_for_channel(channel)
-            if label is None or label in virtual_labels:
-                continue
-            variable = self.get_variable(channel, label)
-            if variable not in self.setter_equipment_info_for_scanning[label]:
-                continue
-            if (label, variable) not in limits:
-                missing.append(channel)
-        return missing
+        """The device channels written by ``channels`` that have no scan range,
+        those behind artificial and compensated channels included."""
+        return self.channel_service.channels_without_scan_limit(channels)
 
     # def get_variable(self, name):
     #     counter = False

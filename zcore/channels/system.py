@@ -69,8 +69,10 @@ class SystemDevice:
     def read(self, device: str, name: str, full: str):
         raise missing_channel_error(device, name, full)
 
+    def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
+        if name not in self.CHANNELS:
+            raise missing_channel_error(device, name, full or f"{device}_{name}")
+        return ChannelSpec(ChannelId(self.device, name), access=Access.WRITE, origin=self.origin)
+
     def specs(self) -> tuple[ChannelSpec, ...]:
-        return tuple(
-            ChannelSpec(ChannelId(self.device, name), access=Access.WRITE, origin=self.origin)
-            for name in self.CHANNELS
-        )
+        return tuple(self.spec(self.device, name) for name in self.CHANNELS)

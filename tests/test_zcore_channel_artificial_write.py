@@ -51,8 +51,6 @@ class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
             result.reason, "refused by the artificial channel: original_limit_exceeded"
         )
         self.assertIsNone(self.service.record.latest("artificial_channel_n"))
-        # The scan's skip flag belongs to sweep points only.
-        self.assertFalse(self.service.consume_scan_limit_refusal())
 
     def test_ramp_stopped_by_a_force_stop_is_aborted_and_not_recorded(self):
         self.artificial.answer = {"skipped": False, "aborted": True}

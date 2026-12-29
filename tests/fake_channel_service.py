@@ -4,13 +4,13 @@ PR 12, ADR 006).
 ``FakeChannelService`` is the real ``ChannelService`` with a provider that
 calls ``write(value, full_name)`` and ``read(full_name)``, the signatures of
 the fake main windows the scan engine tests used before PR 12. Only the
-devices are fake: the NaN skip, the device lookup, the skip flags and the
+devices are fake: the NaN skip, the device lookup, the safety gate and the
 value record are the service's own.
 """
 
 from __future__ import annotations
 
-from zcore.channels import WriteResult, WriteSource
+from zcore.channels import ChannelId, ChannelSpec, WriteResult, WriteSource
 from zcore.channels.artificial import artificial_provider
 from zcore.channels.service import ChannelService, is_nan
 from zcore.channels.shift_compensation.logic import compensation_providers
@@ -39,6 +39,8 @@ class FakeArtificialPair:
     def read_channel_value(self, name):
         return self.values[name]
 
+    preview = None
+
     def forget_pending_target(self):
         pass
 
@@ -60,6 +62,9 @@ class _FunctionProvider:
 
     write_device = read_device = _first_match
 
+    def spec(self, device, name, full=None):
+        return ChannelSpec(ChannelId(device, name))
+
     def write(self, device, name, value, full, source=WriteSource.SCAN):
         if self._write is None:
             raise AssertionError(f"unexpected write {full}={value!r}")
@@ -76,7 +81,7 @@ class FakeChannelService(ChannelService):
     ``artificial``: the artificial channel pair (real or fake) or its Qt
     adapter, for the ``artificial_channel`` device. ``compensation``: a Shift Compensation
     logic. ``refuse(full, value)``: True refuses a
-    write as a scan range would (the refusal flag is set)."""
+    write as a scan range would."""
 
     def __init__(
         self,
@@ -97,9 +102,8 @@ class FakeChannelService(ChannelService):
                 self.add_provider(provider)
         self._refuse = refuse
 
-    def write(self, channel, value, source=WriteSource.SCAN, *, scan_point=False):
+    def _write(self, channel, value, source, scan_point):
         full = channel if isinstance(channel, str) else channel.full
         if self._refuse is not None and not is_nan(value) and self._refuse(full, value):
-            self.mark_scan_limit_refusal()
             return WriteResult.refusal(full, value, "outside scan limit: test", source)
-        return super().write(channel, value, source, scan_point=scan_point)
+        return super()._write(channel, value, source, scan_point)

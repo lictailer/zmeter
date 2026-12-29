@@ -57,12 +57,11 @@ class RouterIO:
             raise ValueError(f"Unavailable {access} channel: {ref.device}/{ref.channel}")
         if access == "writable" and value is not None:
             value = finite(value, "Channel target")
-            window = getattr(self.router, "main_window", None)
-            limits = getattr(window, "active_scan_range_limits", {}).get((ref.device, ref.channel))
             # Core scan writes can skip out-of-range points. Coordinators must
             # refuse before recording a measurement at an unexecuted target.
-            if limits is not None and not limits[0] <= value <= limits[1]:
-                raise ValueError(f"{ref.device}/{ref.channel}={value:g} outside global limits {limits}")
+            refusal = self.router.write_refusal(ref.device, ref.channel, value)
+            if refusal:
+                raise ValueError(f"{ref.device}/{ref.channel}={value:g} refused: {refusal}")
 
     def read(self, ref):
         self.validate(ref, "readable")

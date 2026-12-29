@@ -294,6 +294,9 @@ class QtTests(unittest.TestCase):
         motors = StepperLogic(controller)
         motors.connect("FAKE")
         class Router:
+            def write_refusal(self, device, channel, value):
+                return None
+
             def route_command(self, request):
                 action, channel = request["action"], request["channel"]
                 if action == "list_catalog":

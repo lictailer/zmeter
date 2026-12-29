@@ -13,6 +13,7 @@ from zcore.channels import (
 )
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
+from zcore.safety import SafetyGate
 
 
 class _Catalog:
@@ -46,8 +47,8 @@ class _Catalog:
 def _service(catalog, limits=None, log=None):
     return ChannelService(
         LegacyProvider(lambda: catalog.setters, lambda: catalog.getters),
-        scan_limits=lambda: {} if limits is None else limits,
-        on_scan_limit_refusal=None if log is None else log.append,
+        gate=SafetyGate(lambda: {} if limits is None else limits),
+        log=None if log is None else lambda level, message: log.append((level, message)),
     )
 
 
@@ -71,24 +72,31 @@ class WriteTests(unittest.TestCase):
         self.assertFalse(result.refused)
         self.assertEqual(self.catalog.calls, [])
         self.assertIsNone(self.service.record.latest("dev_a"))
-        self.assertFalse(self.service.consume_scan_limit_refusal())
 
-    def test_scan_limit_refusal_has_a_reason_a_log_line_and_sets_the_flag_once(self):
+    def test_scan_limit_refusal_has_a_reason_and_a_log_line(self):
         result = self.service.write("dev_a", 2.0)
         self.assertIs(result.status, WriteStatus.REFUSED)
         self.assertTrue(result.reason.startswith("outside scan limit"))
         self.assertEqual(
-            self.log, ["[ScanRange] Denied write 'dev_a'=2.0 outside [-1.0, 1.0]."]
+            self.log,
+            [
+                (
+                    "WARNING",
+                    "Write refused (scan): dev_a = 2.0, outside scan limit: 2.0 not in [-1.0, 1.0].",
+                )
+            ],
         )
         self.assertEqual(self.catalog.calls, [])
         self.assertIsNone(self.service.record.latest("dev_a"))
-        self.assertTrue(self.service.consume_scan_limit_refusal())
-        self.assertFalse(self.service.consume_scan_limit_refusal())
 
-    def test_refusal_from_any_source_sets_the_flag_and_reset_clears_it(self):
-        self.service.write("dev_a", -3.0, WriteSource.QUEUE)
-        self.service.reset_scan_limit_refusal()
-        self.assertFalse(self.service.consume_scan_limit_refusal())
+    def test_refused_sweep_points_are_logged_once_per_channel_and_scan(self):
+        for value in (2.0, 3.0):
+            self.service.write("dev_a", value, scan_point=True)
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("counted in the scan log", self.log[0][1])
+        self.service.scan_boundary()
+        self.service.write("dev_a", 2.0, scan_point=True)
+        self.assertEqual(len(self.log), 2)
 
     def test_limit_bounds_are_inclusive_and_other_channels_unlimited(self):
         self.assertTrue(self.service.write("dev_a", 1.0).written)

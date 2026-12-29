@@ -82,7 +82,7 @@ class VirtualContext:
         return self._service.read(self._declared(name))
 
     def write(self, name: str, value) -> WriteResult:
-        result = self._service.write(self._declared(name), value, self.source)
+        result = self._service.write_dependency(self._declared(name), value, self.source)
         if not result.written:
             self.unfinished.append(result)
         return result
@@ -120,7 +120,9 @@ class VirtualProvider:
 
     ``channels()`` returns ``{name: VirtualChannel}``; it is read at every
     call, because a configuration change can rename or replace them.
-    ``coupled``: the channels form one point together (the artificial pair).
+    ``coupled``: the channels form one point together (the artificial pair);
+    ``preview(targets)`` then tells which targets it would refuse and where
+    they put its original channels (``zcore/channels/skip_count.py``).
     ``reset()`` is called at scan start and end.
     """
 
@@ -132,11 +134,13 @@ class VirtualProvider:
         channels: Callable[[], Mapping[str, VirtualChannel]],
         *,
         coupled: bool = False,
+        preview: Callable | None = None,
         reset: Callable[[], None] | None = None,
     ):
         self.device = device
         self._channels = channels
         self._coupled = bool(coupled)
+        self.preview = preview
         self._reset = reset
 
     def devices(self) -> tuple[str, ...]:
@@ -161,6 +165,9 @@ class VirtualProvider:
         if not self._coupled or len(names) < 2:
             return ()
         return (frozenset(ChannelId(self.device, name) for name in names),)
+
+    def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
+        return self.channel(name, full).spec
 
     def specs(self) -> tuple[ChannelSpec, ...]:
         return tuple(channel.spec for channel in self._channels().values())

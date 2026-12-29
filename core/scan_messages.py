@@ -13,6 +13,9 @@ import re
 from PyQt6 import QtCore, QtWidgets
 
 
+MAX_QUESTION_LINES = 20
+
+
 class MessageLine(QtWidgets.QLabel):
     """One line that shows the latest notice of a window.
 
@@ -60,6 +63,42 @@ class MessageLine(QtWidgets.QLabel):
                 self._message, QtCore.Qt.TextElideMode.ElideRight, width
             )
         )
+
+
+def ask_run_anyway(parent, title, lines) -> bool:
+    """Ask before a start whose points partly lie outside a limit. ``lines``
+    names each channel with its count. Cancel is the default."""
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+    box.setWindowTitle(title)
+    box.setText(
+        "Some points are outside a limit. They will not be set, and their "
+        "readings will be NaN:"
+    )
+    shown = list(lines[:MAX_QUESTION_LINES])
+    if len(lines) > len(shown):
+        shown.append(f"... and {len(lines) - len(shown)} more")
+    box.setInformativeText("\n".join(shown))
+    run = box.addButton("Run anyway", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(cancel)
+    box.exec()
+    return box.clickedButton() is run
+
+
+def refused_write_lines(logic):
+    """The report at the end of a scan: how many points of each channel a
+    limit refused, and the refused "manual set before/after" writes."""
+    lines = [
+        f"[Skipped points] {channel}: {refused.count} point(s) not set, recorded as "
+        f"NaN; first {refused.value}: {refused.reason}"
+        for channel, refused in logic.refused_points.items()
+    ]
+    lines.extend(
+        f"[Manual set] {channel} = {value} was not set: {reason}"
+        for (channel, value), reason in logic.refused_manual_sets.items()
+    )
+    return lines
 
 
 def _reason(error):

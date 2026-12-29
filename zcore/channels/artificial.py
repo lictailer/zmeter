@@ -630,6 +630,37 @@ class ArtificialChannelPair:
         )
         return float(original_vec[0]), float(original_vec[1])
 
+    def preview(self, targets: dict[str, np.ndarray]):
+        """What a scan of ``targets`` (``{artificial channel: values}``, arrays
+        that broadcast together) would do, without writing anything: ``(refused,
+        {original channel: values})``. A channel that is missing or NaN counts
+        with its present value."""
+        values = []
+        for name in self.artificial_channels:
+            present = self._commanded_artificial_values[name]
+            wanted = np.asarray(targets.get(name, present), dtype=float)
+            values.append(np.where(np.isnan(wanted), present, wanted))
+        values = np.broadcast_arrays(*values)
+        shifted = [v - offset for v, offset in zip(values, self._original_to_artificial_offset)]
+        originals = {}
+        refused = np.zeros(values[0].shape, dtype=bool)
+        close = np.zeros(values[0].shape, dtype=bool)
+        for name, (from_x, from_y) in zip(self.original_channels, self._artificial_to_original_matrix):
+            original = from_x * shifted[0] + from_y * shifted[1]
+            low, high = self.original_channel_limits[name]
+            refused |= (original < low) | (original > high)
+            margin = 1e-9 * max(1.0, abs(low), abs(high))
+            close |= (abs(original - low) < margin) | (abs(original - high) < margin)
+            originals[name] = original
+        # A target on a limit: the last digit decides, so use the very
+        # calculation of the write.
+        for index in zip(*np.nonzero(close)):
+            exact = self._artificial_to_original_coordinate(*(float(v[index]) for v in values))
+            refused[index] = not self._is_original_coordinate_within_limits(*exact)
+            for name, value in zip(self.original_channels, exact):
+                originals[name][index] = value
+        return refused, originals
+
     def _original_to_artificial_coordinate(
         self, original_channel_x_value: float, original_channel_y_value: float
     ) -> tuple[float, float]:
@@ -925,5 +956,6 @@ def artificial_provider(pair: ArtificialChannelPair) -> VirtualProvider:
         ARTIFICIAL_DEVICE,
         lambda: {name: ArtificialChannel(pair, name) for name in pair.artificial_channels},
         coupled=True,
+        preview=pair.preview,
         reset=pair.forget_pending_target,
     )

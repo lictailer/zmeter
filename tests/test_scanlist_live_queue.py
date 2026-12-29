@@ -81,6 +81,9 @@ class _FakeQueuedScan:
         self.lock_states = []
         self.current_lock_observed = threading.Event()
 
+    def skipped_point_lines(self):
+        return []
+
     def set_queue_configuration_locked(self, locked):
         self.lock_states.append(bool(locked))
         if locked:

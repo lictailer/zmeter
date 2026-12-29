@@ -449,7 +449,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         terminals = []
         resets = []
         channels = SimpleNamespace(
-            reset_scan_refusals=lambda: resets.append("refusals")
+            scan_boundary=lambda: resets.append("refusals")
         )
         logic = SimpleNamespace(
             channels=channels,
@@ -475,7 +475,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
     def test_successful_scan_worker_emits_terminal_result(self):
         terminals = []
         logic = SimpleNamespace(
-            channels=SimpleNamespace(reset_scan_refusals=lambda: None),
+            channels=SimpleNamespace(scan_boundary=lambda: None),
             max_level=0,
             participating_device_ids=("device_a",),
             looping=lambda _level: None,

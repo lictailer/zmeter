@@ -134,18 +134,15 @@ class MainWindowShutdownTests(unittest.TestCase):
             "guard": {"voltage": writes.append}
         }
         self.window.active_scan_range_limits = {("guard", "voltage"): (-1.0, 1.0)}
-        system_log_before = self.window.system_log.toPlainText()
         self.window.write_info(2.0, "guard_voltage")
 
         self.assertEqual(writes, [])
         log_text = self.window.scan_range_window.log_plainTextEdit.toPlainText()
         self.assertIn("[WARNING]", log_text)
-        self.assertIn("Denied write 'guard_voltage'=2.0", log_text)
-        self.assertIn("outside [-1.0, 1.0]", log_text)
-        self.assertEqual(
-            self.window.system_log.toPlainText(),
-            system_log_before,
-        )
+        line = "Write refused (scan): guard_voltage = 2.0, outside scan limit: 2.0 not in [-1.0, 1.0]."
+        self.assertIn(line, log_text)
+        # The operator sees a refusal in the main window too.
+        self.assertIn(line, self.window.system_log.toPlainText())
 
     def test_router_lease_spans_catalog_lookup_and_response_construction(self):
         observations = []
@@ -552,6 +549,7 @@ class ManualSealTests(unittest.TestCase):
             _queue_run_started=False,
             _queue_completion_delivered=True,
             _queue_start_problems=mock.Mock(return_value=[]),
+            _queue_skipped_point_lines=mock.Mock(return_value=[]),
             _log_warning=mock.Mock(),
             _log_info=mock.Mock(),
         )

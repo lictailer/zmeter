@@ -38,6 +38,7 @@ from tests.test_scan_persistence import _PersistenceMainWindow
 from zcore.channels.artificial import artificial_provider
 from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
+from zcore.safety import SafetyGate
 
 SETTERS = {"nidaq_0": ["AO0", "AO1"]}
 GETTERS = {"nidaq_0": ["AI0", "AI1"]}
@@ -71,7 +72,7 @@ class ManualSetThroughTheRealChannelServiceTests(unittest.TestCase):
         }
         self.service = ChannelService(
             LegacyProvider(lambda: setters, dict),
-            scan_limits=lambda: {("gate", "V"): (0.0, 5.0)},
+            gate=SafetyGate(lambda: {("gate", "V"): (0.0, 5.0)}),
         )
         self.service.add_provider(artificial_provider(self.artificial))
         self.addCleanup(self.service.close)
