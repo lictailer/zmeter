@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import Protocol
 
 from .ids import ChannelId
-from .providers import missing_channel_error
+from .providers import HISTORY, missing_channel_error
 from .results import WriteResult, WriteSource, WriteStatus
 from .specs import ChannelSpec, Origin
 
@@ -40,6 +40,11 @@ class VirtualChannel(Protocol):
     def read(self, ctx: "VirtualContext"): ...
 
     def write(self, value, ctx: "VirtualContext") -> WriteResult: ...
+
+    # Optional, for a channel that passes its value on to one device channel
+    # (the compensated channels): ``writes_to``, its full name, whose History
+    # it shares, and ``requested_value(value, ctx)``, the request that gives
+    # ``value`` on that channel.
 
 
 class UndeclaredDependencyError(RuntimeError):
@@ -80,6 +85,16 @@ class VirtualContext:
 
     def read(self, name: str):
         return self._service.read(self._declared(name))
+
+    def readback(self, output: str, source: str):
+        """The present value of the dependency ``output`` from its readback
+        ``source`` (``HISTORY`` or a readout channel, also a dependency)."""
+        if source != HISTORY:
+            self._declared(source)
+        return self._service.readback(self._declared(output), source)
+
+    def output_mark(self, name: str):
+        return self._service.output_mark(self._declared(name))
 
     def write(self, name: str, value) -> WriteResult:
         result = self._service.write_dependency(self._declared(name), value, self.source)

@@ -45,7 +45,7 @@ from .catalog import (
     full_channels,
 )
 from .ids import ChannelId, UnknownChannelError
-from .providers import LegacyProvider, RunnerProvider
+from .providers import HISTORY, LegacyProvider, RunnerProvider
 from .results import WriteSource
 from .service import ChannelService
 from .shift_compensation.logic import (
@@ -168,6 +168,9 @@ class SessionChannels:
             self.service.read,
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
+            readback=self.service.readback,
+            output_mark=self.service.output_mark,
+            default_readback=self.default_readback,
             should_abort_ramp=lambda: self.stop_requested,
             resolve_device_label=self.device_of,
         )
@@ -204,6 +207,15 @@ class SessionChannels:
     def readout_channels(self) -> dict[str, list[str]]:
         """``{device: readout channel names}``, a copy."""
         return {device: list(names) for device, names in self._catalog.getter_channels.items()}
+
+    def default_readback(self, channel: str) -> str:
+        """The readback of control channel ``channel`` when none was chosen:
+        ``HISTORY`` for a declarative device, else the readout of the same
+        name, "" when it has neither."""
+        catalog = self._catalog
+        if channel in catalog.history_channels:
+            return HISTORY
+        return channel if channel in full_channels(catalog.getter_channels) else ""
 
     def router_catalog(self) -> dict[str, dict[str, list[str]]]:
         """``{device: {"readable": [...], "writable": [...]}}``, a copy.
@@ -383,7 +395,9 @@ class SessionChannels:
         # Mappings whose channels are gone are switched off (and named in the
         # log); their compensated channels were not in the catalog any more.
         self.compensation.set_available_channels(
-            self._raw_channels(catalog.setter_channels), self._raw_channels(catalog.getter_channels)
+            self._raw_channels(catalog.setter_channels),
+            self._raw_channels(catalog.getter_channels),
+            catalog.history_channels,
         )
 
     @staticmethod
@@ -415,11 +429,25 @@ class SessionChannels:
         setters[SYSTEM_DEVICE] = self.system_device.setters()
         getters[SYSTEM_DEVICE] = {}
         names = self.artificial.artificial_channels if artificial_names is None else artificial_names
-        published = self.compensation.published_channels(self._raw_channels(setters), self._raw_channels(getters))
+        history = {
+            f"{name}_{channel}"
+            for name, device in equipment.items()
+            for channel in self._history_names(device)
+            if channel in setters[name]
+        }
+        published = self.compensation.published_channels(
+            self._raw_channels(setters), self._raw_channels(getters), history
+        )
         # The service reaches the virtual channels through their providers, so
         # the catalog has their names and no callables.
         virtual = {ARTIFICIAL_DEVICE: tuple(names)}
         virtual.update((group, tuple(found)) for group, found in zip((SOURCE_GROUP, TARGET_GROUP), published) if found)
+        history |= {
+            f"{group}_{channel}"
+            for group in COMPENSATION_GROUPS
+            for channel in virtual.get(group, ())
+            if channel in history
+        }
         setter_channels = {device: tuple(channels) for device, channels in setters.items()} | virtual
         getter_channels = {device: tuple(channels) for device, channels in getters.items()} | virtual
         return DeviceCatalogSnapshot(
@@ -433,7 +461,15 @@ class SessionChannels:
             getter_channels=getter_channels,
             router_catalog=self._router_channels(equipment, setter_channels, getter_channels),
             active_scan_range_limits=self._active_limits(setter_channels),
+            history_channels=history,
         )
+
+    def _history_names(self, device) -> tuple[str, ...]:
+        """The control channels of ``device`` with a History."""
+        runner = self.host.runner(device)
+        if runner is None:
+            return ()
+        return tuple(name for name in runner.spec.controls if runner.has_history(name))
 
     def _router_channels(self, equipment, setter_channels, getter_channels) -> dict:
         catalog = {}

@@ -52,6 +52,12 @@ class CatalogView:
             for source, channel in self._artificial_references()
             if channel in setters or self._device_of(channel) in devices
         )
+        pair = self.window.channels.artificial
+        found.extend(
+            f"artificial-channel readback of {name}: {pair.readback_of(name)}"
+            for name in pair.original_channels
+            if pair.readback_of(name) in getters
+        )
         for device in self.window.equips.values():
             finder = getattr(device, "find_catalog_references", None)
             if callable(finder):
@@ -121,6 +127,9 @@ class CatalogView:
         self.routers.detach(plan["attached"]["removed_objects"])
         done.add("artificial")
         self.window.artificial_channel_2d.refresh_channel_choices(_lists(staged.setter_channels))
+        self.window.artificial_channel_2d.refresh_readback_choices(
+            _lists(staged.getter_channels), staged.history_channels
+        )
         done.add("scans")
         self._show_in_scans(staged)
         done.add("buttons")
@@ -157,6 +166,7 @@ class CatalogView:
         window.refresh_channel_choices(_lists(catalog.setter_channels))
         window.ocx_nested_menu.set_chosen_one(choices[0])
         window.ocy_nested_menu.set_chosen_one(choices[1])
+        window.refresh_readback_choices(_lists(catalog.getter_channels), catalog.history_channels)
 
 
 def _attempt(*steps) -> list[tuple[str, Exception]]:

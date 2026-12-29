@@ -30,7 +30,13 @@ Each block has:
 
 1. Name, **Load CSV...** and a summary of the points (hover for a preview).
 2. Four channel menus: source set, source read, target set, target read. The
-   menus list raw channels only (no `default_*`, no `compensated_*`).
+   menus list raw channels only (no `default_*`, no `compensated_*`). For a
+   set channel of a declarative device the read menu also has **History**, the
+   last value ZMeter set on it ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)
+   section 13), and a new mapping starts with it. History has no noise, so a
+   long source sweep does not add readback noise to the target. It does not
+   see changes made on the instrument's front panel. Saved sets keep their
+   readback.
 3. Fit: **Cosine** `y = A cos(2πx/P + C) + D` with a **Period** box (360 for
    degrees, 6.2832 for radians) and **Free period** (fit P too, starting from
    the box), or **Polynomial** with **Order**. Then **Fit** and **Show plot**
@@ -107,7 +113,7 @@ source's set channel was written through the channel service after that reading
 (raw or compensated), or the reading predates scan start (every source is
 marked stale when a scan starts; the start snapshot then counts as a fresh
 reading). Inside a map at a fixed waveplate angle this means one angle read
-per angle, not per pixel.
+per angle, not per pixel. A History readback needs no reading and no cache.
 
 ## Choosing a scan form
 

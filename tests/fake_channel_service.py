@@ -36,7 +36,10 @@ class FakeArtificialPair:
         self.values[name] = value
         return {"skipped": False, **self.answer}
 
-    def read_channel_value(self, name):
+    def readback_of(self, original):
+        return original
+
+    def read_channel_value(self, name, ctx=None):
         return self.values[name]
 
     preview = None

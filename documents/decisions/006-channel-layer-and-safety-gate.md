@@ -326,6 +326,44 @@ protocol are where they attach, so the core does not change later.
 (`tests/test_layering.py`). From PR 12, `core/scan_logic.py` contains no
 `main_window`, which the layering test checks.
 
+### 13. History and readbacks (phase 2 U2)
+
+Every scan control of a declarative device has a built-in **History**: the
+last value ZMeter set on it, whoever set it (scan, queue, router, panel, the
+last step of a stopped ramp). The Runner keeps it, so no driver changes.
+
+- It is cleared at every connect and by the `reset` action. A write that
+  failed or timed out clears the value of its channel. When nothing is known,
+  the channel is read once with its declared `get` and that value is kept.
+  Without a `get` it is unknown, never 0 (`HistoryUnknownError`).
+- A change on the instrument's front panel is not seen. A readback on a real
+  readout channel sees it.
+- History is not a channel: it is not in the scan's readout list. It is the
+  readback choice `HISTORY` of `ChannelService.readback(output, source)`.
+- Old-style devices have no History; the user picks a readout channel.
+
+The artificial channel and Shift Compensation have one readback per output
+channel: a readout channel or History. The default is History where there is
+one, else the readout of the same name. Saved mapping sets keep their readback;
+artificial channel files saved before U2 get the default.
+
+Rules of the artificial channel since U2:
+
+- Reading `n` or `E` calculates it from the readbacks of the two original
+  channels; before, it returned the last requested value. One reading of the
+  two serves both `n` and `E` of a scan point.
+- Set Config writes nothing and starts from no assumed position. Before, the
+  position was taken as n = E = 0 and the first move wrote those voltages.
+- A write that changes only `n` keeps the last target of `E`, so readback noise
+  does not add up during a sweep. The readbacks give `E` when it has no target
+  yet, and when ZMeter set an original channel outside the artificial channel
+  or its device reconnected since the last write (`ChannelService.output_mark`).
+- A ramp that starts at a reading does not write the start point back.
+- With an unknown present value, a write of `n` alone is refused; a scan point
+  that sets both writes the target without steps, with a warning.
+- A compensated target as an original channel is read back without the
+  correction (`requested_value`), so the calculated `n` and `E` stay right.
+
 ## Relation to earlier ADRs
 
 - ADR 003 decision 4 (two-tier limits) is implemented by the gate of PR 16.

@@ -124,18 +124,27 @@ class ArtificialChannelTests(unittest.TestCase):
         result = lab.write("n", 0.2, source=WriteSource.QUEUE)
         self.assertTrue(result.written)
         self.assertIs(result.source, WriteSource.QUEUE)
-        # Step 0.04 on n is 0.02 on each gate.
+        # Step 0.04 on n is 0.02 on each gate. The first ramp starts at a
+        # reading, which is not written back; the next one at the last target.
         steps = [value for name, value in lab.writes if name == "gate1_V"]
-        np.testing.assert_allclose(steps, [0.0, 0.02, 0.04, 0.06, 0.08, 0.1], atol=1e-12)
+        np.testing.assert_allclose(steps, [0.02, 0.04, 0.06, 0.08, 0.1], atol=1e-12)
+        lab.writes.clear()
+        lab.write("n", 0.24, source=WriteSource.QUEUE)
+        steps = [value for name, value in lab.writes if name == "gate1_V"]
+        np.testing.assert_allclose(steps, [0.1, 0.12], atol=1e-12)
         self.assertEqual(lab.service.record.latest_write("gate1_V").value, lab.values["gate1_V"])
-        self.assertEqual(lab.service.record.latest_write(N).value, 0.2)
+        self.assertEqual(lab.service.record.latest_write(N).value, 0.24)
 
-    def test_readback_is_the_commanded_value_without_a_device_read(self):
+    def test_reading_calculates_back_from_the_original_channels(self):
         lab = self.make()
         lab.write("n", 0.4)
-        self.assertEqual(lab.service.read(N), 0.4)
-        self.assertEqual(lab.service.read(E), 0.0)
-        self.assertEqual(lab.reads, [])
+        lab.reads.clear()
+        self.assertAlmostEqual(lab.service.read(N), 0.4)
+        self.assertAlmostEqual(lab.service.read(E), 0.0)
+        self.assertEqual(lab.reads, ["gate1_V", "gate2_V"])
+        lab.values["gate1_V"] = 0.5  # the front panel
+        self.assertAlmostEqual(lab.service.read(N), 0.7)
+        self.assertAlmostEqual(lab.service.read(E), 0.3)
 
     def test_a_target_outside_the_original_limits_is_refused(self):
         lab = self.make()
@@ -156,8 +165,8 @@ class ArtificialChannelTests(unittest.TestCase):
         lab = self.make(should_abort=should_abort)
         result = lab.write("n", 0.4)
         self.assertIs(result.status, WriteStatus.ABORTED)
-        self.assertAlmostEqual(lab.values["gate1_V"], 0.02)
-        self.assertAlmostEqual(lab.service.read(N), 0.04)
+        self.assertAlmostEqual(lab.values["gate1_V"], 0.04)
+        self.assertAlmostEqual(lab.service.read(N), 0.08)
 
     def test_a_scan_range_on_an_original_channel_refuses_the_artificial_write(self):
         lab = self.make(scan_limits={("gate1", "V"): (-0.05, 0.05)})

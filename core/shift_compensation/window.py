@@ -26,6 +26,7 @@ from zcore.channels.shift_compensation.fitting import (
     MappingCsvError,
     load_mapping_csv,
 )
+from zcore.channels.providers import HISTORY
 from zcore.channels.shift_compensation.logic import (
     Mapping,
     MappingsChanged,
@@ -82,7 +83,7 @@ class MappingPlotWindow(QtWidgets.QWidget):
 
     def show_mapping(self, mapping: Mapping) -> None:
         self.setWindowTitle(f"Shift compensation fit: {mapping.display_name}")
-        self.plot.setLabel("bottom", mapping.source_read or "source")
+        self.plot.setLabel("bottom", mapping.source_label)
         self.plot.setLabel("left", f"shift added to {mapping.target_set or 'target'}")
         self.points.setData(list(mapping.source_values), list(mapping.shift_values))
         x, y = evaluate_points(mapping)
@@ -95,7 +96,7 @@ class MappingPlotWindow(QtWidgets.QWidget):
             self.residuals.setData(list(mapping.source_values), residual)
         else:
             self.residuals.setData([], [])
-        self.residual_plot.setLabel("bottom", mapping.source_read or "source")
+        self.residual_plot.setLabel("bottom", mapping.source_label)
         try:
             self.reference.setValue(mapping.reference_value())
             self.reference.show()
@@ -112,6 +113,7 @@ class MappingBlock(QtWidgets.QGroupBox):
         self.mapping_id = mapping.mapping_id
         self._plot_window: MappingPlotWindow | None = None
         self._refreshing = False
+        self._getter_choices = list(NO_CHOICES)
         self._build()
         self.refresh(mapping)
 
@@ -277,10 +279,20 @@ class MappingBlock(QtWidgets.QGroupBox):
         try:
             self.source_set_menu.set_choices(setter_choices)
             self.target_set_menu.set_choices(setter_choices)
-            self.source_read_menu.set_choices(getter_choices)
-            self.target_read_menu.set_choices(getter_choices)
+            self._getter_choices = getter_choices
+            self._refresh_readback_choices()
         finally:
             self._refreshing = False
+
+    def _refresh_readback_choices(self) -> None:
+        """Each readback menu: the readout channels, and History first when
+        ZMeter keeps the last value set on its set channel."""
+        for output, menu in (
+            (self.source_set_menu, self.source_read_menu),
+            (self.target_set_menu, self.target_read_menu),
+        ):
+            history = [HISTORY] if self.logic.has_history(output.name) else []
+            menu.set_choices([*history, *self._getter_choices])
 
     @staticmethod
     def _set_menu(menu: NestedMenu, channel: str) -> None:
@@ -321,8 +333,9 @@ class MappingBlock(QtWidgets.QGroupBox):
                 self.csv_label.setText("no CSV")
                 self.csv_label.setToolTip("")
             self._set_menu(self.source_set_menu, mapping.source_set)
-            self._set_menu(self.source_read_menu, mapping.source_read)
             self._set_menu(self.target_set_menu, mapping.target_set)
+            self._refresh_readback_choices()
+            self._set_menu(self.source_read_menu, mapping.source_read)
             self._set_menu(self.target_read_menu, mapping.target_read)
             cosine = mapping.model == MODEL_COSINE
             self.cosine_radio.setChecked(cosine)
@@ -417,10 +430,17 @@ class MappingBlock(QtWidgets.QGroupBox):
         channel = menu.name or ""
         if channel.lower() in {"none", "void", "none_none"}:
             channel = ""
-        if getattr(self.mapping(), key) == channel:
+        mapping = self.mapping()
+        if getattr(mapping, key) == channel:
             return
+        changes = {key: channel}
+        if key.endswith("_set"):
+            # A new set channel without a usable readback gets History.
+            read_key = key.replace("_set", "_read")
+            if getattr(mapping, read_key) in ("", HISTORY):
+                changes[read_key] = HISTORY if self.logic.has_history(channel) else ""
         self._run(
-            lambda: self.logic.update_mapping(self.mapping_id, **{key: channel}),
+            lambda: self.logic.update_mapping(self.mapping_id, **changes),
             "Channel not changed",
         )
 

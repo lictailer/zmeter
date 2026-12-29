@@ -42,6 +42,7 @@ def create_menu_for_setter(d, menu, path=()):
 
 class NestedMenu(QtWidgets.QWidget):
     sig_self_changed = QtCore.pyqtSignal(object)
+    menu_chosen = QtCore.pyqtSignal(str)  # the user picked an entry of the menu
 
     def __init__(self, d=None, order=1):
         super().__init__()
@@ -152,6 +153,7 @@ class NestedMenu(QtWidgets.QWidget):
         action_name = action.data()
         if action_name not in (None, ''):
             self.set_chosen_one(str(action_name))
+            self.menu_chosen.emit(self.name)
             return
 
         # Compatibility fallback for a caller-provided action without the
@@ -168,6 +170,7 @@ class NestedMenu(QtWidgets.QWidget):
             name += f'{tree[len(tree)-1-i]}_'
         name = name[0:-1]
         self.set_chosen_one(name)
+        self.menu_chosen.emit(self.name)
 
 
 if __name__ == "__main__":

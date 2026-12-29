@@ -215,9 +215,11 @@ class ScanArtificialSkipTests(unittest.TestCase):
                     e_value,
                     delta=0.01,
                 )
+                # Calculated from a reading of the two original channels.
                 self.assertAlmostEqual(
                     artificial_n[e_index, n_index],
                     n_value,
+                    delta=0.01,
                 )
 
         self.assertTrue(np.array_equal(finite_mask, expected_mask))
@@ -245,7 +247,7 @@ class ArtificialRoutingTests(unittest.TestCase):
             return original_set(channel, value, is_scan_write)
 
         artificial.set_channel_value = set_channel_value
-        artificial.read_channel_value = lambda channel: (
+        artificial.read_channel_value = lambda channel, ctx=None: (
             artificial_calls.append(("read", channel)) or 7.0
         )
         device_calls = []

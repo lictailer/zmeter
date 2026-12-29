@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from zcore.runner import Runner, Source
+
 
 class FakeDevice:
     """Control channels keep the value written; a readout reads the control
@@ -20,6 +22,18 @@ class FakeDevice:
         setters = {name: (lambda value, n=name: self.values.__setitem__(n, value)) for name in self.controls}
         getters = {name: (lambda n=name: self.values.get(n, 0.0)) for name in self.readouts}
         return setters, getters
+
+
+class RunnerDevice:
+    """A declarative ``device`` instance behind its Runner, connected."""
+
+    def __init__(self, device, name, bus=None):
+        self.runner = Runner(device, name=name, bus=bus)
+        self.runner.connect("FAKE::1", source=Source.TEST)
+
+    def discover(self):
+        spec = self.runner.spec
+        return dict.fromkeys(spec.controls), dict.fromkeys(spec.readouts)
 
 
 class FakeChannelHost:
@@ -48,7 +62,7 @@ class FakeChannelHost:
         return device.discover()
 
     def runner(self, device):
-        return None
+        return getattr(device, "runner", None)
 
     def array_names(self, device):
         return self.arrays

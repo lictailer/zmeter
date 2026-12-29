@@ -12,10 +12,18 @@ service. The pair writes its two original channels through the context of the
 write (``VirtualContext``), so those writes pass the same checks as any other
 write. The limits of the two original channels stay the pair's own limit.
 
+Each original channel has a readback: ``HISTORY`` (the last value ZMeter set
+on it) or a readout channel. Reading an artificial channel calculates it from
+the readback of the two original channels. A write that changes one artificial
+channel keeps the last target of the other one, so readback noise does not add
+up during a sweep; that target is taken from the readback only when there is
+none yet, or when something else moved an original channel since.
+
 Qt-free.
 """
 
 import math
+import threading
 import time
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
@@ -28,11 +36,15 @@ import numpy as np
 from zcore.events import EventBus, LogEntry
 
 from .ids import ChannelId
+from .providers import HISTORY, HistoryUnknownError
 from .results import REFUSED_BY, WriteResult
 from .specs import ChannelSpec, Origin
 from .virtual import VirtualContext, VirtualProvider
 
 ARTIFICIAL_DEVICE = "artificial_channel"
+# One reading of the two original channels serves both artificial channels of a
+# scan point for this long.
+SHARED_READING_AGE_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -54,8 +66,10 @@ class ArtificialChannelPair:
     """Two artificial channels computed from two original channels.
 
     ``write_channel(value, name)`` and ``read_channel(name)`` reach the
-    original channels for calls that carry no context (the "Set Value" button
-    of the 2D window).
+    original channels for calls that carry no context (the buttons of the 2D
+    window). ``readback(output, source)``, ``output_mark(output)`` and
+    ``default_readback(output)`` are those of ``ChannelService`` and
+    ``SessionChannels``; without them an original channel is its own readback.
     """
 
     RAMP_DIVISOR = 100
@@ -89,6 +103,9 @@ class ArtificialChannelPair:
         "inverse_equations",
         "_commanded_artificial_values",
         "_scan_target_artificial_values",
+        "_commanded_is_reading",
+        "_settled_marks",
+        "original_channel_readbacks",
         "state",
     )
 
@@ -109,10 +126,18 @@ class ArtificialChannelPair:
         original_channel_y_limits: tuple[float, float] = (-10.0, 10.0),
         should_abort_ramp: Callable[[], bool] | None = None,
         resolve_device_label: Callable[[str], str] | None = None,
+        readback: Callable[[str, str], float] | None = None,
+        output_mark: Callable[[str], object] | None = None,
+        default_readback: Callable[[str], str] | None = None,
     ):
         self.events = EventBus()
         self._write_channel = write_channel
         self._read_channel = read_channel
+        self._readback_cb = readback or (lambda _output, source: read_channel(source))
+        self._output_mark_cb = output_mark or (lambda _output: None)
+        self._default_readback_cb = default_readback or (lambda output: output)
+        self._reading_lock = threading.Lock()
+        self._shared_reading = None  # (time, artificial values, names still to serve)
         self._should_abort_ramp_cb = should_abort_ramp
         self._resolve_device_label_cb = resolve_device_label
 
@@ -139,13 +164,8 @@ class ArtificialChannelPair:
             ),
         }
 
-        self._commanded_artificial_values = {
-            self.artificial_channel_x_name: 0.0,
-            self.artificial_channel_y_name: 0.0,
-        }
-        self._scan_target_artificial_values = dict(
-            self._commanded_artificial_values
-        )
+        self.original_channel_readbacks = {}
+        self._forget_commanded_values()
 
         if coordinate_pairs is None:
             coordinate_pairs = self.default_coordinate_pairs
@@ -167,8 +187,12 @@ class ArtificialChannelPair:
         original_channel_x_limits: tuple[float, float],
         original_channel_y_limits: tuple[float, float],
         *,
+        original_channel_x_readback: str = "",
+        original_channel_y_readback: str = "",
         emit_signals: bool = True,
     ) -> dict[str, Any]:
+        """Install a configuration; nothing is read or written. A readback ""
+        is the default one of its channel."""
         self.original_channel_x_name = original_channel_x_name
         self.original_channel_y_name = original_channel_y_name
         self.artificial_channel_x_name = artificial_channel_x_name
@@ -191,13 +215,15 @@ class ArtificialChannelPair:
                 original_channel_y_limits, self.original_channel_y_name
             ),
         }
-        self._commanded_artificial_values = {
-            self.artificial_channel_x_name: 0.0,
-            self.artificial_channel_y_name: 0.0,
+        self.original_channel_readbacks = {
+            name: str(readback)
+            for name, readback in (
+                (original_channel_x_name, original_channel_x_readback),
+                (original_channel_y_name, original_channel_y_readback),
+            )
+            if readback
         }
-        self._scan_target_artificial_values = dict(
-            self._commanded_artificial_values
-        )
+        self._forget_commanded_values()
 
         self.construct_coordinate_relation(coordinate_pairs)
         self.state = self._make_state("Unknown", "Unknown", "Unknown", "Unknown")
@@ -401,19 +427,36 @@ class ArtificialChannelPair:
                 "state": dict(self.state),
             }
 
-        start_x = float(self._commanded_artificial_values[self.artificial_channel_x_name])
-        start_y = float(self._commanded_artificial_values[self.artificial_channel_y_name])
+        self._find_present_values(ctx)
+        start_x = self._commanded_artificial_values[self.artificial_channel_x_name]
+        start_y = self._commanded_artificial_values[self.artificial_channel_y_name]
+        # Steps from outside the limits only bring an original channel back.
+        found_outside = False
+        if start_x is None or start_y is None:
+            self._emit_log(
+                "WARNING",
+                f"[ArtificialChannelLogic] The present values of {self.original_channel_x_name} and "
+                f"{self.original_channel_y_name} are unknown: the target is written without steps.",
+            )
+            waypoints = [(target_x, target_y)]
+        else:
+            step_x, step_y = self._compute_artificial_step_sizes()
+            waypoints = self._build_artificial_ramp_waypoints(
+                start_x,
+                start_y,
+                target_x,
+                target_y,
+                step_x,
+                step_y,
+            )
+            if self._commanded_is_reading:
+                # A reading is not written back, it may carry noise.
+                waypoints = waypoints[1:] or [(target_x, target_y)]
+                found_outside = not self._is_original_coordinate_within_limits(
+                    *self._artificial_to_original_coordinate(start_x, start_y)
+                )
 
-        step_x, step_y = self._compute_artificial_step_sizes()
-        waypoints = self._build_artificial_ramp_waypoints(
-            start_x,
-            start_y,
-            target_x,
-            target_y,
-            step_x,
-            step_y,
-        )
-
+        self._drop_shared_reading()
         last_state = dict(self.state)
         for waypoint_index, (ax_value, ay_value) in enumerate(waypoints):
             if self._should_abort_ramp():
@@ -432,7 +475,7 @@ class ArtificialChannelPair:
                 self._artificial_to_original_coordinate(ax_value, ay_value)
             )
 
-            if not self._is_original_coordinate_within_limits(
+            if not found_outside and not self._is_original_coordinate_within_limits(
                 original_channel_x_value, original_channel_y_value
             ):
                 message = (
@@ -464,6 +507,8 @@ class ArtificialChannelPair:
 
             self._commanded_artificial_values[self.artificial_channel_x_name] = ax_value
             self._commanded_artificial_values[self.artificial_channel_y_name] = ay_value
+            self._commanded_is_reading = False
+            self._settled_marks = self._output_marks(ctx)
             self.state = self._make_state(
                 ax_value,
                 ay_value,
@@ -501,11 +546,24 @@ class ArtificialChannelPair:
         value = float(value)
 
         if self.has_artificial_channel(channel_name):
+            self._find_present_values(ctx)
             if is_scan_write:
                 target_values = dict(self._scan_target_artificial_values)
             else:
                 target_values = dict(self._commanded_artificial_values)
             target_values[channel_name] = value
+            missing = [name for name, target in target_values.items() if target is None]
+            if missing:
+                # The pair moves once a scan has set both; a single set is
+                # refused, since the other channel would move to a guess.
+                if is_scan_write:
+                    self._scan_target_artificial_values = target_values
+                reason = (
+                    f"the present value of {missing[0]} is unknown; choose a readback "
+                    f"channel, or set {missing[0]} too"
+                )
+                self._emit_log("WARNING", f"[ArtificialChannelLogic] Skip set: {reason}.")
+                return {"skipped": True, "reason": reason, "state": dict(self.state)}
             return self.set_artificial_channel_values(
                 target_values[self.artificial_channel_x_name],
                 target_values[self.artificial_channel_y_name],
@@ -546,50 +604,144 @@ class ArtificialChannelPair:
             f"supported original channels: {self.original_channels}."
         )
 
-    def read_channel_value(self, channel_name: str) -> float:
+    def read_channel_value(self, channel_name: str, ctx: VirtualContext | None = None) -> float:
+        """The value of an artificial channel calculated from the readback of
+        the two original channels. Without a readback: the last target, NaN
+        when there is none."""
         if not self.is_supported_channel(channel_name):
             raise KeyError(
                 f"Unknown channel '{channel_name}'. Supported artificial channels: {self.artificial_channels}; "
                 f"supported original channels: {self.original_channels}."
             )
         if self.has_artificial_channel(channel_name):
-            return float(self._commanded_artificial_values[channel_name])
+            present = self._shared_artificial_reading(channel_name, ctx)
+            value = (present or self._commanded_artificial_values)[channel_name]
+            return math.nan if value is None else float(value)
         state = self.read_all_channel_values()
         return float(state[channel_name])
 
-    def read_all_channel_values(self) -> dict[str, Any]:
-        try:
-            original_channel_x_value = float(
-                self._read_channel(self.original_channel_x_name)
-            )
-            original_channel_y_value = float(
-                self._read_channel(self.original_channel_y_name)
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"Failed to read original channels '{self.original_channel_x_name}'/'{self.original_channel_y_name}': {exc}"
-            ) from exc
+    def default_readback(self, original_channel: str) -> str:
+        return self._default_readback_cb(original_channel)
 
-        artificial_channel_x_value, artificial_channel_y_value = (
-            self._original_to_artificial_coordinate(
-                original_channel_x_value, original_channel_y_value
-            )
+    def readback_of(self, original_channel: str) -> str:
+        """The readback in use for an original channel; "" when none was
+        chosen and it has no default."""
+        return self.original_channel_readbacks.get(original_channel) or self.default_readback(
+            original_channel
         )
 
-        self._commanded_artificial_values[self.artificial_channel_x_name] = (
-            artificial_channel_x_value
-        )
-        self._commanded_artificial_values[self.artificial_channel_y_name] = (
-            artificial_channel_y_value
-        )
-        self._sync_scan_target_to_commanded()
+    # --- where the original channels are ----------------------------------
 
-        self.state = self._make_state(
-            artificial_channel_x_value,
-            artificial_channel_y_value,
-            original_channel_x_value,
-            original_channel_y_value,
+    def _read_original_channels(self, ctx: VirtualContext | None = None) -> tuple[float, float] | None:
+        """The present values of the two original channels from their
+        readbacks, or None when one of them is unknown."""
+        read = self._readback_cb if ctx is None else ctx.readback
+        values = []
+        for name in self.original_channels:
+            source = self.readback_of(name)
+            if not source:
+                return None
+            try:
+                value = float(read(name, source))
+            except HistoryUnknownError:
+                return None
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Failed to read original channel '{name}' (readback '{source}'): {exc}"
+                ) from exc
+            if not math.isfinite(value):
+                return None
+            values.append(value)
+        return values[0], values[1]
+
+    def _shared_artificial_reading(self, channel_name: str, ctx) -> dict[str, float] | None:
+        """``{artificial channel: value}`` from the readbacks. One reading of
+        the original channels serves each artificial channel once."""
+        with self._reading_lock:
+            shared, self._shared_reading = self._shared_reading, None
+        if shared is not None:
+            taken, values, waiting = shared
+            if channel_name in waiting and time.monotonic() - taken <= SHARED_READING_AGE_S:
+                return values
+        taken = time.monotonic()
+        originals = self._read_original_channels(ctx)
+        if originals is None:
+            return None
+        values = dict(
+            zip(self.artificial_channels, self._original_to_artificial_coordinate(*originals))
         )
+        with self._reading_lock:
+            self._shared_reading = (taken, values, set(values) - {channel_name})
+        return values
+
+    def _drop_shared_reading(self) -> None:
+        with self._reading_lock:
+            self._shared_reading = None
+
+    def _output_marks(self, ctx: VirtualContext | None = None) -> tuple:
+        mark = self._output_mark_cb if ctx is None else ctx.output_mark
+        return tuple(mark(name) for name in self.original_channels)
+
+    def _forget_commanded_values(self) -> None:
+        self._commanded_artificial_values = {
+            self.artificial_channel_x_name: None,
+            self.artificial_channel_y_name: None,
+        }
+        self._scan_target_artificial_values = dict(self._commanded_artificial_values)
+        self._commanded_is_reading = False
+        self._settled_marks = None
+        self._drop_shared_reading()
+
+    def _find_present_values(self, ctx: VirtualContext | None) -> None:
+        """Take the commanded values from the readbacks when there are none,
+        or when something else moved an original channel since the last write.
+        They stay None when a readback is unknown."""
+        known = None not in self._commanded_artificial_values.values()
+        if known and self._output_marks(ctx) == self._settled_marks:
+            return
+        if known:
+            self._emit_log(
+                "INFO",
+                f"[ArtificialChannelLogic] {self.original_channel_x_name} or "
+                f"{self.original_channel_y_name} was set outside this artificial channel; "
+                "its present value is used.",
+            )
+        originals = self._read_original_channels(ctx)
+        self._take_as_commanded(originals, self._output_marks(ctx))
+
+    def _take_as_commanded(self, originals: tuple[float, float] | None, marks: tuple) -> None:
+        """Use a reading of the original channels as the commanded values. A
+        target that a scan set and that is still to be reached stays."""
+        before = self._commanded_artificial_values
+        pending = {
+            name: value
+            for name, value in self._scan_target_artificial_values.items()
+            if value is not None and value != before[name]
+        }
+        if originals is None:
+            values = (None, None)
+        else:
+            values = self._original_to_artificial_coordinate(*originals)
+        self._commanded_artificial_values = dict(zip(self.artificial_channels, values))
+        self._scan_target_artificial_values = {**self._commanded_artificial_values, **pending}
+        self._commanded_is_reading = originals is not None
+        self._settled_marks = marks
+
+    def read_all_channel_values(self, *, adopt: bool = True) -> dict[str, Any]:
+        """The Read button: read the two original channels. With ``adopt`` the
+        result becomes the present values and targets of the pair (not while a
+        scan runs, whose targets stay)."""
+        self._drop_shared_reading()
+        originals = self._read_original_channels()
+        if adopt:
+            self._sync_scan_target_to_commanded()
+            self._take_as_commanded(originals, self._output_marks())
+        if originals is None:
+            self.state = self._make_state("Unknown", "Unknown", "Unknown", "Unknown")
+        else:
+            self.state = self._make_state(
+                *self._original_to_artificial_coordinate(*originals), *originals
+            )
         self.events.publish(ArtificialStateChanged(self.state))
         return dict(self.state)
 
@@ -635,9 +787,17 @@ class ArtificialChannelPair:
         that broadcast together) would do, without writing anything: ``(refused,
         {original channel: values})``. A channel that is missing or NaN counts
         with its present value."""
+        commanded = self._commanded_artificial_values
+        if None in commanded.values():
+            try:
+                self._find_present_values(None)
+            except Exception as exc:  # the scan reports it when it writes
+                self._emit_log("WARNING", f"[ArtificialChannelLogic] {exc}")
+            commanded = self._commanded_artificial_values
         values = []
         for name in self.artificial_channels:
-            present = self._commanded_artificial_values[name]
+            # Unknown: NaN, which counts as inside the limits.
+            present = math.nan if commanded[name] is None else commanded[name]
             wanted = np.asarray(targets.get(name, present), dtype=float)
             values.append(np.where(np.isnan(wanted), present, wanted))
         values = np.broadcast_arrays(*values)
@@ -931,11 +1091,12 @@ class ArtificialChannel:
 
     @property
     def depends_on(self) -> tuple[str, ...]:
-        return tuple(self._pair.original_channels)
+        originals = self._pair.original_channels
+        readbacks = (self._pair.readback_of(name) for name in originals)
+        return tuple(dict.fromkeys((*originals, *(r for r in readbacks if r and r != HISTORY))))
 
     def read(self, ctx: VirtualContext) -> float:
-        """The commanded value; the original channels are not read."""
-        return self._pair.read_channel_value(self.name)
+        return self._pair.read_channel_value(self.name, ctx)
 
     def write(self, value, ctx: VirtualContext) -> WriteResult:
         answer = self._pair.set_channel_value(

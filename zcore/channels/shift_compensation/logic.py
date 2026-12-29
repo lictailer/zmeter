@@ -18,6 +18,9 @@ Compensated channels (``<group>_<raw channel>``):
     it is still valid, else a fresh read), then set T to the requested value
     + sum of f(x_now) - f(x_ref) over the mappings onto T.
     Get: T's readback (the physical value).
+
+The readback of a source or target is a readout channel or ``HISTORY``, the
+last value ZMeter set on it (declarative devices only).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ import numpy as np
 from zcore.events import EventBus, LogEntry
 
 from ..ids import ChannelId
+from ..providers import HISTORY
 from ..results import NON_FINITE, WriteResult, WriteStatus
 from ..specs import ChannelSpec, Origin
 from ..virtual import VirtualContext, VirtualProvider
@@ -94,6 +98,12 @@ class Mapping:
         if self.source_set and self.target_set:
             return f"{self.source_set} → {self.target_set}"
         return f"mapping {self.mapping_id}"
+
+    @property
+    def source_label(self) -> str:
+        """The channel whose values the points are plotted against."""
+        read = self.source_set if self.source_read == HISTORY else self.source_read
+        return read or "source"
 
     @property
     def channels(self) -> tuple[str, str, str, str]:
@@ -195,6 +205,7 @@ class ShiftCompensationLogic:
         self._mappings: list[Mapping] = []
         self._available_setters: frozenset[str] | None = None
         self._available_getters: frozenset[str] | None = None
+        self._history_channels: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------ logging
     def _log(self, level: str, message: str) -> None:
@@ -347,11 +358,16 @@ class ShiftCompensationLogic:
         ):
             if channel and channel not in setters:
                 problems.append(f"{label} channel '{channel}' is not available")
-        for label, channel in (
-            ("source read", mapping.source_read),
-            ("target read", mapping.target_read),
+        for label, channel, output in (
+            ("source read", mapping.source_read, mapping.source_set),
+            ("target read", mapping.target_read, mapping.target_set),
         ):
-            if channel and channel not in getters:
+            if channel == HISTORY:
+                if output and output not in self._history_channels:
+                    problems.append(
+                        f"'{output}' has no History; choose a channel as its readback"
+                    )
+            elif channel and channel not in getters:
                 problems.append(f"{label} channel '{channel}' is not available")
         for channel in mapping.channels:
             if channel.startswith(tuple(f"{group}_" for group in GROUPS)):
@@ -482,16 +498,32 @@ class ShiftCompensationLogic:
         self._changed()
         return mapping
 
-    def set_available_channels(self, setter_channels, getter_channels) -> list[str]:
+    def has_history(self, channel: str) -> bool:
+        """True when ``channel`` can use ``HISTORY`` as its readback."""
+
+        with self._lock:
+            return channel in self._history_channels
+
+    def set_available_channels(
+        self, setter_channels, getter_channels, history_channels=()
+    ) -> list[str]:
         """Record the raw catalog after a catalog install; drop broken mappings."""
 
         with self._lock:
+            self._history_channels = frozenset(history_channels)
             self._available_setters = frozenset(setter_channels)
             self._available_getters = frozenset(getter_channels)
         return self.deactivate_invalid(setter_channels, getter_channels)
 
-    def _published_mappings(self, setter_channels=None, getter_channels=None) -> list[Mapping]:
+    def _published_mappings(
+        self, setter_channels=None, getter_channels=None, history_channels=None
+    ) -> list[Mapping]:
         with self._lock:
+            history = (
+                self._history_channels
+                if history_channels is None
+                else frozenset(history_channels)
+            )
             setters = (
                 self._available_setters
                 if setter_channels is None
@@ -511,18 +543,21 @@ class ShiftCompensationLogic:
                     or mapping.target_set not in setters
                 ):
                     continue
-                if getters is not None and (
-                    mapping.source_read not in getters
-                    or mapping.target_read not in getters
+                if getters is not None and not all(
+                    output in history if read == HISTORY else read in getters
+                    for output, read in (
+                        (mapping.source_set, mapping.source_read),
+                        (mapping.target_set, mapping.target_read),
+                    )
                 ):
                     continue
                 result.append(mapping)
             return result
 
-    def published_channels(self, setter_channels=None, getter_channels=None):
+    def published_channels(self, setter_channels=None, getter_channels=None, history_channels=None):
         """``(sources, targets)`` raw channel names for the compensated groups."""
 
-        mappings = self._published_mappings(setter_channels, getter_channels)
+        mappings = self._published_mappings(setter_channels, getter_channels, history_channels)
         sources = tuple(sorted({m.source_set for m in mappings}))
         targets = tuple(sorted({m.target_set for m in mappings}))
         return sources, targets
@@ -533,7 +568,7 @@ class ShiftCompensationLogic:
         channels = []
         for mapping in self._mappings_of(channel):
             channels.extend(mapping.channels)
-        return tuple(dict.fromkeys(c for c in channels if c))
+        return tuple(dict.fromkeys(c for c in channels if c and c != HISTORY))
 
     def sources_of(self, channel: str) -> tuple[str, ...]:
         """Raw source channels behind one full compensated channel name."""
@@ -563,11 +598,12 @@ class ShiftCompensationLogic:
             return lock
 
     @staticmethod
-    def _read_number(channel: str, ctx: VirtualContext) -> float:
-        value = ctx.read(channel)
+    def _readback(output: str, source: str, ctx: VirtualContext) -> float:
+        """The present value of ``output`` from its readback ``source``."""
+        value = ctx.readback(output, source)
         if not _is_number(value):
             raise ShiftCompensationError(
-                f"readback '{channel}' returned a non-numeric value {value!r}"
+                f"readback '{source}' of '{output}' returned a non-numeric value {value!r}"
             )
         return float(value)
 
@@ -575,11 +611,11 @@ class ShiftCompensationLogic:
         """Current source value: recorded reading if still valid, else a read."""
 
         record = self._value_record
-        if record is not None:
+        if record is not None and mapping.source_read != HISTORY:
             reading = record.fresh_reading(mapping.source_read, mapping.source_set)
             if reading is not None and _is_number(reading.value):
                 return float(reading.value)
-        return self._read_number(mapping.source_read, ctx)
+        return self._readback(mapping.source_set, mapping.source_read, ctx)
 
     def write_source(self, source_set: str, value: float, ctx: VirtualContext) -> WriteResult:
         """Setter of ``compensated_source_<source_set>``."""
@@ -599,8 +635,8 @@ class ShiftCompensationLogic:
         for lock in locks:
             lock.acquire()
         try:
-            x_old = self._read_number(mappings[0].source_read, ctx)
-            y_old = {t: self._read_number(r, ctx) for t, r in target_reads.items()}
+            x_old = self._readback(source_set, mappings[0].source_read, ctx)
+            y_old = {t: self._readback(t, r, ctx) for t, r in target_reads.items()}
             source_result = ctx.write(source_set, value)
             if not source_result.written:
                 self._log(
@@ -632,6 +668,21 @@ class ShiftCompensationLogic:
             for lock in reversed(locks):
                 lock.release()
 
+    def _target_correction(self, mappings: Sequence[Mapping], ctx: VirtualContext) -> float:
+        """What a write to the target of ``mappings`` adds at the present
+        values of their sources."""
+
+        return sum(
+            m.correction(m.reference_value(), self.source_value(m, ctx)) for m in mappings
+        )
+
+    def requested_target(self, target_set: str, value: float, ctx: VirtualContext) -> float:
+        """The request to ``compensated_target_<target_set>`` that puts
+        ``value`` on ``target_set`` now."""
+
+        mappings = [m for m in self._published_mappings() if m.target_set == target_set]
+        return float(value) - self._target_correction(mappings, ctx)
+
     def write_target(self, target_set: str, value: float, ctx: VirtualContext) -> WriteResult:
         """Setter of ``compensated_target_<target_set>``."""
 
@@ -644,10 +695,7 @@ class ShiftCompensationLogic:
                 f"no active mapping uses '{target_set}' as its target"
             )
         with self._lock_for_target(target_set):
-            total = 0.0
-            for mapping in mappings:
-                x_now = self.source_value(mapping, ctx)
-                total += mapping.correction(mapping.reference_value(), x_now)
+            total = self._target_correction(mappings, ctx)
             result = ctx.write(target_set, value + total)
             if not result.written:
                 names = ", ".join(m.display_name for m in mappings)
@@ -665,13 +713,13 @@ class ShiftCompensationLogic:
     def read_source(self, source_set: str, ctx: VirtualContext) -> float:
         for mapping in self._published_mappings():
             if mapping.source_set == source_set:
-                return ctx.read(mapping.source_read)
+                return ctx.readback(source_set, mapping.source_read)
         raise ShiftCompensationError(f"no active mapping uses '{source_set}' as its source")
 
     def read_target(self, target_set: str, ctx: VirtualContext) -> float:
         for mapping in self._published_mappings():
             if mapping.target_set == target_set:
-                return ctx.read(mapping.target_read)
+                return ctx.readback(target_set, mapping.target_read)
         raise ShiftCompensationError(f"no active mapping uses '{target_set}' as its target")
 
     # ------------------------------------------------------------ scan record
@@ -726,6 +774,7 @@ class CompensatedSource:
         self._logic = logic
         self._source = source
         self.spec = ChannelSpec(ChannelId(SOURCE_GROUP, source), origin=Origin.VIRTUAL)
+        self.writes_to = source
 
     @property
     def depends_on(self) -> tuple[str, ...]:
@@ -747,6 +796,7 @@ class CompensatedTarget:
         self._logic = logic
         self._target = target
         self.spec = ChannelSpec(ChannelId(TARGET_GROUP, target), origin=Origin.VIRTUAL)
+        self.writes_to = target
 
     @property
     def depends_on(self) -> tuple[str, ...]:
@@ -758,6 +808,9 @@ class CompensatedTarget:
 
     def read(self, ctx: VirtualContext):
         return self._logic.read_target(self._target, ctx)
+
+    def requested_value(self, value, ctx: VirtualContext) -> float:
+        return self._logic.requested_target(self._target, value, ctx)
 
     def write(self, value, ctx: VirtualContext) -> WriteResult:
         return self._logic.write_target(self._target, value, ctx)

@@ -119,8 +119,9 @@ class Lab:
             "g": {name: self._setter(f"g_{name}") for name in ("x", "y")},
             "stage": {"angle": self._setter("stage_angle")},
         }
+        getters = {"g": {name: lambda full=f"g_{name}": self.values.get(full, 0.0) for name in ("x", "y")}}
         self.service = ChannelService(
-            LegacyProvider(lambda: setters, dict),
+            LegacyProvider(lambda: setters, lambda: getters),
             gate=SafetyGate(lambda: self.scan_limits),
             audit=audit,
             log=lambda level, message: self.log.append((level, message)),
@@ -138,7 +139,7 @@ class Lab:
         """x = (n + E) / 2, y = (n - E) / 2."""
         self.pair = ArtificialChannelPair(
             write_channel=None,
-            read_channel=None,
+            read_channel=self.service.read,
             original_channel_x_name="g_x",
             original_channel_y_name="g_y",
             original_channel_x_limits=(-limit, limit),

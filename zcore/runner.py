@@ -51,7 +51,10 @@ Behaviors that make the Runner safe for real instruments (phase 1, PR 5):
   real safe value);
 * one hardware read of a ``MultiParameter`` serves each component once per
   source, within ``multi_cache_age_s``;
-* ``wait_stable()`` honours ``Stable`` and is cancellable.
+* ``wait_stable()`` honours ``Stable`` and is cancellable;
+* ``history()`` answers the last value written to a parameter since the
+  connect, whoever wrote it (scan, queue, panel, the last step of a stopped
+  ramp). A parameter not written since the connect is read once.
 
 Qt-free and hardware-free, like the rest of ``zcore``.
 """
@@ -523,9 +526,11 @@ class Runner:
             if parameter.poll is not None
         ]
         heapq.heapify(self._polls)
-        # Worker-thread only: MultiParameter reads, last written values.
-        self._multi_cache = {}
+        self._multi_cache = {}  # worker thread only: MultiParameter reads
+        # Last written value of each parameter since the connect, and the one
+        # read history() made for a parameter not written yet.
         self._written = {}
+        self._first_read = {}
 
         self._thread = threading.Thread(
             target=self._work_loop, name=f"zmeter-runner-{self.name}", daemon=True
@@ -728,6 +733,61 @@ class Runner:
                 self._cancel_cv.wait_for(
                     lambda: self._cancel_gen != gen, min(interval, max(0.0, give_up - now))
                 )
+
+    # --- history ---
+
+    def history(self, name, *, source, timeout=None) -> Result:
+        """The last value written to ``name`` since the connect, whoever
+        wrote it, without asking the instrument. When nothing was written yet
+        the parameter is read once and that value is kept. Fails when it is
+        unknown: not connected, or not written and without ``get``. A change
+        made on the instrument's front panel is not seen."""
+        if not self.has_history(name):
+            return Result.failed(f"{name!r} is not a settable parameter of {self.name}")
+        with self._lock:
+            if self._link != _CONNECTED:
+                return Result.failed("device is not connected")
+            for values in (self._written, self._first_read):
+                if name in values:
+                    return Result.ok(values[name])
+        if not self._spec.parameters[name].is_readable:
+            return Result.failed(f"{name} was not set since the connect and cannot be read")
+        result = self.get(name, source=source, timeout=timeout)
+        if result.is_ok:
+            with self._lock:
+                if name in self._written:  # written while it was being read
+                    return Result.ok(self._written[name])
+                self._first_read[name] = result.value
+        return result
+
+    def known_history(self, name):
+        """What ``history()`` answers without reading, or None."""
+        with self._lock:
+            return self._written.get(name, self._first_read.get(name))
+
+    def has_history(self, name) -> bool:
+        parameter = self._spec.parameters.get(name)
+        return parameter is not None and parameter.is_settable
+
+    def _note_written(self, name, value):
+        with self._lock:
+            self._written[name] = value
+
+    def _forget_locked(self, names):
+        """The value of ``names`` is not certain any more (a failed or timed
+        out write): history() reads it again."""
+        for name in names:
+            self._written.pop(name, None)
+            self._first_read.pop(name, None)
+
+    def _forget(self, *names):
+        with self._lock:
+            self._forget_locked(names)
+
+    def _forget_all(self):
+        with self._lock:
+            self._written.clear()
+            self._first_read.clear()
 
     # --- scan admission and shutdown ---
 
@@ -1297,6 +1357,10 @@ class Runner:
                     self._link, self._link_reason = DeviceState.ERROR.value, message
                 else:
                     self._unknown, self._unknown_reason = True, message
+                if job.operation.kind is Kind.SET:
+                    self._forget_locked([job.operation.name])
+                elif job.operation.kind is Kind.SET_MANY:
+                    self._forget_locked([name for name, _value in job.operation.value])
                 self._outbox.append(self._log(WARNING, message))
                 resolved.append((job, Result.timeout(message)))
                 self._cancel_cv.notify_all()  # a ramp waiting between steps stops now
@@ -1485,8 +1549,12 @@ class Runner:
             if isinstance(target.dtype, Choice) and target.dtype.settle_s:
                 time.sleep(target.dtype.settle_s)
         except Exception as exc:
+            self._forget(name)
             return self._failure(operation, exc)
-        self._written[name] = checked
+        if self._spec.has_stop_hardware and self._stop_reason(job) is not None:
+            self._forget(name)  # stop_hardware() may have ended the move early
+        else:
+            self._note_written(name, checked)
         return _Outcome(Result.ok(checked), [ValueChanged(self.name, name, checked, operation.source.value)])
 
     # --- ramps (worker thread) ---
@@ -1601,12 +1669,13 @@ class Runner:
             try:
                 self._invoke(parameter.set, checked)
             except Exception as exc:
+                self._forget(name)
                 outcome = self._failure(operation, exc)
                 written = "nothing written" if last is None else f"last written {last!r}"
                 outcome.result = Result.failed(f"{outcome.result.reason} at ramp step {index} ({written})")
                 return outcome
             last = checked
-            self._written[name] = checked
+            self._note_written(name, checked)
             self._touch(job)
             with self._lock:
                 self._outbox.append(Progress(self.name, name, checked, index / len(points)))
@@ -1645,10 +1714,11 @@ class Runner:
             try:
                 self._invoke(parameter.set, checked)
             except Exception as exc:
+                self._forget(name)
                 problems.append(f"{name}: {type(exc).__name__}: {exc}")
                 failed.append(name)
                 continue
-            self._written[name] = checked
+            self._note_written(name, checked)
             events.append(ValueChanged(self.name, name, checked, source.value))
             self._touch(job)
         for problem in problems:
@@ -1711,8 +1781,10 @@ class Runner:
                 if settle:
                     time.sleep(settle)
             except Exception as exc:
+                self._forget(*checked)
                 return self._failure(operation, exc)
-            self._written.update(checked)
+            for name, value in checked.items():
+                self._note_written(name, value)
             events = [ValueChanged(self.name, n, v, source) for n, v in checked.items()]
             return _Outcome(Result.ok(dict(checked)), events)
         events, written = [], {}
@@ -1723,13 +1795,14 @@ class Runner:
                 if isinstance(target.dtype, Choice) and target.dtype.settle_s:
                     time.sleep(target.dtype.settle_s)
             except Exception as exc:
+                self._forget(name)
                 outcome = self._failure(operation, exc, events)
                 done = ", ".join(written) or "nothing"
                 reason = f"{outcome.result.reason} (already written: {done})"
                 outcome.result = Result.failed(reason)
                 return outcome
             written[name] = value
-            self._written[name] = value
+            self._note_written(name, value)
             events.append(ValueChanged(self.name, name, value, source))
         return _Outcome(Result.ok(written), events)
 
@@ -1752,6 +1825,7 @@ class Runner:
             return self._failure(operation, exc)
         events = [self._log(INFO, f"{operation.describe()} done ({operation.source.value})")]
         if name == "reset":
+            self._forget_all()
             read_events, unknown, reason = self._refresh(Source.RUNNER)
             events.extend(read_events)
             return _Outcome(Result.ok(value), events, unknown=unknown, unknown_reason=reason)
@@ -1768,6 +1842,7 @@ class Runner:
         if already:
             return _Outcome(Result.ok(), [], identity=self.identity)
         address = operation.value
+        self._forget_all()  # what was set before this connect says nothing now
         try:
             self._device.connect(address, job.timeout_s)
         except Exception as exc:
