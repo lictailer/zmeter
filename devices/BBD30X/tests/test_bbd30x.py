@@ -16,7 +16,7 @@ from PyQt6 import QtWidgets
 from devices.BBD30X.BBD30X_hardware import BBD30x_hardware
 from devices.BBD30X.BBD30X_logic import BBD30X_Logic
 from devices.BBD30X.BBD30X_main import BBD30X
-from core.mainWindow import MainWindow
+from core.device_management.channel_host import DeviceChannelHost
 
 
 class FakeDecimal:
@@ -310,20 +310,6 @@ class FakeKinesisRuntime:
         return result
 
 
-class ScanDiscoveryHarness:
-    make_variables_dictionary = MainWindow.make_variables_dictionary
-    _discover_variables_dictionary = MainWindow._discover_variables_dictionary
-    filter_scan_channels = MainWindow.filter_scan_channels
-
-    @staticmethod
-    def _bind_manager_device_call(_equipment_label, _device_generation, callback):
-        return callback
-
-    def __init__(self):
-        self.equips_set_channels = {}
-        self.equips_get_channels = {}
-
-
 class BBD30XTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -378,8 +364,7 @@ class BBD30XTests(unittest.TestCase):
     def test_scanner_discovers_three_unit_explicit_channels(self):
         widget = BBD30X(hardware=FakeHardware())
         self.addCleanup(widget.close)
-        window = ScanDiscoveryHarness()
-        setters, getters = window.make_variables_dictionary(widget, "delay_stage")
+        setters, getters = DeviceChannelHost(devices=()).discover(widget)
         expected = {"pos_mm", "pos_um", "delay_ps"}
         self.assertEqual(set(setters), expected)
         self.assertEqual(set(getters), expected)

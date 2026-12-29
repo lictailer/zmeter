@@ -263,22 +263,6 @@ class SessionScanSettingsTests(unittest.TestCase):
         self.session.set_scan_settings("mock_device_0", scan_ranges={}, scan_channels=ticks)
         self.assertEqual(self.host.calls, [])
 
-    def test_after_enter_ticks_are_fixed_and_ranges_still_change(self):
-        self.session.add("mock_device")
-        self.session.freeze()
-        with self.assertRaises(SessionError) as caught:
-            self.session.set_scan_settings(
-                "mock_device_0", scan_ranges={}, scan_channels=ScanChannels(control=())
-            )
-        self.assertIn("fixed after Enter ZMeter", str(caught.exception))
-        self.assertIsNone(self.session.device("mock_device_0").entry.scan_channels)
-        self.session.set_scan_settings(
-            "mock_device_0", scan_ranges={"channel_A": ScanRange(None, 2.0)}, scan_channels=None
-        )
-        self.assertEqual(
-            dict(self.session.device("mock_device_0").entry.scan_ranges), {"channel_A": ScanRange(None, 2.0)}
-        )
-
     def test_scan_settings_round_trip_through_the_file(self):
         self.session.add("sr860")
         self.session.set_scan_settings(

@@ -208,10 +208,10 @@ class WriteOrderCases(unittest.TestCase):
             (-1.0, 1.0),
             (-1.0, 1.0),
         )
-        self.window.on_artificial_channel_config_applied()
+        self.window.channels.refresh()
 
     def activate_shift_compensation(self):
-        logic = self.window.shift_compensation_logic
+        logic = self.window.channels.compensation
         mapping = logic.add_mapping()
         x = np.arange(0.0, COMP_PERIOD, 2.0)
         logic.set_points(mapping.mapping_id, x, comp_shift(x))
@@ -223,7 +223,7 @@ class WriteOrderCases(unittest.TestCase):
             target_read=COMP_TARGET,
         )
         logic.fit(mapping.mapping_id, model="cosine", options={"period": COMP_PERIOD})
-        self.window.apply_shift_compensation_change(lambda: logic.activate(mapping.mapping_id))
+        self.window.channels.change_compensation(lambda: logic.activate(mapping.mapping_id))
 
     # --- running and recording -----------------------------------------
 
@@ -352,10 +352,11 @@ class WriteOrderCases(unittest.TestCase):
             },
         )
 
-    def test_refused_write_before_a_level_marks_its_first_point_nan(self):
-        """Pins a quirk (ADR 006 section 8, consequence 1): a refused write
-        before a level makes the first point of that level NaN, although that
-        point's own writes passed."""
+    def test_refused_write_before_a_level_leaves_its_points_alone(self):
+        """A refused write before a level changes no readout: only a refused
+        write of the point itself makes it NaN. (Until phase 2 PR 16 the first
+        point of the level was NaN: ADR 006 section 8, consequence 1.) The
+        scan log names the refused manual set."""
         self.check(
             "refused_manual_set",
             {
@@ -412,13 +413,14 @@ class WriteOrderCases(unittest.TestCase):
             },
         )
 
-    def test_refused_last_artificial_point_skips_the_following_outer_points(self):
-        """Pins a quirk (ADR 006 section 8, consequence 2): the last point of
-        the inner n sweep is refused, the artificial flag stays set, and every
-        following outer point is skipped with its inner sweep."""
+    def test_refused_last_artificial_point_leaves_the_following_outer_points(self):
+        """The last point of the inner n sweep is refused: only that point is
+        NaN, and every outer point runs its inner sweep. Re-recorded in phase
+        2 PR 14; before, the artificial flag stayed set and every following
+        outer point was skipped (ADR 006 section 8, consequence 2)."""
         self.configure_artificial()
         self.check(
-            "artificial_sticky_refusal",
+            "artificial_refused_last_point",
             {
                 "level0": level(
                     ["artificial_channel_n"], [0.0, 0.5, 3.0], [ORIGINAL_X, ORIGINAL_Y]

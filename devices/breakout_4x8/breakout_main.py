@@ -13,7 +13,7 @@ from zui.device_log import append_device_log, configure_device_log
 from .breakout_configs import (
     COLUMNS, CONNECTORS, DEVICE_CONTACTS, MEASUREMENT_PINS, ROWS, ConfigBook, relay_bit,
 )
-from .breakout_hardware import state_mask
+from .breakout_hardware import LOCKED_MESSAGE, state_mask
 from .breakout_logic import BreakoutLogic
 
 CELL_STYLES = {
@@ -237,6 +237,11 @@ class Breakout4x8(QtWidgets.QWidget):
             "not measured continuity.")
         note.setWordWrap(True)
         outer.addWidget(note)
+        # Stays visible while the box is locked, whatever the status line says.
+        self.lock_label = QtWidgets.QLabel(LOCKED_MESSAGE)
+        self.lock_label.setWordWrap(True)
+        self.lock_label.setStyleSheet("color: #b00020; font-weight: bold;")
+        outer.addWidget(self.lock_label)
         self.status_label = QtWidgets.QLabel("")
         self.status_label.setWordWrap(True)
         outer.addWidget(self.status_label)
@@ -553,6 +558,7 @@ class Breakout4x8(QtWidgets.QWidget):
         has_selection = self.selected_number() is not None
         for button in (self.duplicate_button, self.rename_button, self.delete_button):
             button.setEnabled(has_selection)
+        self.lock_label.setVisible(bool(getattr(self.logic.hardware, "locked", False)))
 
     # Lifecycle used by the device registry ---------------------------------------
     def request_connect(self, address=None):

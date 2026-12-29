@@ -2,7 +2,7 @@
 from dataclasses import asdict
 import json
 from PyQt6 import QtCore, QtWidgets
-from .stepper_hardware import AXES, MotorLimits
+from .stepper_hardware import AXES, LOCKED_MESSAGE, MotorLimits
 from .stepper_logic import StepperLogic
 
 
@@ -96,6 +96,11 @@ class ArduinoSteppers(QtWidgets.QWidget):
                                "Apply local limits before using scan channels; panel commands also apply them.")
         note.setWordWrap(True)
         outer.addWidget(note)
+        # Stays visible while the controller is locked, whatever the status line says.
+        self.lock_label = QtWidgets.QLabel(LOCKED_MESSAGE)
+        self.lock_label.setWordWrap(True)
+        self.lock_label.setStyleSheet("color: #b00020; font-weight: bold;")
+        outer.addWidget(self.lock_label)
         self.status_label = QtWidgets.QLabel("Disconnected")
         self.status_label.setWordWrap(True)
         outer.addWidget(self.status_label)
@@ -153,6 +158,7 @@ class ArduinoSteppers(QtWidgets.QWidget):
         self.connect_button.setEnabled(not self._busy and not connected)
         self.disconnect_button.setEnabled(not self._busy and connected)
         self.stop_button.setEnabled(self._busy)
+        self.lock_label.setVisible(self.logic.hardware.locked)
 
     def setup_dict(self):
         for limits in self._limits().values():

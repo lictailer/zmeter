@@ -10,7 +10,7 @@ reviewed startup request schedules the existing asynchronous panel connection
 and reports pending without waiting for completion. The panel remains
 authoritative for the final result and manual retry.
 
-After construction, the widget schedules one VISA enumeration on the next Qt event-loop turn. Discovery runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session. The operator can still click **Refresh VISA**. Disconnect closes only this device's session; the manager closes at provider shutdown.
+The widget lists nothing by itself: the address dropdown shows the address set for the device, and the VISA list is filled only when the operator clicks **Refresh VISA** (changed 2026-12-23). The listing runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session; a failed or timed-out listing shows one sentence under the button. Disconnect closes only this device's session; the manager closes at provider shutdown.
 
 ## Scan channels
 

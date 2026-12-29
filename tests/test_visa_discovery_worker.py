@@ -13,6 +13,7 @@ from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import (
     ADDRESS_HORIZONTAL_PADDING,
     ADDRESS_MINIMUM_WIDTH,
+    BUSY_TOOLTIP,
     VisaDiscoveryWorker,
     VisaResourceRefresh,
 )
@@ -98,12 +99,26 @@ class VisaResourceRefreshTests(unittest.TestCase):
             QtTest.QTest.qWait(5)
         self.assertTrue(predicate(), "timed out waiting for Qt worker")
 
-    def test_initial_refresh_is_deferred_and_long_addresses_are_visible(self):
+    def _settle(self, ms=60):
+        """Let anything that was scheduled for a later event-loop turn run."""
+        deadline = time.monotonic() + ms / 1000
+        while time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+            QtTest.QTest.qWait(5)
+
+    def test_nothing_is_listed_until_refresh_is_pressed(self):
         address = "USB0::0x1234::0x5678::SERIAL-NUMBER-WITH-LONG-SUFFIX::INSTR"
         runtime = FakeDiscoveryRuntime((address,))
         combo, refresh = self._make_refresh(runtime)
 
-        self.assertEqual(runtime.list_calls, 0)
+        self._settle()
+        self.assertEqual(runtime.list_calls, 0)  # building the panel lists nothing
+        self.assertFalse(refresh.controller.busy)
+        self.assertEqual(combo.count(), 0)
+        self.assertTrue(refresh.button.isEnabled())
+        self.assertTrue(refresh.status_label.isHidden())
+
+        refresh.button.click()
         self._wait_until(
             lambda: runtime.list_calls == 1 and not refresh.controller.busy
         )
@@ -117,6 +132,8 @@ class VisaResourceRefreshTests(unittest.TestCase):
         self.assertGreaterEqual(combo.minimumWidth(), expected_width)
         self.assertGreaterEqual(combo.view().minimumWidth(), expected_width)
         self.assertEqual(runtime.open_calls, 0)
+        self.assertTrue(refresh.status_label.isHidden())
+        self.assertEqual(refresh.button.toolTip(), "Found 1 VISA address(es).")
 
         refresh.button.click()
         self._wait_until(
@@ -124,22 +141,63 @@ class VisaResourceRefreshTests(unittest.TestCase):
         )
         self.assertEqual(runtime.open_calls, 0)
 
-    def test_initial_refresh_error_leaves_manual_refresh_enabled(self):
+    def test_an_address_set_from_outside_is_shown_and_kept_without_a_listing(self):
+        # The Device Manager puts the configured address into the combo the
+        # way core.device_management.registrations._prefill_combo does.
+        configured = "USB0::0x05E6::0x2450::CONFIGURED-ADDRESS-WITH-LONG-SERIAL::INSTR"
+        runtime = FakeDiscoveryRuntime(("GPIB0::1::INSTR", "GPIB0::2::INSTR"))
+        combo, refresh = self._make_refresh(runtime)
+        combo.addItem(configured)
+        combo.setCurrentText(configured)
+
+        self._settle()
+        self.assertEqual(runtime.list_calls, 0)
+        self.assertEqual(combo.currentText(), configured)  # usable without a listing
+        expected_width = (
+            combo.fontMetrics().horizontalAdvance(configured)
+            + ADDRESS_HORIZONTAL_PADDING
+        )
+        self.assertGreaterEqual(combo.minimumWidth(), expected_width)  # readable in full
+        self.assertGreaterEqual(combo.view().minimumWidth(), expected_width)
+
+        refresh.button.click()
+        self._wait_until(
+            lambda: runtime.list_calls == 1 and not refresh.controller.busy
+        )
+        items = [combo.itemText(index) for index in range(combo.count())]
+        self.assertEqual(items, ["GPIB0::1::INSTR", "GPIB0::2::INSTR", configured])
+        self.assertEqual(combo.currentText(), configured)  # the listing keeps it selected
+
+    def test_a_failed_listing_shows_one_sentence_without_hovering(self):
         runtime = FakeDiscoveryRuntime(error=RuntimeError("backend unavailable"))
         _combo, refresh = self._make_refresh(runtime)
+        self._settle()
+        self.assertEqual(runtime.list_calls, 0)
 
+        refresh.button.click()
         self._wait_until(
-            lambda: (
-                runtime.list_calls == 1
-                and not refresh.controller.busy
-                and "backend unavailable" in refresh.button.toolTip()
-                and refresh.button.isEnabled()
-            )
+            lambda: runtime.list_calls == 1 and not refresh.controller.busy
         )
 
+        expected = (
+            "The VISA address list could not be read (backend unavailable); "
+            "check the VISA installation and press Refresh VISA again."
+        )
+        self.assertFalse(refresh.status_label.isHidden())
+        self.assertEqual(refresh.status_label.text(), expected)
+        self.assertEqual(refresh.button.toolTip(), expected)
         self.assertTrue(refresh.button.isEnabled())
-        self.assertIn("backend unavailable", refresh.button.toolTip())
         self.assertEqual(runtime.open_calls, 0)
+
+        # The next listing that works takes the message away again.
+        runtime.error = None
+        runtime.resources = ("GPIB0::1::INSTR",)
+        refresh.button.click()
+        self._wait_until(
+            lambda: runtime.list_calls == 2 and not refresh.controller.busy
+        )
+        self.assertTrue(refresh.status_label.isHidden())
+        self.assertEqual(refresh.button.toolTip(), "Found 1 VISA address(es).")
 
     def test_timeout_ignores_late_result_and_retains_worker_until_finished(self):
         class BlockingRuntime(FakeDiscoveryRuntime):
@@ -158,10 +216,23 @@ class VisaResourceRefreshTests(unittest.TestCase):
         runtime = BlockingRuntime()
         combo, refresh = self._make_refresh(runtime, timeout_ms=20)
         controller = refresh.controller
+        self._settle()
+        self.assertFalse(runtime.entered.is_set())  # nothing starts by itself
 
+        refresh.button.click()
+        self.assertFalse(refresh.button.isEnabled())
+        self.assertEqual(refresh.button.toolTip(), BUSY_TOOLTIP)  # says why it is grey
         self._wait_until(runtime.entered.is_set)
-        self._wait_until(lambda: "timed out" in refresh.button.toolTip())
+        self._wait_until(lambda: not refresh.status_label.isHidden())
+        expected = (
+            "The VISA address list was not updated because VISA did not answer "
+            "within 0.02 s; wait until Refresh VISA is available again, or "
+            "restart ZMeter if it stays grey."
+        )
+        self.assertEqual(refresh.status_label.text(), expected)
+        self.assertEqual(refresh.button.toolTip(), expected)
         self.assertTrue(controller.busy)
+        self.assertTrue(controller.timed_out)
         self.assertFalse(refresh.button.isEnabled())
         self.assertFalse(controller.refresh())
 
@@ -173,6 +244,7 @@ class VisaResourceRefreshTests(unittest.TestCase):
         self._wait_until(lambda: not controller.busy)
         self.assertEqual(combo.count(), 0)
         self.assertTrue(refresh.button.isEnabled())
+        self.assertEqual(refresh.status_label.text(), expected)  # the late result is ignored
 
 
 if __name__ == "__main__":

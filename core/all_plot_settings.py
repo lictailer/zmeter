@@ -286,6 +286,8 @@ class IndividualLinePlotSetting(QtWidgets.QWidget):
 
 class AllPlotSetting(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
+    # One plain sentence when a click was not carried out.
+    sig_message = QtCore.pyqtSignal(str)
 
     def __init__(self,level_info=None):
         super(AllPlotSetting, self).__init__()
@@ -359,6 +361,7 @@ class AllPlotSetting(QtWidgets.QWidget):
     def when_delete_image_clicked(self):
         n = self.verticalLayout_image.count()
         if not n:
+            self.sig_message.emit("There is no image plot to delete.")
             return
         self.info['image_plots'].pop(f'{n-1}')
         w = self.verticalLayout_image.itemAt(n-1).widget()
@@ -389,6 +392,7 @@ class AllPlotSetting(QtWidgets.QWidget):
     def when_delete_line_clicked(self):
         n = self.verticalLayout_line.count()
         if not n:
+            self.sig_message.emit("There is no line plot to delete.")
             return
         self.info['line_plots'].pop(f'{n-1}')
         w = self.verticalLayout_line.itemAt(n-1).widget()

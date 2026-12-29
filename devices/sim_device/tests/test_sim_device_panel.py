@@ -126,7 +126,9 @@ class SimDevicePanelTests(unittest.TestCase):
         driver = self.widget.runner.device.driver
         self.window.shutdown_session()
         self.assertTrue(self.manager.teardown_report.succeeded)
-        self.assertFalse(driver.get_output_enabled())  # safe value on terminate
+        self.assertTrue(driver.get_output_enabled())  # program close writes no safe value
+        # The set value is untouched (read from the simulator: the driver is disconnected).
+        self.assertEqual(driver.simulator._channel_values["B"], -2.0)
         self.assertFalse(driver.connected)
 
     def test_panel_shows_connected_state(self):

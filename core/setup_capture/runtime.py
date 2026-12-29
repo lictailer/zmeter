@@ -81,11 +81,10 @@ def _connected_devices(main_window) -> list[tuple[str, str, object, int | None]]
     """Return ``(device_id, driver_id, equipment, generation)`` for each
     connected device, in catalog order."""
 
-    snapshot = getattr(main_window, "_applied_device_snapshot", None)
-    equipment = dict(getattr(main_window, "equips", {}) or {})
-    records = tuple(getattr(snapshot, "records", ()) or ())
+    equipment = main_window.channels.catalog.equipment
+    records = tuple(main_window.channels.devices.records)
     # A Device Manager start: the Session's status is current (it follows
-    # panel connects); the snapshot's record states are from Enter ZMeter.
+    # panel connects); the record states are from the last catalog change.
     session = getattr(main_window, "device_session", None)
     connected_names = None if session is None else set(session.connected_names())
     devices = []
@@ -159,10 +158,7 @@ class SnapshotRun:
                 if not callable(method):
                     readers[name] = _missing_getter(name)
                     continue
-                bind = getattr(main_window, "_bind_manager_device_call", None)
-                readers[name] = (
-                    bind(device_id, generation, method) if callable(bind) else method
-                )
+                readers[name] = main_window.channels.host.bind(device_id, generation, method)
             self._devices.append((device_id, driver_id, equipment, readers))
 
     def targets(self) -> list[SnapshotTarget]:

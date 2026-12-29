@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-03
 - Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): home of scan limits, phase 2 transition interfaces; [ADR 006](006-channel-layer-and-safety-gate.md) (2026-12-11): channel layer transition interfaces
+- Amended 2026-12-23: a scan that writes a channel without a scan limit starts with a warning, permanently; it never becomes a refusal to start (decision 4)
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -60,8 +61,13 @@ other repository documents and agents must follow.
    *scan limit* (`scan_range_limits.json`, edited by the user) applies to scan,
    queue, and router writes and must lie inside the device limit. During
    migration a missing limit produces a warning; after all devices are migrated a
-   device without device limits refuses to connect and a scan that writes a
-   channel without a scan limit refuses to start. From the phase 2 default
+   device without device limits refuses to connect. A scan that writes a
+   channel without a scan limit starts with one warning line, and that stays
+   so permanently (owner's decision of 2026-12-23, replacing the earlier plan
+   to refuse such a scan once all devices are migrated): a refusal would
+   force a new user to set ranges for every channel before a first scan, and
+   the ranges the user does set and the Artificial Channel limits protect the
+   sample. From the phase 2 default
    switch the scan limits live in each device's `scan_ranges` in
    `config/device_config.json` ([ADR 005](005-device-setup-and-json-config.md));
    `scan_range_limits.json` is imported once and read only by the workbook start
@@ -100,9 +106,8 @@ still forbidden.
 | `mockDevice` imports its simulator from `devices/sim_device/simulator.py` (the simulator moved there in phase 1; rule 5 of `tests/test_layering.py` does not apply to the old-style `mockDevice`) | One simulated instrument for the legacy mock and `sim_device`, so the phase 1 parity tests compare the same readings | Removed with `mockDevice` at the end of phase 5 |
 | `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed with the Excel loader (phase 2 call 5) |
 | Workbook start: `--profile <file>.xlsx`, the Excel loader (`core/device_management/config.py`), the `scan_range_limits.json` reader and the Excel import into the JSON device config ([ADR 005](005-device-setup-and-json-config.md)) | An old setup can still start, and the lab's workbook can be imported, after the Device Manager becomes the default start | Removed one stable tag after the phase 2 default switch (phase 2 call 5) |
-| `MainWindow.write_info` and `read_info` forwarding to the `ChannelService` ([ADR 006](006-channel-layer-and-safety-gate.md), phase 2 PR 11) | The queue, the command router, the artificial channel and Shift Compensation keep calling the string entry points, with today's first-match label rule, while the scan engine moves to the service | Removed in phase 2 PR 17 (the Session owns the catalog) |
+| `MainWindow` making its own `SessionChannels` when it is built without a Session ([ADR 006](006-channel-layer-and-safety-gate.md) section 10, phase 2 PR 17) | The workbook start and standalone scripts keep the same channel layer although they have no Session | Removed with the workbook start in phase 2 call 5 |
 | `core/channel_value_record.py` re-exporting `zcore/channels/value_record.py` (phase 2 PR 11) | Imports of the value record keep working after the move | Removed in phase 2 call 5 |
-| The service's two skip flags (scan-range refusal flag, artificial refusal flag) and the thin artificial channel provider ([ADR 006](006-channel-layer-and-safety-gate.md) section 8, phase 2 PRs 11 and 12) | Keep today's skip rules exactly while the scan engine leaves the main window | Removed in phase 2 PR 14 (artificial flag and thin provider) and PR 16 (scan-range flag), replaced by per-point `WriteResult`s |
 | Qt adapter of the artificial channel (`core/artificial_channel_logic.py` re-emitting the events of `zcore/channels/artificial.py` as Qt signals, phase 2 PR 14) | The 2D artificial channel window keeps its signals | Removed with the phase 3 scan window split |
 | "Connected (not verified)" status from polling an old-style driver's `is_connected` flag, and terminate-and-rebuild for its address change | Show a status for drivers that have no `identify()` yet | Removed at the end of phase 5 (all devices migrated) |
 

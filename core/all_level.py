@@ -46,6 +46,8 @@ def mark_unresolved(channel, choice_names):
 
 class IndividualLevel(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
+    # One plain sentence when a click or a typed value was not taken over.
+    sig_message = QtCore.pyqtSignal(str)
 
     def __init__(self, individual_level_info=None,setter_equipment_info=None,getter_equipment_info=None):
         super(IndividualLevel, self).__init__()
@@ -61,6 +63,7 @@ class IndividualLevel(QtWidgets.QWidget):
         self.set_setter_equipment_info(self.setter_equipment_info)
 
         self.record = []
+        self._tooltips_before_fixed_lock = {}
         if individual_level_info == None:
             self.set_info(copy.deepcopy(ScanInfo['levels']['level1']))
         else:
@@ -104,14 +107,28 @@ class IndividualLevel(QtWidgets.QWidget):
     def apply_fixed_lock(self):
         """Lock everything but getter removal on a fixed array-axis level."""
         fixed = self.is_fixed
-        for name in self._FIXED_LOCKED_WIDGETS:
-            widget = getattr(self, name, None)
-            if widget is not None:
-                widget.setEnabled(not fixed)
+        widgets = [getattr(self, name, None) for name in self._FIXED_LOCKED_WIDGETS]
         for i in range(self.verticalLayout.count()):
             item = self.verticalLayout.itemAt(i).widget()
             if isinstance(item, IndividualSetter):
-                item.setEnabled(not fixed)
+                widgets.append(item)
+        for widget in widgets:
+            if widget is not None:
+                widget.setEnabled(not fixed)
+                self._show_fixed_lock_tooltip(widget, fixed)
+
+    def _show_fixed_lock_tooltip(self, widget, fixed):
+        """A greyed control says why; its own tooltip returns with the unlock."""
+        previous = self._tooltips_before_fixed_lock
+        if fixed:
+            previous.setdefault(widget, widget.toolTip())
+            channel = self.individual_level_info.get(FIXED_AXIS_KEY, {}).get('channel', 'an array getter')
+            widget.setToolTip(
+                f"Locked: this level is an axis of the array getter {channel}. "
+                "To edit it, remove that getter with the menu next to Record or with Clean."
+            )
+        elif widget in previous:
+            widget.setToolTip(previous.pop(widget))
 
     def fixed_title(self, level_index):
         marker = self.individual_level_info.get(FIXED_AXIS_KEY, {})
@@ -213,6 +230,7 @@ class IndividualLevel(QtWidgets.QWidget):
         w = IndividualSetter(info,setter_equipment_info=self.setter_equipment_info,order=self.verticalLayout.count()+1)
         self.verticalLayout.addWidget(w)
         w.sig_self_changed.connect(self.setter_changed)
+        w.sig_message.connect(self.sig_message)
         self.setter_changed(w)
 
     def _format_manual_set_list(self, dict_list):
@@ -236,6 +254,9 @@ class IndividualLevel(QtWidgets.QWidget):
     def _add_manual_set(self, key):
         channel = self.manual_set_menu.name
         if channel in ["", "void", "none"]:
+            self.sig_message.emit(
+                "Choose a channel for the manual set first, then add it."
+            )
             return
         value = float(self.manual_set_value_spinbox.value())
         self.individual_level_info[key].append({channel: value})
@@ -250,6 +271,10 @@ class IndividualLevel(QtWidgets.QWidget):
 
     def _remove_last_manual_set(self, key):
         if len(self.individual_level_info[key]) == 0:
+            place = "before" if key == "manual_set_before" else "after"
+            self.sig_message.emit(
+                f"The 'manual set {place}' list is already empty; nothing was removed."
+            )
             return
         self.individual_level_info[key].pop()
         self.update_manual_set_labels()
@@ -317,6 +342,10 @@ class IndividualLevel(QtWidgets.QWidget):
     def delete_master(self):
         n = self.verticalLayout.count()
         if n <= 1:
+            self.sig_message.emit(
+                "A level keeps at least one master. For a level that only "
+                "repeats or waits, choose default_count or default_wait as its channel."
+            )
             return
         w = self.verticalLayout.itemAt(n-1).widget()
         self.verticalLayout.removeWidget(w)
@@ -614,6 +643,7 @@ class AllLevelSetting(QtWidgets.QWidget):
                 w.groupBox.setTitle(f"level: {i}")
             w.apply_fixed_lock()
             w.sig_info_changed.connect(self.update_info)
+            w.sig_message.connect(self.sig_warning)
 
         self._cleanup_stale_average_getters()
         self._refresh_getter_menus()
@@ -629,6 +659,7 @@ class AllLevelSetting(QtWidgets.QWidget):
         self.verticalLayout.addWidget(w)
         w.groupBox.setTitle(f"level: {self.verticalLayout.count()-1}")
         w.sig_info_changed.connect(self.update_info)
+        w.sig_message.connect(self.sig_warning)
         self.all_level_info[f"level{self.verticalLayout.count()-1}"] = w.individual_level_info
         self._cleanup_stale_average_getters()
         self._refresh_getter_menus()
@@ -639,6 +670,7 @@ class AllLevelSetting(QtWidgets.QWidget):
     def delete_level(self):
         n = self.verticalLayout.count()
         if n == 0:
+            self.sig_warning.emit("There is no level to delete.")
             return
         if self.fixed_level_count() > 0 and n - self.fixed_level_count() <= 1:
             # The fixed levels hang below the innermost user level; remove

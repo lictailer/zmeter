@@ -351,7 +351,9 @@ class RampTests(Case):
     def test_safe_state_brings_a_device_outside_its_limits_back(self):
         self.connect()
         self.driver.values["bias"] = 10.3
-        self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
+        # Force stop is the path that writes safe values (a disconnect does not).
+        safe = self.runner.force_stop(timeout_s=WAIT_S).safe.result(WAIT_S)
+        self.assertTrue(safe.is_ok, safe)
         self.assertEqual(self.driver.values["bias"], 0.0)
 
     def test_int_ramp_has_no_repeated_steps(self):
@@ -788,42 +790,77 @@ class PollingTests(Case):
 
 
 class SafeStateTests(Case):
-    def test_disconnect_writes_safe_values_first(self):
+    """Safe values are written only after a force stop. Disconnect and
+    shutdown (program close) write none: the outputs stay exactly where they
+    are (owner's rule of 2026-12-11)."""
+
+    def test_disconnect_writes_no_safe_value(self):
         self.connect()
         self.driver.values["bias"] = 0.3
-        self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
-        names = [call[0] for call in self.driver.calls]
-        self.assertEqual(names[-1], "disconnect")
-        self.assertEqual(self.written("bias")[-1], 0.0)
-        self.assertEqual(len(self.written("bias")), 3)  # ramped, not jumped
-        self.assertEqual(self.written("enabled"), [False])
-        self.assertEqual(self.written("temperature"), [])  # declares no safe value
+        result = self.runner.disconnect(source=Source.PANEL)
+        self.assertIs(result.status, Status.OK, result)
+        # The driver disconnect is the only driver call: nothing is written
+        # and nothing is read on the way out.
+        self.assertEqual(self.driver.calls, [("disconnect",)])
+        self.assertEqual(self.driver.values["bias"], 0.3)  # declares safe=0.0
+        self.assertTrue(self.driver.values["enabled"])  # declares safe=False
         self.assertIs(self.runner.state, DeviceState.DISCONNECTED)
+        messages = [e.message for e in self.recorder.of(LogEntry)]
+        self.assertIn("Disconnected", messages)
+        self.assertFalse(any("safe" in m.lower() for m in messages), messages)
 
-    def test_a_failed_safe_value_is_logged_and_the_disconnect_still_happens(self):
+    def test_disconnect_does_not_depend_on_a_safe_value_write(self):
+        # A setter that would fail is never called, so the disconnect is ok.
         self.connect()
         self.driver.fail["set_enabled"] = OSError("refused")
         result = self.runner.disconnect(source=Source.PANEL)
-        self.assertIs(result.status, Status.FAILED)
-        self.assertIn("disconnected, but safe values not applied: enabled", result.reason)
+        self.assertIs(result.status, Status.OK, result)
+        self.assertEqual(self.written("enabled"), [])
         self.assertTrue(self.driver.calls_of("disconnect"))
         self.assertIs(self.runner.state, DeviceState.DISCONNECTED)
-        messages = [e.message for e in self.recorder.of(LogEntry) if e.level == ERROR]
-        self.assertTrue(any("Safe value not applied: enabled" in m for m in messages), messages)
+        self.assertEqual([e for e in self.recorder.of(LogEntry) if e.level == ERROR], [])
 
-    def test_disconnect_stops_a_running_ramp_first(self):
+    def test_disconnect_stops_a_running_ramp_and_keeps_the_value(self):
         self.connect()
+        self.driver.values["enabled"] = True
         future = self.runner.submit(Operation.set("bias", 4.0, source=Source.PANEL))
         self.recorder.wait_count(lambda e: isinstance(e, Progress), 3)
         self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
-        self.assertIs(future.result(WAIT_S).status, Status.CANCELLED)
-        self.assertEqual(self.driver.values["bias"], 0.0)
+        result = future.result(WAIT_S)
+        self.assertIs(result.status, Status.CANCELLED)
+        # The ramp stopped part way and nothing moved the output afterwards.
+        self.assertEqual(self.driver.values["bias"], result.value)
+        self.assertGreater(result.value, 0.0)
+        self.assertLess(result.value, 4.0)
+        self.assertEqual(self.written("bias")[-1], result.value)
+        self.assertEqual(self.written("enabled"), [])
+        self.assertEqual(self.driver.calls[-1], ("disconnect",))
 
-    def test_shutdown_applies_safe_values(self):
+    def test_shutdown_writes_no_safe_value(self):
         self.connect()
+        self.driver.values["bias"] = 3.0
         self.assertTrue(self.runner.shutdown(timeout_s=WAIT_S))
-        self.assertEqual(self.written("enabled"), [False])
-        self.assertTrue(self.driver.calls_of("disconnect"))
+        self.assertEqual(self.driver.calls, [("disconnect",)])
+        self.assertEqual(self.driver.values["bias"], 3.0)
+        self.assertTrue(self.driver.values["enabled"])
+        messages = [e.message for e in self.recorder.of(LogEntry)]
+        self.assertFalse(any("safe" in m.lower() for m in messages), messages)
+
+    def test_shutdown_waits_for_a_driver_disconnect_in_progress(self):
+        # The bound is shorter than the driver's disconnect: shutdown still
+        # waits for it, as it did before for a disconnect in progress.
+        self.connect()
+        self.driver.entered["disconnect"] = threading.Event()
+        self.driver.hold["disconnect"] = threading.Event()
+        thread, box = self.in_background(lambda: self.runner.shutdown(timeout_s=0.05))
+        self.assertTrue(self.driver.entered["disconnect"].wait(WAIT_S))
+        time.sleep(0.15)  # past the bound
+        self.assertTrue(thread.is_alive())
+        self.driver.hold["disconnect"].set()
+        thread.join(WAIT_S)
+        self.assertTrue(box["result"])
+        self.assertEqual(self.written("bias"), [])
+        self.assertEqual(self.written("enabled"), [])
 
     def test_a_safe_state_failure_leaves_state_unknown(self):
         self.connect()
@@ -844,22 +881,29 @@ class SafeStateTests(Case):
         self.assertTrue(self.runner.get("enabled", source=Source.PANEL).is_ok)
         self.assertIs(self.runner.state, DeviceState.IDLE)
 
-    def test_cancel_does_not_stop_the_safe_values_of_a_disconnect(self):
+    def test_cancel_does_not_stop_the_safe_values_of_a_force_stop(self):
         self.connect()
         self.driver.values["bias"] = 1.0
-        thread, box = self.in_background(lambda: self.runner.disconnect(source=Source.PANEL))
+        report = self.runner.force_stop(timeout_s=WAIT_S)
         self.recorder.wait_count(lambda e: isinstance(e, Progress) and e.name == "bias", 2)
         self.runner.cancel("stopped from the panel")
-        thread.join(WAIT_S)
-        self.assertTrue(box["result"].is_ok, box["result"])
+        result = report.safe.result(WAIT_S)
+        self.assertTrue(result.is_ok, result)
         self.assertEqual(self.driver.values["bias"], 0.0)
 
-    def test_shutdown_waits_for_a_long_safe_ramp(self):
+    def test_a_disconnect_lets_a_running_safe_state_finish_and_adds_nothing(self):
+        # Force stop is the one path that still writes safe values. A
+        # disconnect that arrives while they are being written waits for
+        # them and then only disconnects.
         self.connect()
-        self.driver.values["bias"] = 3.0  # 30 steps of 10 ms: longer than the bound
-        self.assertTrue(self.runner.shutdown(timeout_s=0.05))
+        self.driver.values["bias"] = 1.0
+        report = self.runner.force_stop(timeout_s=WAIT_S)
+        self.recorder.wait_count(lambda e: isinstance(e, Progress) and e.name == "bias", 2)
+        self.assertTrue(self.runner.disconnect(source=Source.PANEL).is_ok)
+        self.assertTrue(report.safe.result(WAIT_S).is_ok)
         self.assertEqual(self.driver.values["bias"], 0.0)
-        self.assertTrue(self.driver.calls_of("disconnect"))
+        self.assertEqual(self.written("enabled"), [False])  # once, by the force stop
+        self.assertEqual(self.driver.calls[-1], ("disconnect",))
 
 
 class MultiCacheTests(Case):

@@ -4,6 +4,7 @@
 - Date: 2026-12-09
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 002's profile source, see "Relation to earlier ADRs")
+- Amended 2026-12-24 (phase 2 PR 17): after Enter ZMeter devices can be added and scan settings changed while no scan and no queue runs (decisions 1, 8 and 9)
 
 ## Context
 
@@ -51,14 +52,18 @@ and 2.
 - Connect all connects every built, disconnected device in list order without
   waiting for the previous one; one failure does not stop the others. It never
   enters the main window.
-- Enter ZMeter connects nothing and never blocks. Devices that are not
-  connected are listed in one warning line in the main window's log. The main
-  window is then built from the same device objects, and the Device Manager is
-  closed for the session.
-- **The device list is fixed at Enter ZMeter.** No add, remove or rename after
-  that, and the Device Manager cannot be reopened. To change the list, restart.
-  A device left unconnected can still be connected from its own panel, and scan
-  ranges stay editable from the main window.
+- Enter ZMeter connects nothing. Devices that are not connected are listed
+  in one warning line in the main window's log. The main window is then built
+  from the same device objects, and the Device Manager window closes; the main
+  window's Device Manager button opens it again (amended by phase 2 PR 17).
+  Enter ZMeter waits for connects that are still running (amended by
+  the experience update, part 1, see "Made precise in the experience update").
+- **After Enter ZMeter devices are only added, and only while ZMeter is idle**
+  (no scan, no queue; amended by phase 2 PR 17, before that the list was
+  fixed). There is no remove, rename or new address after that: Disconnect
+  stops using a device, and a restart removes it. Scan settings ("Use in
+  scans" ticks and scan ranges) also change only while ZMeter is idle.
+  Connect and disconnect are always allowed.
 - Quit saves the list to the working file and tears every device down through
   the normal shutdown path. It asks only when the save fails (Quit without
   saving / Cancel).
@@ -259,8 +264,9 @@ disconnected and the state is error with the reason. A wrong identity (the
 instrument answered, but the answer does not contain `identity_contains`)
 fails that connect as "wrong instrument", disconnects the driver and sends
 nothing else. **Connect anyway** connects that one device once with the check
-skipped and logs the override. A wrong identity never blocks Enter ZMeter or
-any other device. The identity is shown in the Device Manager, the panel and
+skipped and logs the override. **Retry**, next to it, runs the normal checked
+connect again at the same address (experience update, part 1). A wrong
+identity never blocks Enter ZMeter or any other device. The identity is shown in the Device Manager, the panel and
 the device log, and is cleared on disconnect.
 
 The address is given only at connect: changing it is disconnect, then connect
@@ -283,7 +289,7 @@ bad config entry is shown with its reason and is never built.
 - `zcore/session.py` holds the `Session`: the ordered device entries, their
   status, the operations add, remove, rename, set address, connect, connect
   all, disconnect, disconnect all, replace the list (Load), save and freeze.
-  After freeze the list operations are refused; connect and disconnect stay.
+  After freeze only add stays, and connect and disconnect (see PR 17 below).
   List and status changes are published as events on one `EventBus`.
 - The Session is Qt-free (`zcore` may not import `core` or Qt). It talks to the
   device lifecycle through a small **host interface** defined in
@@ -291,7 +297,8 @@ bad config entry is shown with its reason and is never built.
   on top of `DeviceManager`.
 - Each declarative device's Runner gets the device name and the Session's
   `EventBus`, so two devices of one driver are told apart in events.
-- From phase 2 call 4 the Session also owns the channel catalog.
+- From phase 2 call 4 the Session also owns the channel service, the safety
+  gate and the channel catalog (`Session.channels`, ADR 006 section 10).
 
 Made precise in phase 2 PR 5:
 
@@ -328,13 +335,63 @@ Made precise in phase 2 PR 6:
 - A working file that cannot be used (not JSON, newer schema) stops the start
   with a message and is not changed; the operator fixes or moves it.
 
+Made precise in the experience update, part 1 (the owner's review of the
+restriction inventory):
+
+- **Enter ZMeter waits for connecting devices.** While any device has the
+  status connecting, the Enter ZMeter button is greyed out and its tooltip
+  names the devices ("Waiting for keithley24xx_tg and sr860_0 to finish
+  connecting."). The button comes back by itself when the last connect ends,
+  with success or failure, through the Session's status events. The check is
+  in the window's `enter()`, so it holds for every way of entering. A device
+  that failed, is a wrong instrument, was never connected or is not built does
+  not block. The operator can also click Disconnect in a connecting row.
+  Before this, a connect could end after the main window had opened. A
+  connect started in a declarative device's own panel counts too: it has no
+  Session status, so the window also asks the host whether the device's
+  Runner is in its connecting state (`ManagerSessionHost.connect_running`)
+  and follows the Runner's `StateChanged` events. Limit: a connect started in
+  an old-style device's own panel is not seen and does not block Enter ZMeter,
+  because old-style panels have no "connecting" state to read.
+- **Retry after "wrong instrument".** A row with a wrong instrument shows
+  Retry next to Connect anyway…. Retry is `Session.connect` without the
+  override: the same address, the identity checked again, no rebuild and no
+  question (for example after fixing a cable). Connect all still leaves such
+  a row alone and names it in its log line.
+- **Plain messages.** A refused or ignored action writes one plain sentence
+  to the window's log pane (what did not happen, why, and what to do where
+  that is known), for example "lockin was not renamed: the name 'sr860_0' is
+  already used." A failed connect, a failed disconnect and a wrong instrument
+  each end with the next step. Every greyed-out control of the window, the
+  Add dialog and the scan settings popup gives the reason in its tooltip. No
+  popup was added.
+
+Made precise in phase 2 PR 17 (experience update plan, item 4.3):
+
+- **Add after Enter ZMeter.** `Session.add` builds the device, gives its scan
+  ranges to the safety gate and replaces the channel catalog, so the device
+  appears in the scan menus, the device buttons, the Scan Range window and the
+  command router at once. It is not connected by itself. A device that cannot
+  be built, or whose channels a window cannot take, is not kept: a broken row
+  could not be removed any more.
+- **Idle** means what it means for every catalog replacement: no scan running,
+  paused or saving, no queue, no queue manual set, no shutdown. The Session
+  asks for the reason (`Session.busy()`), and the window names it in its log.
+- **Ticks.** A tick cannot be taken away from a channel that a listed scan, the
+  artificial channel or a device such as autofocus still uses; the message
+  names the place.
+- Each such change is saved to the working file at once, because no Enter
+  ZMeter or Quit follows that would save it.
+- A device added this way shares the catalog generation of the others, so
+  calls bound before stay valid.
+
 `DeviceManager` is reduced, not rewritten:
 
 | Manager API | In phase 2 |
 | --- | --- |
 | `snapshot`, `reserve_activity`, `begin_scan_activity`, `session_call`, `stop_for_scan`, `start_after_scan`, `force_stop_all`, `force_stop_for_scan`, `begin_shutdown`, `teardown_all`, `teardown_all_async` | Kept unchanged |
 | `load_profile` (one bulk load), `request_startup_connections` (once per session) | Kept for the workbook start until phase 2 call 5; the Device Manager start uses the per-device calls |
-| New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5; allowed only before Enter ZMeter, except connect and disconnect |
+| New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5. After Enter ZMeter: connect and disconnect always; `build_device` and `set_scan_filters` only while the manager is idle; `terminate_device` only to undo a build whose channels could not be published (PR 17) |
 | `add_device`, `remove_device`, runtime `disconnect_device`, `set_runtime_hooks`, catalog proposals, quarantine, reconciliation, per-record generations | Deleted in phase 2 PR 4. The final teardown keeps the three hooks it used, as `set_shutdown_hooks(blockers, seal, unseal)`, and every record shares the one catalog generation |
 
 The catalog replacement used when the artificial channel names or a Shift
@@ -367,10 +424,11 @@ Made precise in phase 2 PR 7 (user decisions of 2026-12-09):
   channels ticked when a device is added, seeded from the workbook's `scan
   set` and `scan get` columns. A driver that is not listed starts with every
   channel ticked.
-- Ticks change only in the Device Manager. After Enter ZMeter they are
-  read-only; the main window's Scan Range window changes scan ranges only, not
-  while a scan or the queue runs, and saves each change to the working file
-  at once (a failed save keeps the previous ranges).
+- After Enter ZMeter the popup opens from the Device Manager and from the main
+  window's Scan Range window. It is read-only while a scan or the queue runs.
+  Each change is saved to the working file at once (a failed save in the Scan
+  Range window keeps the previous settings). Until phase 2 PR 17 the ticks
+  were read-only after Enter ZMeter.
 - Changing ticks or ranges in the Device Manager does not rebuild or
   disconnect the device.
 - "Set all to default" empties every scan range of the device (each channel

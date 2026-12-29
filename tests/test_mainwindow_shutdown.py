@@ -1,6 +1,6 @@
 """MainWindow shutdown, activity reservations and the UI seal.
 
-The device list is fixed after start (ADR 005), so the manager's only
+Devices are never removed at run time (ADR 005), so the manager's only
 operation is the final teardown; these tests keep its barrier unchanged.
 """
 
@@ -10,7 +10,6 @@ import os
 import tempfile
 import threading
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -20,7 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtCore, QtWidgets
 
-from core.device_catalog import DeviceCatalogBusyError, DeviceCatalogError
+from zcore.channels.catalog import DeviceCatalogBusyError
 from core.device_management import (
     DeviceMutationBusyError,
     DeviceUnavailableError,
@@ -129,27 +128,20 @@ class MainWindowShutdownTests(unittest.TestCase):
         self.assertIn("[INFO]", initial_log)
         self.assertIn("channel limit(s) from the device config", initial_log)
 
-        writes = []
-        self.window.setter_equipment_info_for_scanning = {
-            "guard": {"voltage": writes.append}
-        }
-        self.window.active_scan_range_limits = {("guard", "voltage"): (-1.0, 1.0)}
-        system_log_before = self.window.system_log.toPlainText()
-        self.window.write_info(2.0, "guard_voltage")
+        self.window.channels.set_scan_range_limits({("mock_device_1", "channel_A"): (-1.0, 1.0)})
+        written = self.window.channels.service.write("mock_device_1_channel_A", 2.0)
 
-        self.assertEqual(writes, [])
+        self.assertFalse(written.written)
         log_text = self.window.scan_range_window.log_plainTextEdit.toPlainText()
         self.assertIn("[WARNING]", log_text)
-        self.assertIn("Denied write 'guard_voltage'=2.0", log_text)
-        self.assertIn("outside [-1.0, 1.0]", log_text)
-        self.assertEqual(
-            self.window.system_log.toPlainText(),
-            system_log_before,
-        )
+        line = "Write refused (scan): mock_device_1_channel_A = 2.0, outside scan limit: 2.0 not in [-1.0, 1.0]."
+        self.assertIn(line, log_text)
+        # The operator sees a refusal in the main window too.
+        self.assertIn(line, self.window.system_log.toPlainText())
 
     def test_router_lease_spans_catalog_lookup_and_response_construction(self):
         observations = []
-        original_catalog = self.window.get_device_channel_catalog
+        original_catalog = self.window.channels.router_catalog
         original_success = self.window.command_router._make_success_response
 
         def catalog_probe():
@@ -162,8 +154,8 @@ class MainWindowShutdownTests(unittest.TestCase):
 
         with (
             mock.patch.object(
-                self.window,
-                "get_device_channel_catalog",
+                self.window.channels,
+                "router_catalog",
                 side_effect=catalog_probe,
             ),
             mock.patch.object(
@@ -190,29 +182,11 @@ class MainWindowShutdownTests(unittest.TestCase):
             )
         )
 
-    def test_public_snapshot_apply_rejects_missing_and_spoofed_records(self):
-        authoritative = self.manager.snapshot()
-        with self.assertRaises(DeviceCatalogError):
-            self.window.apply_device_snapshot(
-                replace(authoritative, records=())
-            )
-
-        first, *remaining = authoritative.records
-        spoofed = replace(
-            authoritative,
-            records=(
-                replace(first, generation=first.generation + 100),
-                *remaining,
-            ),
-        )
-        with self.assertRaises(DeviceCatalogError):
-            self.window.apply_device_snapshot(spoofed)
-
     def test_shutdown_seal_rejects_programmatic_catalog_and_editor_changes(self):
         self.window._session_shutdown_in_progress = True
         try:
             with self.assertRaises(DeviceCatalogBusyError):
-                self.window.apply_device_snapshot(self.manager.snapshot())
+                self.window.channels.refresh()
             with self.assertRaises(DeviceCatalogBusyError):
                 self.window.preflight_artificial_channel_config(
                     original_channel_x_name="mock_device_1_channel_A",
@@ -358,7 +332,7 @@ class MainWindowShutdownTests(unittest.TestCase):
                 scan.setEnabled(True)
 
     def test_async_teardown_dispatch_failure_keeps_admission_closed_until_retry(self):
-        guarded_setter = self.window.setter_equipment_info_for_scanning[
+        guarded_setter = self.window.channels.catalog.setter_callables[
             "mock_device_1"
         ]["channel_A"]
         original_thread_start = QtCore.QThread.start
@@ -405,7 +379,7 @@ class MainWindowShutdownTests(unittest.TestCase):
         with self.assertRaises(DeviceUnavailableError):
             guarded_setter(1.0)
         with self.assertRaises(DeviceCatalogBusyError):
-            self.window.apply_device_snapshot(self.manager.snapshot())
+            self.window.channels.refresh()
 
         with (
             mock.patch.object(
@@ -430,7 +404,7 @@ class MainWindowShutdownTests(unittest.TestCase):
         self.assertIsNone(self.window._shutdown_guard)
 
     def test_sync_teardown_failure_keeps_admission_closed_until_retry(self):
-        guarded_setter = self.window.setter_equipment_info_for_scanning[
+        guarded_setter = self.window.channels.catalog.setter_callables[
             "mock_device_1"
         ]["channel_A"]
         with mock.patch.object(
@@ -511,7 +485,7 @@ class ManualSealTests(unittest.TestCase):
         main_window = SimpleNamespace(
             scanlist=scan_list,
             reserve_runtime_activity=mock.Mock(),
-            write_info=mock.Mock(),
+            channel_service=mock.Mock(),
         )
         item = ManualSetItem("default_wait", 0.0, main_window=main_window)
         try:
@@ -519,7 +493,7 @@ class ManualSealTests(unittest.TestCase):
             scan_list._shutdown_sealed = True
             self.app.processEvents()
             main_window.reserve_runtime_activity.assert_not_called()
-            main_window.write_info.assert_not_called()
+            main_window.channel_service.write.assert_not_called()
             scan_list._log_warning.assert_called_once()
             self.assertIsInstance(
                 item._manual_start_error,
@@ -552,6 +526,7 @@ class ManualSealTests(unittest.TestCase):
             _queue_run_started=False,
             _queue_completion_delivered=True,
             _queue_start_problems=mock.Mock(return_value=[]),
+            _queue_skipped_point_lines=mock.Mock(return_value=[]),
             _log_warning=mock.Mock(),
             _log_info=mock.Mock(),
         )

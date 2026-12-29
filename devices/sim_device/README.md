@@ -25,7 +25,7 @@ Its registry ID is `sim_device`. It is registered through `zui.bridge.registrati
 | `fail_after` | panel, int 0 to 1 000 000 | The Nth next channel or array operation fails once; 0 = off |
 | `random_failure` | panel, float 0 to 1 | Probability that a channel or array operation fails; 0 = off |
 | `gain` | `Choice` x1 / x10 / x100, snapshot | Scales `X` and `Y` |
-| `output_enabled` | bool, `safe=False` | `X` and `Y` read 0 while off; turned off on disconnect and terminate (a scan Stop keeps it) |
+| `output_enabled` | bool, `safe=False` | `X` and `Y` read 0 while off. Disconnect, program close and a scan Stop keep it as it is; only the Runner's force stop (`Runner.force_stop()`, the Stop button of a long action, which this device does not have) writes the safe value |
 | `offset` | float V, `unlimited(...)` | Added to `X`; the Runner logs the unlimited warning at connect |
 | `outputs` (`X`, `Y`) | `MultiParameter`, scan readouts | `X = gain * A + offset`, `Y = gain * B` from the setpoints |
 | `temperature` | scan readout, snapshot, `poll=1.0`, `Stable(0.05 K, 0.5 s, 30 s)` | Approaches `temperature_setpoint` with a 1 s time constant (starts at 295 K) |

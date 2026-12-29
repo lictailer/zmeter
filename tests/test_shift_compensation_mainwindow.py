@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
-from core.device_catalog import DeviceCatalogBusyError
+from zcore.channels.catalog import DeviceCatalogBusyError
 from core.device_management import DeviceSnapshot
 from core.scan import Scan
 from core.shared_runtime import RuntimeServices
@@ -52,7 +52,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.start = create_device_manager_start(self.services, config_path)
         self.manager = self.start.manager
         self.window = create_main_window(self.start, self.temp_directory.name)
-        self.logic = self.window.shift_compensation_logic
+        self.logic = self.window.channels.compensation
         self.labels = tuple(row["name"] for row in self.DEVICE_ROWS)
         self.source = f"{self.labels[0]}_channel_A"
         self.target = f"{self.labels[1]}_channel_B"
@@ -88,7 +88,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         return mapping
 
     def _activate(self, mapping):
-        return self.window.apply_shift_compensation_change(
+        return self.window.channels.change_compensation(
             lambda: self.logic.activate(mapping.mapping_id)
         )
 
@@ -99,31 +99,29 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.setter_equipment_info["compensated_source"], [self.source])
         self.assertEqual(self.window.setter_equipment_info["compensated_target"], [self.target])
         self.assertEqual(self.window.getter_equipment_info["compensated_target"], [self.target])
-        self.assertIn("compensated_target", self.window.get_device_channel_catalog())
+        self.assertIn("compensated_target", self.window.channels.router_catalog())
 
-        self.window.write_info(0.0, self.source)
-        self.window.write_info(0.5, self.target)
-        self.assertTrue(self.window.write_info(9.0, f"compensated_source_{self.source}"))
+        self.window.channels.service.write(self.source, 0.0)
+        self.window.channels.service.write(self.target, 0.5)
+        self.assertTrue(self.window.channels.service.write(f"compensated_source_{self.source}", 9.0).written)
         # The simulated devices add a little readback noise.
-        self.assertAlmostEqual(self.window.read_info(self.source), 9.0, delta=0.01)
+        self.assertAlmostEqual(self.window.channels.service.read(self.source), 9.0, delta=0.01)
         self.assertAlmostEqual(
-            self.window.read_info(f"compensated_target_{self.target}"),
+            self.window.channels.service.read(f"compensated_target_{self.target}"),
             0.5 + float(shift(9.0) - shift(0.0)),
             delta=0.01,
         )
 
-        self.window.apply_shift_compensation_change(
+        self.window.channels.change_compensation(
             lambda: self.logic.deactivate(mapping.mapping_id)
         )
         self.assertNotIn("compensated_source", self.window.setter_equipment_info)
-        self.assertNotIn("compensated_target", self.window.get_device_channel_catalog())
+        self.assertNotIn("compensated_target", self.window.channels.router_catalog())
 
     def test_refused_change_restores_the_mapping_state(self):
         mapping = self._fitted_mapping()
         with mock.patch.object(
-            self.window,
-            "_ensure_catalog_mutation_idle",
-            side_effect=DeviceCatalogBusyError(("queue thread",)),
+            self.window.channels.host, "blockers", return_value=("queue thread",)
         ):
             with self.assertRaises(DeviceCatalogBusyError):
                 self._activate(mapping)
@@ -134,7 +132,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         # Removes a device at run time: mock-only (see the sim_device class).
         mapping = self._fitted_mapping()
         self._activate(mapping)
-        self.assertEqual(self.window.find_channel_references({self.target}), ())
+        self.assertEqual(self.window.channels.consumer.references({self.target}, set(), set()), ())
         base = self.manager.snapshot()
         kept = self.labels[:1]
         snapshot = DeviceSnapshot(
@@ -144,7 +142,7 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
             setter_filters={label: base.setter_filters.get(label) for label in kept},
             getter_filters={label: base.getter_filters.get(label) for label in kept},
         )
-        self.window._apply_device_snapshot_for_testing_or_legacy(snapshot)
+        self.window.channels.replace_devices(snapshot)
         current = self.logic.get(mapping.mapping_id)
         self.assertFalse(current.active)
         self.assertIn("not available", current.note)
@@ -153,24 +151,22 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
     def test_busy_reason_names_the_blocker(self):
         self.assertEqual(self.window._shift_compensation_busy_reason(), "")
         with mock.patch.object(
-            self.window,
-            "_ensure_catalog_mutation_idle",
-            side_effect=DeviceCatalogBusyError(("queue thread",)),
+            self.window.channels.host, "blockers", return_value=("queue thread",)
         ):
             self.assertEqual(self.window._shift_compensation_busy_reason(), "queue thread")
 
     def test_write_and_read_are_recorded(self):
-        record = self.window.channel_value_record
-        self.assertTrue(self.window.write_info(1.25, self.source))
+        record = self.window.channels.record
+        self.assertTrue(self.window.channels.service.write(self.source, 1.25).written)
         self.assertEqual(record.latest_write(self.source).value, 1.25)
-        value = self.window.read_info(self.target)
+        value = self.window.channels.service.read(self.target)
         self.assertEqual(record.latest_reading(self.target).value, float(value))
-        self.assertFalse(self.window.write_info(float("nan"), self.source))
+        self.assertFalse(self.window.channels.service.write(self.source, float("nan")).written)
 
     def test_scan_range_denial_returns_false_and_is_not_recorded(self):
-        self.window.active_scan_range_limits = {(self.labels[0], "channel_A"): (0.0, 1.0)}
-        self.assertFalse(self.window.write_info(5.0, self.source))
-        self.assertIsNone(self.window.channel_value_record.latest_write(self.source))
+        self.window.channels.set_scan_range_limits({(self.labels[0], "channel_A"): (0.0, 1.0)})
+        self.assertFalse(self.window.channels.service.write(self.source, 5.0).written)
+        self.assertIsNone(self.window.channels.record.latest_write(self.source))
 
     def test_window_lists_raw_channels_only(self):
         mapping = self._fitted_mapping()

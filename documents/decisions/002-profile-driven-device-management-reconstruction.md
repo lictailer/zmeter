@@ -47,7 +47,8 @@ device, scan, queue, and output details remain in their owning logs.
 
 The reconstruction deliberately preserves deferred automatic VISA discovery
 for enabled legacy widgets and silent omission of unknown configured channel
-names. It preserves the scalar persistence schema and does not introduce
+names. (Changed 2026-12-23: the widgets no longer list by themselves; the
+VISA list is filled only when the operator presses Refresh VISA.) It preserves the scalar persistence schema and does not introduce
 array-valued getters.
 
 ## Consequences

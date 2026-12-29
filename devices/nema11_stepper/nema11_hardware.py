@@ -14,6 +14,10 @@ PROTOCOL = "OK NEMA11 1"
 # Not a travel limit.
 PROGRESS_INTERVAL_S = 0.2
 FIRST_CHUNK_DEG = 1.0
+# Shown on the panel and raised for every command while the controller is locked.
+LOCKED_MESSAGE = ("Locked after a failed command; the motor position may be wrong. "
+                  "Reconnect from the NEMA 11 stepper panel (Disconnect, then Connect) to continue; "
+                  "Connect sets the current position to 0 deg.")
 
 def number(value, name):
     if isinstance(value, bool):
@@ -47,6 +51,11 @@ class Nema11Hardware:
     @property
     def connected(self):
         return self.serial is not None
+
+    @property
+    def locked(self):
+        """True after a failed or unacknowledged command, until the next connect."""
+        return self.connected and self._uncertain
 
     def configure(self, timeout):
         timeout = number(timeout, "Command timeout")
@@ -89,7 +98,7 @@ class Nema11Hardware:
         if not self.connected:
             raise RuntimeError("Connect nema11_stepper first")
         if self._uncertain:
-            raise RuntimeError("Stepper state uncertain after a failed command; reconnect and inspect the position")
+            raise RuntimeError(LOCKED_MESSAGE)
         try:
             self.serial.write((command + "\n").encode("ascii"))
             self.serial.flush()

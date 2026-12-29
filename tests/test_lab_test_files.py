@@ -15,7 +15,6 @@ import copy
 import importlib.util
 import io
 import json
-import math
 import os
 import re
 import tempfile
@@ -32,6 +31,7 @@ from PyQt6 import QtWidgets
 
 from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
+from zcore.channels.artificial import ArtificialChannelPair
 from core.channel_check import catalog_names, find_unresolved, level_problems
 from core.channel_value_record import ChannelValueRecord
 from core.device_management.registry import build_default_registry
@@ -39,9 +39,14 @@ from core.queue_files import read_queue
 from core.scan import Scan, read_scan_file
 from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
-from core.shift_compensation.logic import SOURCE_GROUP, TARGET_GROUP, ShiftCompensationLogic
-from core.shift_compensation.persistence import load_set
+from tests.fake_channel_service import FakeChannelService
 from tests.test_scan_persistence import _PersistenceMainWindow
+from zcore.channels.shift_compensation.logic import (
+    SOURCE_GROUP,
+    TARGET_GROUP,
+    ShiftCompensationLogic,
+)
+from zcore.channels.shift_compensation.persistence import load_set
 from zcore.device_config import dumps_device_config, load_device_config
 
 REPO = Path(__file__).resolve().parents[1]
@@ -190,7 +195,7 @@ class PresetTests(unittest.TestCase):
         originals = (data["original_channels"]["x"], data["original_channels"]["y"])
         with redirect_stdout(io.StringIO()):
             # The state before the preset: other names, wide limits.
-            logic = ArtificialChannelLogic(
+            logic = ArtificialChannelLogic(ArtificialChannelPair(
                 write_channel=lambda _value, _channel: None,
                 read_channel=lambda _channel: 0.0,
                 original_channel_x_name="nidaq_0_AO0",
@@ -199,7 +204,7 @@ class PresetTests(unittest.TestCase):
                 artificial_channel_y_name="y",
                 original_channel_x_limits=(-5.0, 5.0),
                 original_channel_y_limits=(-5.0, 5.0),
-            )
+            ))
             window = ArtificialChannel2D(logic, setters)
             self.addCleanup(window.deleteLater)
             path = str(LAB_TEST / "artificial_nE.json")
@@ -225,11 +230,7 @@ class PresetTests(unittest.TestCase):
 
     def test_the_shift_compensation_set_loads_with_both_mappings_active(self):
         setters, getters = catalogs(device_list())
-        logic = ShiftCompensationLogic(
-            write_channel=lambda _value, _channel: True,
-            read_channel=lambda _channel: 0.0,
-            value_record=ChannelValueRecord(),
-        )
+        logic = ShiftCompensationLogic(value_record=ChannelValueRecord())
         logic.set_available_channels(catalog_names(setters), catalog_names(getters))
         messages = logic.load_mappings(load_set(LAB_TEST / "shift_compensation_set.json"))
         self.assertEqual(messages, [])
@@ -395,7 +396,7 @@ class _Bench:
         self.channel_value_record = ChannelValueRecord()
 
         data = preset()
-        self.artificial_channel_logic = ArtificialChannelLogic(
+        self.artificial_channel_logic = ArtificialChannelLogic(ArtificialChannelPair(
             write_channel=self.write_info,
             read_channel=self.read_info,
             original_channel_x_name=data["original_channels"]["x"],
@@ -405,33 +406,25 @@ class _Bench:
             coordinate_pairs=data["coordinate_pairs"],
             original_channel_x_limits=data["original_channel_limits"]["x"],
             original_channel_y_limits=data["original_channel_limits"]["y"],
-        )
+        ))
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
         self.shift_compensation_logic = ShiftCompensationLogic(
-            write_channel=self.write_info,
-            read_channel=self.read_info,
-            value_record=self.channel_value_record,
+            value_record=self.channel_value_record
         )
         setters, getters = catalogs(config)
         self.shift_compensation_logic.set_available_channels(
             catalog_names(setters), catalog_names(getters)
         )
-
-        # The scan engine takes a channel service from phase 2 PR 12 on and
-        # the main window before it; this file works with either.
-        try:
-            from tests.fake_channel_service import COMPENSATED_GROUPS, FakeChannelService
-        except ImportError:
-            self.channel_service = None
-        else:
-            self.channel_service = FakeChannelService(
-                (*self.equips, "default", "artificial_channel", *COMPENSATED_GROUPS),
-                self._device_write,
-                self._device_read,
-                artificial=self.artificial_channel_logic,
-                record=self.channel_value_record,
-            )
+        self.channel_service = FakeChannelService(
+            (*self.equips, "default"),
+            self._device_write,
+            self._device_read,
+            artificial=self.artificial_channel_logic,
+            compensation=self.shift_compensation_logic,
+            refuse=self._outside_scan_range,
+            record=self.channel_value_record,
+        )
 
     def load_shift_compensation_set(self):
         return self.shift_compensation_logic.load_mappings(
@@ -439,63 +432,39 @@ class _Bench:
         )
 
     def scan_logic(self):
-        if self.channel_service is not None:
-            return ScanLogic(channels=self.channel_service)
-        return ScanLogic(main_window=self)
+        return ScanLogic(channels=self.channel_service)
 
     # MainWindow.write_info / read_info stand-ins -------------------------
     def write_info(self, value, channel):
-        if self.channel_service is not None:
-            return self.channel_service.write(channel, value).written
-        if math.isnan(float(value)):
-            return False
-        written = self._device_write(value, channel)
-        if written:
-            self.channel_value_record.record_write(channel, value)
-        return written
+        return self.channel_service.write(channel, value).written
 
     def read_info(self, channel):
-        if self.channel_service is not None:
-            return self.channel_service.read(channel)
-        value = self._device_read(channel)
-        self.channel_value_record.record_read(channel, value)
-        return value
+        return self.channel_service.read(channel)
+
+    def _outside_scan_range(self, channel, value):
+        if channel.startswith(("default_", "artificial_channel_", "compensated_")):
+            return False
+        low, high = self.ranges[channel]  # KeyError: a write without a scan range
+        if low <= value <= high:
+            return False
+        self.outside.append((channel, value))
+        return True
 
     # the devices -----------------------------------------------------------
     def _device_write(self, value, channel):
         value = float(value)
-        logic = self.shift_compensation_logic
-        if channel.startswith("artificial_channel_"):
-            self.artificial_channel_logic.set_channel_value(
-                channel[len("artificial_channel_"):], value
-            )
-            return True
-        if channel.startswith(f"{SOURCE_GROUP}_"):
-            return logic.write_source(channel[len(SOURCE_GROUP) + 1:], value)
-        if channel.startswith(f"{TARGET_GROUP}_"):
-            return logic.write_target(channel[len(TARGET_GROUP) + 1:], value)
         if channel == "default_wait":
             self.waited.append(value)
-            return True
+            return
         if channel == "default_count":
-            return True
-        low, high = self.ranges[channel]  # KeyError: a write without a scan range
-        if not low <= value <= high:
-            self.outside.append((channel, value))
-            return False
+            return
         for name in self.source:
             if channel in (f"{name}_direct_source_voltage", f"{name}_ramp_source_voltage"):
                 self.source[name] = value
-                return True
+                return
         self.values[channel] = value
-        return True
 
     def _device_read(self, channel):
-        logic = self.shift_compensation_logic
-        if channel.startswith(f"{SOURCE_GROUP}_"):
-            return logic.read_source(channel[len(SOURCE_GROUP) + 1:])
-        if channel.startswith(f"{TARGET_GROUP}_"):
-            return logic.read_target(channel[len(TARGET_GROUP) + 1:])
         for name, value in self.source.items():
             if channel == f"{name}_voltage":
                 return value
@@ -521,10 +490,10 @@ def run_scan(bench, info):
     logic = bench.scan_logic()
     logic.initialize_scan_data(info)
     # As ScanLogic.scan() does before the first point.
-    bench.artificial_channel_logic.reset_skip_next_scan_read()
+    bench.artificial_channel_logic.forget_pending_target()
     with redirect_stdout(io.StringIO()):
         logic.looping(logic.max_level)
-    bench.artificial_channel_logic.reset_skip_next_scan_read()
+    bench.artificial_channel_logic.forget_pending_target()
     data = []
     for index in range(len(info["levels"])):
         getters = info["levels"][f"level{index}"]["getters"]

@@ -21,7 +21,8 @@ Repeat connects: before freeze, an old-style device that has had a connect
 attempt is terminated and rebuilt before the next one, so each instance sees
 at most one startup callback, as with the workbook start (the callbacks were
 not written to be called twice; see the table in phase 2 PR 5). After freeze
-the list is fixed, so such a device is connected again from its own panel.
+no device is rebuilt, because scans hold its channels, so such a device is
+connected again from its own panel.
 
 An address change rebuilds the device (the Session terminates and builds it).
 
@@ -47,8 +48,11 @@ from PyQt6 import QtCore
 from zcore.device_config import DeviceEntry
 from zcore.events import EventBus, StateChanged
 from zcore.runner import WRONG_INSTRUMENT, DeviceState, Operation, Runner, Source
+from zcore.scan_settings import DeviceChannels
 from zcore.session import DeviceStatus, Reporter
 
+from .channel_host import DeviceChannelHost
+from .channel_info import device_channels
 from .manager import DeviceLifecycleError, DeviceManager
 from .models import ChannelFilters, DeviceConfig
 
@@ -119,11 +123,16 @@ class ManagerSessionHost(QtCore.QObject):
         self._watch_timer: QtCore.QTimer | None = None
         # Panel-connect following: a build number per name, so an event of a
         # torn-down instance is not applied to the next device of that name;
-        # the last Runner state and old-style probe seen, so only changes count.
+        # the last Runner state (None: its error state) and old-style probe
+        # seen, so only changes count.
         self._builds: dict[str, int] = {}
         self._build_counter = 0
-        self._runner_seen: dict[str, tuple[int, bool]] = {}
+        self._runner_seen: dict[str, tuple[int, bool | None]] = {}
         self._probed: dict[str, bool] = {}
+        # The latest time (time.monotonic()) each device was known to be not
+        # connected. The manager needs it to end a lock after an error: only
+        # a connect that follows a moment without connection counts.
+        self._off_at: dict[str, float] = {}
         # The ``is_connected`` probe of each built old-style device that has
         # one (``DeviceManager.connection_probe``), for ``probe_old_style``.
         self._probes: dict[str, object] = {}
@@ -141,7 +150,9 @@ class ManagerSessionHost(QtCore.QObject):
         self._forget_instance(name)
         if not self._has_record(name):
             return  # an old-style rebuild failed; nothing is left to tear down
-        report = self.manager.terminate_device(name)
+        # After Enter ZMeter the Session terminates only a device whose adding
+        # failed half-way.
+        report = self.manager.terminate_device(name, undo_build=self.manager.frozen)
         if not report.succeeded:
             raise DeviceLifecycleError(report)
 
@@ -189,6 +200,12 @@ class ManagerSessionHost(QtCore.QObject):
         self.manager.set_scan_filters(entry.name, channels.setters, channels.getters)
         self._entries[entry.name] = entry
 
+    def channel_info(self, name: str) -> DeviceChannels:
+        return device_channels(self.manager.device_instance(name))
+
+    def channel_host(self) -> DeviceChannelHost:
+        return DeviceChannelHost(self.manager)
+
     # --- panel connects -----------------------------------------------------
 
     def watch(self, observer, *, interval_ms: int = WATCH_INTERVAL_MS) -> None:
@@ -196,6 +213,7 @@ class ManagerSessionHost(QtCore.QObject):
         device's own panel) to ``observer(name, connected, identity)``."""
         self.stop_watching()
         self._observer = observer
+        self.manager.set_panel_watch(True)
         self.bus.subscribe(self._on_bus_event, StateChanged)
         timer = QtCore.QTimer(self)
         timer.setInterval(int(interval_ms))
@@ -206,6 +224,7 @@ class ManagerSessionHost(QtCore.QObject):
     def stop_watching(self) -> None:
         """Stop following panel connects (before the final teardown)."""
         self._observer = None
+        self.manager.set_panel_watch(False)
         self.bus.unsubscribe(self._on_bus_event)
         timer, self._watch_timer = self._watch_timer, None
         if timer is not None:
@@ -216,19 +235,31 @@ class ManagerSessionHost(QtCore.QObject):
         # Any thread (a Runner's). Only devices this host built count, and
         # only a change between connected and disconnected (busy and idle
         # both mean connected).
+        failed = event.state == DeviceState.ERROR.value
         if event.state in _RUNNER_CONNECTED:
             connected = True
-        elif event.state == DeviceState.DISCONNECTED.value:
+        elif event.state == DeviceState.DISCONNECTED.value or failed:
             connected = False
         else:
             return
         build = self._builds.get(event.device)
         if build is None:
             return
-        seen = (build, connected)
-        if self._runner_seen.get(event.device) == seen:
+        seen = (build, None if failed else connected)
+        previous = self._runner_seen.get(event.device)
+        if previous == seen:
             return
+        if not connected or previous is not None:
+            # The Runner is not connected from now on (a disconnect, or a
+            # failed connect/disconnect), or it was not until this connect.
+            # The first state seen of a device says nothing about before.
+            self._off_at[event.device] = time.monotonic()
         self._runner_seen[event.device] = seen
+        if failed:
+            # The Runner's error state (a connect or disconnect that failed)
+            # is not reported to the observer; it only makes the next connect
+            # or disconnect count as a change.
+            return
         self._sig_observed.emit(event.device, connected, "", build)
 
     @QtCore.pyqtSlot(str, bool, str, int)
@@ -243,7 +274,22 @@ class ManagerSessionHost(QtCore.QObject):
                 runner = None
             if runner is not None:
                 identity = runner.identity or ""
+        self._tell_manager(name, connected)
         observer(name, connected, identity)
+
+    def _tell_manager(self, name: str, connected: bool) -> None:
+        """The manager records a panel connect or disconnect: a device it
+        holds as connecting becomes connected, and a device locked after an
+        error is usable again once it was not connected after the lock and
+        is connected now."""
+        off_at = self._off_at.get(name)
+        try:
+            if off_at is not None:
+                self.manager.device_disconnected(name, off_at)
+            if connected:
+                self.manager.device_connected(name)
+        except Exception:
+            pass  # torn down meanwhile; the observer ignores it too
 
     def probe_old_style(self) -> None:
         """Probe each built old-style device that no Session connect is
@@ -261,6 +307,8 @@ class ManagerSessionHost(QtCore.QObject):
                 connected = bool(probe())
             except Exception:
                 continue  # a probe that failed: keep the status
+            if not connected:
+                self._off_at[name] = time.monotonic()
             # Only a change of the flag counts, so a driver whose flag lags
             # behind a Session connect is not shown as disconnected.
             last = self._probed.get(name)
@@ -270,15 +318,21 @@ class ManagerSessionHost(QtCore.QObject):
             if connected:
                 # A panel connect used the instance's one startup attempt.
                 self._attempted.add(name)
-                try:
-                    # The manager records the connection (a device it still
-                    # holds as connecting becomes connected).
-                    self.manager.device_connected(name)
-                except Exception:
-                    pass  # torn down meanwhile; the observer ignores it too
+            self._tell_manager(name, connected)
             observer(name, connected, "")
 
     # --- declarative devices ------------------------------------------------
+
+    def connect_running(self, name: str) -> bool:
+        """True while the Runner of declarative device ``name`` is in its
+        connecting state, however the connect was started (the Session or the
+        device's own panel). False for an old-style device, which has no such
+        state, and for a name that is not built."""
+        try:
+            runner = runner_of(self.manager.device_instance(name))
+        except Exception:
+            return False
+        return runner is not None and runner.state is DeviceState.CONNECTING
 
     def _connect_declarative(self, instance, runner, address, accept_identity, report) -> None:
         set_address = getattr(instance, "set_address", None)
@@ -359,6 +413,7 @@ class ManagerSessionHost(QtCore.QObject):
         self._runner_seen.pop(name, None)
         self._probed.pop(name, None)
         self._probes.pop(name, None)
+        self._off_at.pop(name, None)
 
     def _build(self, entry: DeviceEntry) -> None:
         self._forget_instance(entry.name)

@@ -74,7 +74,7 @@ class SimDevice(Device):
 | `Choice(options)` | A fixed set of labelled states, used as a `Parameter` dtype; the options are its limit | `gain` |
 | `Ramp(rate, interval)` | A write that the Runner steps at no more than `rate` per second | `ramp_channel_A` |
 | `Stable(tolerance, duration_s, timeout_s)` | A readout that must stay within a tolerance before it counts as settled (`Runner.wait_stable`) | `temperature` |
-| `safe=` (a `Parameter` field) | The value written on disconnect, terminate, and the panel's emergency stop (`Runner.force_stop()`); a scan Stop keeps the outputs | `output_enabled` |
+| `safe=` (a `Parameter` field) | The value written by the panel's emergency stop (`Runner.force_stop()`, the Stop of a long action or trigger) and at no other moment. Disconnect, terminate, program close and a scan Stop write nothing and keep the outputs (owner's rule of 2026-12-11: some setups have no real safe value) | `output_enabled` |
 | `Trigger(call)` | A control channel where writing any finite value runs one call; the value is only recorded | none |
 | `ArrayParameter(axes, shape, ...)` | A whole array per read (spectrum, image), at most two axes, with its own timeout | `spectrum`, `frame` |
 | `MultiParameter(components, get=...)` | Several readouts from one hardware read | `outputs` (`X`, `Y`) |
@@ -121,7 +121,8 @@ none of the following:
   scan Stop halts: it stops ramps and motion (`stop_hardware()`), keeps the
   outputs, and refuses further scan writes until the next scan starts or
   ends. The panel's emergency stop (`Runner.force_stop()`) also writes the
-  safe values;
+  safe values. Disconnect, terminate and program close write none: the
+  outputs stay exactly where they are;
 - every call has a deadline (the parameter's `timeout`, otherwise the Runner
   default of 10 s). A call that
   overruns returns a timeout and the device shows "state unknown" until the
@@ -151,10 +152,9 @@ names it with `panel="<module>.<Class>"`.
 
 ### Registration and scan channels
 
-Until the channel layer of phase 2 reads declarations directly, the old core
-(registry, `DeviceManager`, `MainWindow` discovery, router, setup capture)
-reaches a declarative device through the bridge adapter in `zui/bridge/`. The
-adapter is an ADR 003 transition interface and is removed at the end of
+The channel service calls a declarative device's Runner directly. The rest of
+the old core (registry, `DeviceManager`, channel discovery, setup capture)
+reaches it through the bridge adapter in `zui/bridge/`. The adapter is an ADR 003 transition interface and is removed at the end of
 phase 5.
 
 - `declarative_registration(driver_id, "devices.<device>.<module>", "<Class>",
@@ -185,12 +185,13 @@ phase 5.
   (admission, catalog generation, in-flight count), with the real write source
   (`scan`, `queue`, `router`) in the Runner's events. After a halt (scan Stop,
   force stop) the Runner refuses queue and router writes as it refuses scan
-  writes. One difference: a **sweep point**
-  outside the device limit is a refused write, so that point's readouts are NaN
-  and the scan goes on, as for a scan-range refusal (ADR 006 section 6). Any
-  other write outside the device limit (a write before or after a level, a
-  queue manual set, the router) still raises. The facade stays for the
-  catalog, setup capture and array metadata.
+  writes. A value outside the device limit is refused by the safety gate before
+  the Runner (ADR 006 section 9): in a scan that point's readouts are NaN and
+  the scan goes on, a queue manual set fails, the router answers with an error.
+  The facade stays for the catalog, setup capture and array metadata.
+- Since phase 2 PR 16 the parameter writes of the device's panel go through the
+  channel service too (`AutoPanel.submit_write`, source `panel`): the device
+  limit applies, the scan range does not, and the write is in the audit log.
 - The registration has no shared vendor runtime argument yet (ADR 004,
   decision 7), so a declarative device cannot receive `VisaRuntime` or
   `KinesisRuntime` from `RuntimeServices`.
@@ -227,7 +228,7 @@ phase 5.
 
 ## Old-style devices (legacy)
 
-An old-style device is a widget with a `.logic` object; `MainWindow` finds its scan channels by reflection and `DeviceManager` calls its lifecycle methods. `BridgeWidget` gives a declarative device the same `.logic` and lifecycle methods, so the old core treats both styles alike until phase 2.
+An old-style device is a widget with a `.logic` object; its scan channels are found by reflection and `DeviceManager` calls its lifecycle methods. `BridgeWidget` gives a declarative device the same `.logic` and lifecycle methods.
 
 ### Package layout and ownership
 
@@ -251,7 +252,7 @@ Equivalent names are acceptable when the separation is clear. Keep responsibilit
 
 ### Scan channel discovery
 
-`MainWindow` inspects the device instance's `.logic` object. A scan-visible method must be callable and match exactly:
+`discover_logic_channels()` (`core/device_management/channel_info.py`) inspects the device instance's `.logic` object. A scan-visible method must be callable and match exactly:
 
 ```python
 def get_channel_name(): ...       # bound method: zero positional arguments
@@ -350,6 +351,21 @@ initialized, already stopped, or called more than once. The manager preserves
 one-attempt termination/close errors and will not release shared runtimes after
 uncertain cleanup.
 
+A device whose `stop_scan`, `start_scan` or `force_stop` callback failed (or
+whose manager connect or disconnect raised) is locked: the manager refuses
+every later scan, queue, router or manual call of it with one sentence that
+names the device and says what to do. It ends when the device is connected
+again, from the Device Manager or from its own panel: Disconnect, then Connect.
+The session host's panel watch reports both to the manager, and only a connect
+that follows a moment without connection after the lock counts (old-style
+panels are probed once a second, so the sentence says to wait a moment). The
+old workbook start has no such watch, and a driver without `is_connected`
+cannot be watched: there the sentence says to close ZMeter and start it again.
+After a failed `stop_scan` the scan never took the device, so the next
+successful `stop_scan` of that device (the next scan start) ends the lock too;
+a failed `start_scan` or `force_stop` needs the reconnect. A device that is
+removed or being torn down stays refused.
+
 The reviewed registry supplies a 10,000 ms connection timeout by default. A
 connection result other than literal `True` is failure. When an `is_connected`
 probe is registered, it must also report true before the manager publishes the
@@ -357,8 +373,10 @@ device as connected. An asynchronous widget method must therefore be wrapped by
 a bounded adapter that waits for its completion result; merely scheduling work
 is not successful connection. The manager does not force-kill vendor threads.
 
-The device list is fixed once the Main Window opens: there is no runtime add,
-disconnect, or remove ([ADR 005](decisions/005-device-setup-and-json-config.md)).
+After Enter ZMeter a device can be added while no scan and no queue runs, and
+there is no runtime remove ([ADR 005](decisions/005-device-setup-and-json-config.md)).
+So a device may be built, given its router and connected after the scan window
+exists; its factory must not assume that it runs during startup.
 Current driver readiness is indexed in [device_status.md](device_status.md).
 
 ### Cross-device commands
@@ -385,7 +403,7 @@ every stored reference intersecting those full-channel or exact-label sets.
 The hook must be side-effect free and include unresolved selections associated
 with a removed device, not only channels currently exported by the catalog.
 
-Router availability does not bypass device validation. A target write still travels through `MainWindow.write_info()` into the channel service and its configured global range checks, with the write source `router`.
+Router availability does not bypass device validation. A target write goes through the channel service and its safety gate with the write source `router`. A write that did not happen is an error response (`write_refused`) with the reason; `write_refusal(device, channel, value)` asks the gate without writing.
 
 ### Registration checklist
 

@@ -4,6 +4,7 @@
 - Date: 2026-11-04
 - Amended by: [ADR 005](005-device-setup-and-json-config.md) (2026-12-09): `identify()`, `identity_contains`, address only at connect, connect sequence
 - Amended 2026-12-18: `Ramp.threshold` and `Device.runtime_services` (section 12)
+- Amended 2026-12-23: disconnect, terminate and program close write no safe value; only `Runner.force_stop()` does (decision 5, "Safe state")
 - Owners: ZMeter maintainers
 - Supersedes: none
 
@@ -180,10 +181,14 @@ return `None` or `False` to the scan.
   driver call is in progress.
 - Polling follows `poll`, runs at the lowest priority, has at most one pending
   poll per parameter, and can be paused and resumed (nested) for scans.
-- Safe state: on disconnect, terminate, and force stop, the Runner writes each
-  declared `safe` value through the normal limit and ramp path. Only
-  parameters that declare `safe` are touched. A failure is logged and leaves
-  the device "state unknown".
+- Safe state: after a force stop (`Runner.force_stop()`), and only then, the
+  Runner writes each declared `safe` value through the normal limit and ramp
+  path. Only parameters that declare `safe` are touched. A failure is logged
+  and leaves the device "state unknown". Amended 2026-12-23 (owner's rule of
+  2026-12-11): disconnect, terminate and program close write no safe value
+  and leave every output exactly where it is, because some setups have no
+  real safe value. The first version of this decision also wrote the safe
+  values on disconnect and terminate.
 - `MultiParameter`: one hardware read fills every component, with a bounded
   cache age.
 - `wait_stable(name)` honours `Stable` and is cancellable.
@@ -261,9 +266,9 @@ Made precise by ramps, stops and polling (phase 1, PR 5, `zcore/runner.py`):
   `pause_polling()` and `resume_polling()` nest, and cannot lift the scan's
   own pause.
 - Safe values are written in declaration order through the limit and ramp
-  path. On disconnect and shutdown a failed safe value is logged as an error
-  and the disconnect still happens; after a force stop it fails the safe
-  state and leaves the device "state unknown".
+  path, after a force stop only. A failed safe value fails the safe state
+  and leaves the device "state unknown". Disconnect and shutdown write none
+  (amended 2026-12-23), so their result no longer depends on a safe value.
 - A `MultiParameter` read is cached per source: each component is served
   once from one hardware read, within `multi_cache_age_s` (default 1 s).
   Reading a served component again, or any write, action or lifecycle step,
@@ -282,12 +287,12 @@ hardware calls.
 | Step | What the Runner does | What the device author writes |
 | --- | --- | --- |
 | Connect | state connecting; `device.connect(address, timeout)` on its thread; `identify()` inside the same connection timeout; the identity check against `identity_contains` (skipped once, and logged, when the connect is called with the override); reads every readable parameter once so the panel starts filled; logs missing device limits; state idle. If `identify()` fails or the identity is wrong, the driver is disconnected, nothing else is sent, and the state is error with the reason ("wrong instrument" for a wrong identity). The identity is cleared on disconnect (amended by ADR 005) | `connect()` (default builds `driver_class` and calls its connect), `identify()` |
-| Disconnect | drains the queue, cancels ramps, writes safe values, `device.disconnect()`, state disconnected | `disconnect()` |
+| Disconnect | drains the queue, cancels ramps, `device.disconnect()`, state disconnected. No safe value is written; the outputs stay where they are (amended 2026-12-23) | `disconnect()` |
 | Reset, self-test | standard actions, refused during a scan; after reset every parameter is read again | optional `reset()`, `self_test()` |
 | Scan prepare and restore | pauses polling and closes panel writes; reopens and resumes afterwards | nothing |
 | Force stop | cancel flag, `stop_hardware()` without queueing, safe values (`force_stop()`); scan Stop uses `halt()`: no safe values, scan writes latched | `stop_hardware()` |
 | Timeout or error | state unknown until the next successful read, shown in the panel | nothing |
-| Terminate | safe values, disconnect, thread stopped with a bound | nothing |
+| Terminate | disconnect (no safe values, amended 2026-12-23), thread stopped with a bound | nothing |
 
 ### 6. Qt layer
 
@@ -373,7 +378,8 @@ in `zui/bridge/` and has three parts:
   imports no device. `connect` waits on the Runner future with the reviewed
   timeout. `startup_connect` runs on the UI thread, submits to the Runner, and
   returns `None`. `is_busy` and `is_connected` read the Runner state;
-  `terminate` applies safe values and shuts the Runner down with a bound.
+  `terminate` shuts the Runner down with a bound (it disconnects and writes
+  no safe value, amended 2026-12-23).
   (The `runtime_mutation_allowed` flag this paragraph used to mention was
   removed with runtime add and remove in phase 2 PR 4, ADR 005.)
 
@@ -413,9 +419,8 @@ Made precise by the bridge (phase 1, PR 7, `zui/bridge/`):
 - `force_stop` (the old core's force stop: scan Stop, restart, application
   shutdown) calls `Runner.halt()` and raises only when `stop_hardware()`
   fails; see the review changes below. `terminate_dev` shuts the Runner down
-  (safe values, disconnect) and raises if it does not stop within 10 s, or
-  later while a safe-value ramp is still making progress. `is_busy` is the
-  Runner's busy flag (a poll counts).
+  (disconnect; no safe values, amended 2026-12-23) and raises if it does not
+  stop within 10 s. `is_busy` is the Runner's busy flag (a poll counts).
 
 Changed after the phase 1 review (follow-up PR to #57-#62):
 
@@ -427,8 +432,9 @@ Changed after the phase 1 review (follow-up PR to #57-#62):
   `stop_hardware()`, and returns at once without waiting for the call in
   progress and without writing safe values, as an old device's force stop
   preserves the last confirmed state (`device_contract.md`). Safe values are
-  written on disconnect and terminate, and by `Runner.force_stop()`, which
-  stays the panel's emergency stop (long action or trigger Stop).
+  written only by `Runner.force_stop()`, which stays the panel's emergency
+  stop (long action or trigger Stop); disconnect and terminate write none
+  (amended 2026-12-23).
 - **Stop is latched for the scan.** After `halt()` or `force_stop()` the
   Runner refuses writes and actions from the scan source until the scan
   engine's next `begin_scan()` or `end_scan()`; reads stay allowed and the
@@ -441,19 +447,20 @@ Changed after the phase 1 review (follow-up PR to #57-#62):
   milliseconds between the halt and the stop flag.
 - `cancel()` also stops a ramp that is still waiting in the queue: a job keeps
   the cancel generation of the moment it was queued.
-- Safe values being written (disconnect, terminate, safe state after a force
-  stop) ignore `cancel()` and `halt()`; only `force_stop()` and their own
-  deadline stop them. A disconnect whose safe values failed still disconnects
-  and returns `failed`. After a failed safe state the device stays "state
-  unknown" until each failed parameter has been read again; an unrelated read,
-  a poll or a cached MultiParameter component no longer clears it.
+- Safe values being written (the safe state after a force stop) ignore
+  `cancel()` and `halt()`; only `force_stop()` and their own deadline stop
+  them. After a failed safe state the device stays "state unknown" until each
+  failed parameter has been read again; an unrelated read, a poll or a cached
+  MultiParameter component no longer clears it. (Until 2026-12-23 a
+  disconnect and a terminate wrote safe values too, and a disconnect whose
+  safe values failed returned `failed`.)
 - A device read outside its limits can be ramped back: the steps between the
   read value and the nearer limit are allowed because they only move toward
   the allowed range (logged as a warning); every other step is still checked.
   The safe state uses the same path.
-- `shutdown()` keeps waiting past its bound while a disconnect is still
-  ramping safe values and making progress; a stalled step still ends at its
-  deadline.
+- `shutdown()` keeps waiting past its bound while the driver's disconnect
+  is still in progress, until it ends or reaches its own deadline. (Until
+  2026-12-23 this covered a disconnect that was still ramping safe values.)
 - `BridgeWidget.route_commands_in_background` is True: the router calls a
   declarative device off the GUI thread, because every facade call only waits
   on the Runner.
@@ -475,7 +482,7 @@ write passes the device limits. Phase 1 builds no virtual channel.
 | Interface | Phase 1 delivers | Later |
 | --- | --- | --- |
 | Discrete states (707 switch matrix, relays) | `Choice(options, settle_s=...)` with labels; combo box in AutoPanel | Interlocks in the SafetyGate (phase 2); scanning by label with ScanPlan (phase 3) |
-| Output enable and safe state | Standard `output_enabled` parameter; `Parameter(safe=...)` applied by the Runner on disconnect, terminate, and force stop | Panels of migrated devices (phase 5) |
+| Output enable and safe state | Standard `output_enabled` parameter; `Parameter(safe=...)` applied by the Runner after a force stop only (not on disconnect or terminate, amended 2026-12-23) | Panels of migrated devices (phase 5) |
 | Wait until stable | `Stable(tolerance, duration_s, timeout_s)`; `Runner.wait_stable(name)` | "Wait until stable" in the executor (phase 3) |
 | Several values per read | `MultiParameter`; one hardware read per point | none |
 | Long array reads | `ArrayParameter` with its own timeout and cancellation | Block writes in storage (phase 4) |

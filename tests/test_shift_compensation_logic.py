@@ -4,14 +4,16 @@ import unittest
 
 import numpy as np
 
-from core.shift_compensation.fitting import MappingFitError
-from core.shift_compensation.logic import (
+from tests.shift_compensation_fixture import FakeLab, g_x, g_y
+from zcore.channels import WriteSource, WriteStatus
+from zcore.channels.shift_compensation.fitting import MappingFitError
+from zcore.channels.shift_compensation.logic import (
     Mapping,
+    MappingsChanged,
     ShiftCompensationError,
     ShiftCompensationLogic,
     evaluate_points,
 )
-from tests.shift_compensation_fixture import FakeLab, g_x, g_y
 
 
 class CompensatedSourceTests(unittest.TestCase):
@@ -61,20 +63,42 @@ class CompensatedSourceTests(unittest.TestCase):
         self.assertFalse(lab.write_info(45.0, "compensated_source_rot_angle"))
         self.assertEqual(lab.values["rot_angle"], 45.0)
 
+    def test_a_refused_correction_refuses_the_write_with_its_reason(self):
+        """The source moved, one target correction did not: the write is
+        refused, so the point of a scan is NaN, and the other target is
+        still corrected."""
+        lab = FakeLab()
+        lab.add_xy_mappings()
+        lab.denied["daq_AO0"] = (-0.001, 0.001)
+        result = lab.channel_service.write(
+            "compensated_source_rot_angle", 45.0, WriteSource.QUEUE
+        )
+        self.assertIs(result.status, WriteStatus.REFUSED)
+        self.assertIs(result.source, WriteSource.QUEUE)
+        self.assertIn("channel 'daq_AO0'", result.reason)
+        self.assertFalse(result.refused_by_virtual)
+        self.assertEqual([name for name, _value in lab.writes], ["rot_angle", "daq_AO1"])
+        self.assertIsNone(lab.channel_value_record.latest("compensated_source_rot_angle"))
+
     def test_nan_is_not_written(self):
         lab = FakeLab()
         lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
-        self.assertFalse(lab.logic.write_source("rot_angle", math.nan))
-        self.assertFalse(lab.logic.write_target("daq_AO0", math.nan))
+        for channel in ("compensated_source_rot_angle", "compensated_target_daq_AO0"):
+            result = lab.channel_service.write(channel, math.nan)
+            self.assertIs(result.status, WriteStatus.SKIPPED)
+            result = lab.channel_service.write(channel, math.inf)
+            self.assertEqual((result.refused, result.reason), (True, "non-finite value"))
         self.assertEqual(lab.writes, [])
 
     def test_unpublished_source_raises(self):
         lab = FakeLab()
         lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x, activate=False)
         with self.assertRaises(ShiftCompensationError):
-            lab.logic.write_source("rot_angle", 1.0)
+            lab.logic.write_source("rot_angle", 1.0, ctx=None)
         with self.assertRaises(ShiftCompensationError):
-            lab.logic.read_target("daq_AO0")
+            lab.logic.read_target("daq_AO0", ctx=None)
+        with self.assertRaisesRegex(KeyError, "compensated_target_daq_AO0"):
+            lab.write_info(1.0, "compensated_target_daq_AO0")
 
 
 class CompensatedTargetTests(unittest.TestCase):
@@ -158,6 +182,69 @@ class CompensatedTargetTests(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(errors, [])
+
+
+class WriteOrderTests(unittest.TestCase):
+    """The service derives the order of a point from ``depends_on``."""
+
+    def test_a_target_names_its_sources(self):
+        lab = FakeLab()
+        lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
+        lab.add_fitted_mapping(
+            "daq_AO0", "daq_AI0", g_y, source_set="daq_AO1", source_read="daq_AI1"
+        )
+        self.assertEqual(
+            set(lab.channel_service.depends_on("compensated_target_daq_AO0")),
+            {
+                "rot_angle", "daq_AO0", "daq_AI0", "daq_AO1", "daq_AI1",
+                "compensated_source_rot_angle", "compensated_source_daq_AO1",
+            },
+        )
+        self.assertEqual(
+            set(lab.channel_service.depends_on("compensated_source_daq_AO1")),
+            {"daq_AO1", "daq_AI1", "daq_AO0", "daq_AI0"},
+        )
+
+    def test_a_target_is_written_after_its_sources_whatever_the_batch_order(self):
+        lab = FakeLab()
+        lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
+        lab.add_fitted_mapping(
+            "daq_AO0", "daq_AI0", g_y, source_set="daq_AO1", source_read="daq_AI1"
+        )
+        lab.writes.clear()
+        lab.channel_service.write_many(
+            {
+                "compensated_target": {"compensated_target_daq_AO0": 0.1},
+                "compensated_source": {"compensated_source_daq_AO1": 0.2},
+                "rot": {"rot_angle": 30.0},
+            }
+        )
+        # The source with its correction and the angle (another device, in
+        # parallel), then the target.
+        names = [name for name, _value in lab.writes]
+        self.assertEqual(names[-1], "daq_AO0")
+        self.assertEqual(
+            [name for name in names if name != "rot_angle"], ["daq_AO1", "daq_AO0", "daq_AO0"]
+        )
+        x_ref, y_ref = (m.reference_value() for m in lab.logic.mappings())
+        fits = [m.fit for m in lab.logic.mappings()]
+        expected = 0.1 + sum(
+            float(fit.evaluate(now) - fit.evaluate(ref))
+            for fit, now, ref in zip(fits, (30.0, 0.2), (x_ref, y_ref))
+        )
+        self.assertAlmostEqual(lab.values["daq_AO0"], expected, places=9)
+
+    def test_changes_and_log_lines_are_events(self):
+        lab = FakeLab()
+        events = []
+        lab.logic.events.subscribe(events.append)
+        lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
+        self.assertTrue(all(isinstance(event, MappingsChanged) for event in events))
+        events.clear()
+        lab.denied["rot_angle"] = (0.0, 1.0)
+        lab.write_info(45.0, "compensated_source_rot_angle")
+        self.assertEqual([event.level for event in events], ["warning"])
+        self.assertIn("targets left unchanged", events[0].message)
 
 
 class ActivationTests(unittest.TestCase):
@@ -313,7 +400,7 @@ class RecordTests(unittest.TestCase):
         np.testing.assert_allclose(y, g_x(x), atol=1e-9)
 
     def test_fit_without_points(self):
-        logic = ShiftCompensationLogic(lambda v, c: None, lambda c: 0.0)
+        logic = ShiftCompensationLogic()
         mapping = logic.add_mapping()
         with self.assertRaises(MappingFitError):
             logic.fit(mapping.mapping_id)

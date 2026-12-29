@@ -86,6 +86,10 @@ cell opens it.
 - While a scan runs, Apply, Float all, config switching from the panel, and
   Load / Save are locked. The scan's own channel writes still run.
 - Device log: connect, disconnect, Apply, config switches, float-all and errors.
+- After a missing or unexpected reply, or firmware error E5, the box is locked:
+  a red line above the status line says so and every command is refused with
+  the same text. Click Disconnect, then Connect on the panel to continue;
+  ZMeter does not need a restart.
 
 ## Configuration file
 

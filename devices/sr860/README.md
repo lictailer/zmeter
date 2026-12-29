@@ -6,7 +6,7 @@ This package controls an SRS SR860 lock-in amplifier through the shared `VisaRun
 
 It is registered under driver ID `sr860` with required connection field `address`. Keep `connect_on_start=false` for first commissioning and use explicit numeric scan filters.
 
-After construction, the widget schedules one VISA enumeration on the next Qt event-loop turn. Discovery runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session. The operator can still click **Refresh VISA**. Disconnect clears the instrument session before closing its lease, matching the original SR860 driver behavior.
+The widget lists nothing by itself: the address dropdown shows the address set for the device, and the VISA list is filled only when the operator clicks **Refresh VISA** (changed 2026-12-23). The listing runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session; a failed or timed-out listing shows one sentence under the button. Disconnect clears the instrument session before closing its lease, matching the original SR860 driver behavior.
 
 ## Current scan discovery
 

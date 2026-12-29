@@ -25,6 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
+from core.device_management.channel_host import DeviceChannelHost
 from core.array_getters import ArrayGetter, describe_array_getter, is_array_variable
 from core.device_management import (
     ChannelFilters,
@@ -311,20 +312,24 @@ class LifecycleMethodTests(QtCase):
             widget.force_stop()
         self.assertIn("controller silent", str(caught.exception))
 
-    def test_terminate_applies_safe_values_and_stops_the_runner(self):
+    def test_terminate_writes_no_safe_value_and_stops_the_runner(self):
         widget = self.connected_widget()
         widget.logic.set_bias(3.0)
         self.assertTrue(widget.terminate_dev())
-        self.assertEqual(self.driver.values["bias"], 0.0)
+        self.assertEqual(self.driver.values["bias"], 3.0)  # declares safe=0.0: left as set
+        self.assertEqual([c for c in self.driver.calls if c[0] == "set_bias"], [("set_bias", 3.0)])
         self.assertIn(("disconnect",), self.driver.calls)
         self.assertTrue(widget.bridge.closed)
 
     def test_disconnect_and_probes(self):
         widget = self.connected_widget()
         self.assertTrue(widget.is_connected())
+        widget.logic.set_bias(3.0)
         self.assertTrue(widget.disconnect_device())
         self.assertFalse(widget.is_connected())
         self.assertFalse(widget.is_busy())
+        self.assertEqual(self.driver.values["bias"], 3.0)  # declares safe=0.0: left as set
+        self.assertEqual([c for c in self.driver.calls if c[0] == "set_bias"], [("set_bias", 3.0)])
 
 
 def _profile(directory, *, connect_on_start=False, address="SIM::1"):
@@ -470,7 +475,7 @@ class DeviceManagerTests(QtCase):
         _manager, window = self.make_window()
         self.assertEqual(window.setter_equipment_info["bridge_0"], CONTROLS)
         self.assertEqual(window.getter_equipment_info["bridge_0"], READOUTS)
-        catalog = window.get_device_channel_catalog()["bridge_0"]
+        catalog = window.channels.router_catalog()["bridge_0"]
         # Arrays are scan-only, so the router catalog leaves them out.
         self.assertEqual(catalog["readable"], [n for n in READOUTS if n not in ("frame", "spectrum")])
         self.assertEqual(catalog["writable"], CONTROLS)
@@ -496,7 +501,7 @@ class DeviceManagerTests(QtCase):
         widget.logic.set_bias(2.5)
         window.shutdown_session()  # application shutdown: force stop, then terminate
         self.assertTrue(manager.teardown_report.succeeded)
-        self.assertEqual(driver.values["bias"], 0.0)  # safe value on terminate
+        self.assertEqual(driver.values["bias"], 2.5)  # program close writes no safe value
         self.assertIn(("disconnect",), driver.calls)
 
     def test_setup_capture_reads_snapshot_getters(self):
@@ -506,7 +511,10 @@ class DeviceManagerTests(QtCase):
         widget = BridgeWidget(Runner(BridgeTestDevice(driver=BridgeTestDriver()), name="bridge_test"))
         self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
         self.assertTrue(widget.connect_device("SIM::1", 2.0))
-        window = SimpleNamespace(equips={"bridge_0": widget})
+        window = SimpleNamespace(channels=SimpleNamespace(
+            catalog=SimpleNamespace(equipment={"bridge_0": widget}), devices=SimpleNamespace(records=()),
+            host=DeviceChannelHost(devices=()),
+        ))
         run = SnapshotRun(window, ["bridge_0"], None, scan_key=object(), lab_folder=Path(self.directory.name))
         targets = {t.device_id: t for t in run.targets()}
         self.assertEqual(set(targets["bridge_0"].readers), {"gain"})

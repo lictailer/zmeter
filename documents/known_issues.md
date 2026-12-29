@@ -4,19 +4,19 @@ This file lists confirmed incomplete or deliberately partial behavior. It is
 not a bug dump or speculative roadmap. Code, tests, and device-local READMEs
 remain authoritative; close an item only with the validation named here.
 
-## The device list is set before the Main Window opens
+## Devices are not removed or renamed after Enter ZMeter
 
-- **Current behavior:** The device list is edited in the Device Manager before
-  the Main Window opens and is fixed after Enter ZMeter (ADR 005, by design).
-  Device panels still provide their own connect and disconnect controls, and
-  scan ranges can still change in the Scan Range window.
-- **Impact:** Adding or removing a device, or changing which channels are used
-  in scans, needs a restart. Editing `config/device_config.json` during a
-  session has no effect.
-- **Safe workaround:** Close ZMeter, start it again and edit the list in the
-  Device Manager.
-- **Future fix:** None planned; a fixed list after Enter ZMeter is a settled
-  decision.
+- **Current behavior:** After Enter ZMeter a device can be added, and the
+  "Use in scans" ticks and scan ranges can change, while no scan and no queue
+  runs. A device cannot be removed, renamed or given a new address (ADR 005,
+  by design). Device panels still provide their own connect and disconnect
+  controls.
+- **Impact:** Removing or renaming a device needs a restart. Editing
+  `config/device_config.json` during a session has no effect.
+- **Safe workaround:** Disconnect a device that is not needed any more. To
+  remove it, close ZMeter, start it again and edit the list in the Device
+  Manager.
+- **Future fix:** None planned; it is a settled decision.
 - **Validation:** The Device Manager tests and the lab check named in the
   phase 2 plan.
 
@@ -78,16 +78,18 @@ remain authoritative; close an item only with the validation named here.
 - **Validation:** Deterministic slow-finalizer shutdown/retry tests and isolated
   persistence round trips.
 
-## Deferred VISA construction test has an intermittent timing race
+## VISA construction test has an intermittent timing race
 
-- **Current behavior:** Enabled legacy VISA widgets schedule discovery on the
-  next event-loop turn. One offscreen construction test has intermittently
-  stalled or missed a UI-ready transition, then passed in isolation and full
-  reruns.
+- **Current behavior:** Since 2026-12-23 legacy VISA widgets list only when
+  Refresh VISA is pressed; the offscreen construction test presses it and
+  waits for the worker. Before that change (automatic listing on the next
+  event-loop turn) the test intermittently stalled or missed a UI-ready
+  transition, then passed in isolation and full reruns. Whether the race is
+  gone with the explicit listing has not been established.
 - **Impact:** This is a test-stability limitation; no confirmed runtime hardware
   defect is attributed to it.
 - **Safe workaround:** Run the exact test in isolation after a timeout and
-  report both results; never weaken the deferred-discovery contract to hide it.
+  report both results; never weaken the no-automatic-listing contract to hide it.
 - **Future fix:** Replace timing-sensitive readiness observation with an
   explicit deterministic worker/UI acknowledgement.
 - **Validation:** Repeated bounded offscreen runs with a fake VISA manager and
@@ -121,15 +123,16 @@ remain authoritative; close an item only with the validation named here.
 
 ## Two compatibility behaviors are intentionally deferred
 
-- **Current behavior:** Enabled VISA widgets retain deferred automatic resource
-  discovery, and syntactically valid unknown configured channel names are silently
-  omitted from exposed allowlists.
-- **Impact:** Construction can initiate discovery after the event loop starts,
-  and a channel typo may produce an absent channel instead of profile failure.
+- **Current behavior:** Syntactically valid unknown configured channel names
+  are silently omitted from exposed allowlists. (The other deferred behavior,
+  automatic VISA discovery by enabled VISA widgets, ended on 2026-12-23: the
+  widgets list only when Refresh VISA is pressed.)
+- **Impact:** A channel typo may produce an absent channel instead of profile
+  failure.
 - **Safe workaround:** Use disabled entries for dependency-safe configuration,
   inspect device panels/catalogs, and validate local channel names manually.
-- **Future fix:** Treat explicit-only discovery and strict/warning channel
-  validation as separate approved migrations with operator guidance.
+- **Future fix:** Treat strict/warning channel validation as a separate
+  approved migration with operator guidance.
 - **Validation:** Device/UI compatibility tests and migration tests for existing
   workbooks.
 

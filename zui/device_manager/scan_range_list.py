@@ -1,13 +1,12 @@
 """The main window's Scan Range window for a Device Manager start (PR 7).
 
 A list of the devices, each with a "Scan settings…" button that opens the
-same popup as in the Device Manager, with the "Use in scans" ticks read-only
-(they are fixed after Enter ZMeter). Scan ranges can be changed, except while
-a scan or the queue runs: then the popup is read-only too.
+same popup as in the Device Manager. While a scan or the queue runs the popup
+is read-only.
 
-The window only edits values. ``apply(name, scan_ranges)`` (the main window)
-stores them on the Session, saves the working file and reloads the limits
-that scans use; it returns an error text, or "" on success.
+The window only edits values. ``apply(name, scan_ranges, scan_channels)`` (the
+main window) stores them on the Session and saves the working file; it returns
+an error text, or "" on success.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from collections.abc import Callable, Mapping
 
 from PyQt6 import QtWidgets
 
-from zcore.device_config import ScanRange
+from zcore.device_config import ScanChannels, ScanRange
 from zcore.scan_settings import DeviceChannels
 from zcore.session import Session, SessionError
 from zui.device_log import append_device_log, configure_device_log
@@ -39,28 +38,25 @@ def _ranges_text(scan_ranges: Mapping[str, ScanRange]) -> str:
 
 
 class ScanRangeListWindow(QtWidgets.QWidget):
-    """See the module docstring. ``busy()`` returns why scan ranges cannot
-    change now (a scan or the queue runs); empty when they can."""
+    """See the module docstring."""
 
     def __init__(
         self,
         session: Session,
         *,
         channel_info: Callable[[str], DeviceChannels],
-        busy: Callable[[], tuple[str, ...]],
-        apply: Callable[[str, dict], str],
+        apply: Callable[[str, dict, ScanChannels | None], str],
         config_path: str = "",
         parent=None,
     ):
         super().__init__(parent)
         self.session = session
         self._channel_info = channel_info
-        self._busy = busy
         self._apply = apply
         self.setWindowTitle("Scan Range")
         self.resize(820, 460)
         layout = QtWidgets.QVBoxLayout(self)
-        self.path_label = QtWidgets.QLabel(f"Scan ranges are saved to {config_path}" if config_path else "", self)
+        self.path_label = QtWidgets.QLabel(f"Scan settings are saved to {config_path}" if config_path else "", self)
         self.path_label.setWordWrap(True)
         layout.addWidget(self.path_label)
         self.status_label = QtWidgets.QLabel("Ready", self)
@@ -117,39 +113,34 @@ class ScanRangeListWindow(QtWidgets.QWidget):
             channels = self._channel_info(name)
         except Exception as exc:  # noqa: BLE001 - shown in the popup
             channels = DeviceChannels(problem=f"could not read the channels: {type(exc).__name__}: {exc}")
-        blockers = tuple(self._busy())
-        note = ""
-        if blockers:
-            note = f"Scan ranges are read-only while {', '.join(blockers)}."
         return ScanSettingsDialog(
             name,
             channels,
             scan_ranges=device.entry.scan_ranges,
             scan_channels=device.entry.scan_channels,
-            ticks_editable=False,
-            ranges_editable=not blockers,
-            note=note,
+            busy=self.session.busy(),
             parent=self,
         )
 
     def open_scan_settings(self, name: str) -> bool:
-        """Open the popup and apply its scan ranges on OK. True when they
-        were stored."""
+        """Open the popup and apply its values on OK. True when they were
+        stored."""
         try:
             dialog = self.scan_settings_dialog(name)
         except SessionError:
             return False
-        if not self.run_dialog(dialog) or not dialog.ranges_editable:
+        if not self.run_dialog(dialog) or not dialog.editable:
             return False
-        return self.apply_scan_ranges(name, dialog.scan_ranges())
+        return self.apply_scan_settings(name, dialog.scan_ranges(), dialog.scan_channels())
 
-    def apply_scan_ranges(self, name: str, scan_ranges: dict) -> bool:
-        if dict(self.session.device(name).entry.scan_ranges) == dict(scan_ranges):
+    def apply_scan_settings(self, name: str, scan_ranges: dict, scan_channels: ScanChannels | None) -> bool:
+        entry = self.session.device(name).entry
+        if dict(entry.scan_ranges) == dict(scan_ranges) and entry.scan_channels == scan_channels:
             return False
-        error = self._apply(name, dict(scan_ranges))
+        error = self._apply(name, dict(scan_ranges), scan_channels)
         self.refresh()
         if error:
-            self.set_status(f"{name}: scan ranges not changed")
-            self.append_log("ERROR", f"{name}: scan ranges not changed: {error}")
+            self.set_status(f"{name}: scan settings not changed")
+            self.append_log("ERROR", f"{name}: scan settings not changed: {error}")
             return False
         return True

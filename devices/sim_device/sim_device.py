@@ -18,9 +18,9 @@ rejection is not exposed: the declared limits (-10 to 10 V) already refuse an
 out-of-range value before the simulator sees it. The extras show the
 rest of the SDK: a ``Choice`` (``gain``), a ``MultiParameter`` (``X``, ``Y``),
 a polled cryostat ``temperature`` with ``Stable``, a safe value
-(``output_enabled`` turns off on disconnect and terminate) and an unlimited
-parameter (``offset``). The extras never touch the simulator's random
-numbers.
+(``output_enabled`` is turned off only by the Runner's force stop; disconnect
+and program close leave it as it is) and an unlimited parameter (``offset``).
+The extras never touch the simulator's random numbers.
 
 ``identify`` reads the simulated ``*IDN?`` answer; see ``SimDriver.idn`` for
 the two address fault switches (``WRONG``, ``NOREPLY``).
@@ -99,7 +99,7 @@ class SimDevice(Device):
     )
     output_enabled = Parameter(
         bool, get="get_output_enabled", set="set_output_enabled", safe=False,
-        group="Amplifier", doc="X and Y read 0 while off. Turned off on disconnect and terminate.",
+        group="Amplifier", doc="X and Y read 0 while off. Disconnect and program close keep it.",
     )
     offset = Parameter(
         float, unit="V", get="get_offset", set="set_offset",

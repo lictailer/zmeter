@@ -13,7 +13,8 @@ from devices.breakout_4x8.breakout_configs import (
     FILE_FORMAT, ConfigBook, mask_to_matrix, matrix_to_mask, relay_bit,
 )
 from devices.breakout_4x8.breakout_hardware import (
-    BreakoutError, BreakoutHardware, BreakoutStopped, canonical_destination, mask_state, row_destination,
+    LOCKED_MESSAGE, BreakoutError, BreakoutHardware, BreakoutStopped, canonical_destination, mask_state,
+    row_destination,
 )
 from devices.breakout_4x8.breakout_logic import BreakoutLogic
 from devices.breakout_4x8.breakout_main import Breakout4x8, change_summary
@@ -241,22 +242,48 @@ class HardwareTests(unittest.TestCase):
         box.fail_next = "E5"
         with self.assertRaisesRegex(BreakoutError, "E5"):
             controller.write_mask(0x02)
-        with self.assertRaisesRegex(BreakoutError, "reconnect"):
+        with self.assertRaisesRegex(BreakoutError, "Locked after a failed command"):
             controller.read_state()
         controller.disconnect()
         controller.connect("FAKE")
         box.fail_next = "timeout"
         with self.assertRaises(TimeoutError):
             controller.set_row(1, 1)
-        with self.assertRaisesRegex(BreakoutError, "uncertain"):
+        with self.assertRaisesRegex(BreakoutError, "Locked after a failed command"):
             controller.read_state()
         controller.disconnect()
         controller.connect("FAKE")
         box.fail_next = "B00000000"  # Different from the requested mask.
         with self.assertRaises(BreakoutError):
             controller.write_mask(0x01)
-        with self.assertRaisesRegex(BreakoutError, "uncertain"):
+        with self.assertRaisesRegex(BreakoutError, "Locked after a failed command"):
             controller.read_state()
+
+    def test_lock_text_is_plain_and_reconnect_clears_it(self):
+        controller, box = hardware()
+        controller.connect("FAKE")
+        controller.write_mask(0x01)
+        self.assertFalse(controller.locked)
+        box.fail_next = "timeout"
+        with self.assertRaises(TimeoutError):
+            controller.set_row(1, 2)
+        self.assertTrue(controller.locked)
+        before = list(box.commands)
+        for refused in (controller.read_state, controller.read_power, controller.float_all,
+                        lambda: controller.set_row(1, 1), lambda: controller.write_mask(0x02)):
+            with self.assertRaises(BreakoutError) as caught:
+                refused()
+            self.assertEqual(str(caught.exception), LOCKED_MESSAGE)
+        self.assertEqual(box.commands, before)
+        self.assertIn("Reconnect from the breakout box panel", LOCKED_MESSAGE)
+        controller.disconnect()
+        self.assertFalse(controller.locked)
+        self.assertEqual(box.commands, before)  # Disconnect sends nothing.
+        controller.connect("FAKE")
+        self.assertFalse(controller.locked)
+        self.assertEqual(box.commands[len(before):], ["I", "R"])  # The usual connect: no relay command.
+        self.assertEqual(controller.set_row(1, 3), 3)
+        self.assertEqual(controller.read_state()[0], 0b100)
 
     def test_stop_refuses_next_command(self):
         controller, box = hardware()
@@ -464,6 +491,47 @@ class PanelTests(unittest.TestCase):
         panel.live_matrix.cells[2, 3].click()
         self.assertEqual(panel.live_matrix.kinds[2, 3], "to_open")
         self.assertIn("Then open: M2-D3", panel.summary_label.text())
+        self.assertTrue(panel.terminate_dev())
+
+    def test_panel_shows_lock_and_reconnect_from_panel_clears_it(self):
+        panel = self.panel()
+        self.assertTrue(panel.lock_label.isHidden())
+        self.connect(panel)
+        self.assertTrue(panel.lock_label.isHidden())
+        # A scan write fails without any panel click: the panel still shows the lock.
+        self.box.fail_next = "timeout"
+        with self.assertRaises(TimeoutError):
+            panel.logic.set_M1(1)
+        APP.processEvents()
+        self.assertFalse(panel.lock_label.isHidden())
+        self.assertEqual(panel.lock_label.text(), LOCKED_MESSAGE)
+        # A refused panel command says the same in the status line and sends nothing.
+        before = list(self.box.commands)
+        panel.read_state_button.click()
+        wait_for(lambda: not panel.logic.isRunning())
+        APP.processEvents()
+        self.assertEqual(panel.status_label.text(), "Breakout box error: " + LOCKED_MESSAGE)
+        self.assertEqual(self.box.commands, before)
+        self.assertFalse(panel.lock_label.isHidden())
+        # Disconnect, then Connect on the panel: usable again in the same program run.
+        self.assertTrue(panel.disconnect_button.isEnabled())
+        panel.disconnect_button.click()
+        wait_for(lambda: not panel.logic.connected and not panel.logic.isRunning())
+        APP.processEvents()
+        self.assertTrue(panel.lock_label.isHidden())
+        self.assertEqual(self.box.commands, before)
+        panel.connect_button.click()
+        wait_for(lambda: panel.logic.connected and not panel.logic.isRunning())
+        APP.processEvents()
+        self.assertTrue(panel.lock_label.isHidden())
+        self.assertEqual(self.box.commands[len(before):], ["I", "R", "P"])
+        panel.live_matrix.cells[1, 1].click()
+        panel.apply_button.click()
+        wait_for(lambda: not panel.logic.isRunning())
+        APP.processEvents()
+        self.assertEqual(self.box.commands[-1], "W00000001")
+        self.assertEqual(panel.live_matrix.kinds[1, 1], "closed")
+        self.assertEqual(panel.logic.get_M1(), 1)
         self.assertTrue(panel.terminate_dev())
 
     def test_protocol_2_panel_keeps_one_contact_per_row(self):

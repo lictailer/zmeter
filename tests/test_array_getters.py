@@ -33,7 +33,7 @@ from core.channel_check import level_problems
 from zcore.channels.value_record import ChannelValueRecord
 from core.scan_logic import ScanLogic
 from devices.mockDevice.mock_device_logic import MockDeviceLogic
-from tests.fake_channel_service import FakeChannelService
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 from tests.simulated_devices import connected_logic
 
 
@@ -243,29 +243,16 @@ class FixedLevelSyncTests(unittest.TestCase):
 
 
 # ----------------------------------------------------------------- engine
-class _NoArtificial:
-    artificial_channels = ()
-
-    def __init__(self, skip_values=()):
-        self.skip_values = set(skip_values)
-        self.skip = False
-
-    def consume_skip_read_for_scan(self):
-        skip, self.skip = self.skip, False
-        return skip
-
-    @staticmethod
-    def reset_skip_next_scan_read():
-        return None
-
-
 class DeviceArrayMainWindow:
-    """Routes ``dev_*`` channels to a connected device logic."""
+    """Routes ``dev_*`` channels to a connected device logic; the artificial
+    channel refuses ``skip_values``."""
 
     def __init__(self, logic, skip_values=()):
         self.logic = logic
         self.equips = {"dev": SimpleNamespace(logic=self.logic)}
-        self.artificial_channel_logic = _NoArtificial(skip_values)
+        self.artificial_channel_logic = FakeArtificialPair(
+            lambda _name, value: value in skip_values
+        )
         self.reads = []
         self.on_read = None
 
@@ -276,8 +263,6 @@ class DeviceArrayMainWindow:
         )
 
     def write_info(self, value, channel):
-        if value in self.artificial_channel_logic.skip_values:
-            self.artificial_channel_logic.skip = True
         getattr(self.logic, f"set_{channel[len('dev_'):]}")(value)
 
     def read_info(self, channel):
@@ -295,8 +280,8 @@ def device_catalog(main_window):
     )
 
 
-def engine_config(main_window, getters, outer_points=(0.0, 1.0, 2.0)):
-    levels = {"level0": user_level(getters, len(outer_points), "dev_channel_A")}
+def engine_config(main_window, getters, outer_points=(0.0, 1.0, 2.0), setter="dev_channel_A"):
+    levels = {"level0": user_level(getters, len(outer_points), setter)}
     levels["level0"]["setting_array"] = np.array([list(outer_points)])
     synced = al.sync_fixed_levels(levels, device_catalog(main_window)).levels
     return {"levels": copy.deepcopy(synced)}
@@ -387,8 +372,7 @@ class ArrayEngineTests(unittest.TestCase):
 
     def test_artificial_skip_leaves_the_slice_nan(self):
         window = self.make_window(skip_values={1.0})
-        config = engine_config(window, ["dev_spectrum"])
-        window.artificial_channel_logic.artificial_channels = ()
+        config = engine_config(window, ["dev_spectrum"], setter="artificial_channel_n")
         logic, _emitted, errors = self.run_scan(window, config)
         self.assertEqual(errors, [])
         data = logic.level_data_arrays[0][0]

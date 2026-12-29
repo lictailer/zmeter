@@ -103,4 +103,6 @@ class AddDeviceDialog(QtWidgets.QDialog):
     def _validate(self, *_args) -> None:
         problem = self.problem()
         self.error_label.setText(problem)
-        self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(not problem)
+        ok = self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(not problem)
+        ok.setToolTip(problem)  # why OK is greyed out
