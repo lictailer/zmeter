@@ -25,6 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
+from core.device_management.channel_host import DeviceChannelHost
 from core.array_getters import ArrayGetter, describe_array_getter, is_array_variable
 from core.device_management import (
     ChannelFilters,
@@ -474,7 +475,7 @@ class DeviceManagerTests(QtCase):
         _manager, window = self.make_window()
         self.assertEqual(window.setter_equipment_info["bridge_0"], CONTROLS)
         self.assertEqual(window.getter_equipment_info["bridge_0"], READOUTS)
-        catalog = window.get_device_channel_catalog()["bridge_0"]
+        catalog = window.channels.router_catalog()["bridge_0"]
         # Arrays are scan-only, so the router catalog leaves them out.
         self.assertEqual(catalog["readable"], [n for n in READOUTS if n not in ("frame", "spectrum")])
         self.assertEqual(catalog["writable"], CONTROLS)
@@ -510,7 +511,10 @@ class DeviceManagerTests(QtCase):
         widget = BridgeWidget(Runner(BridgeTestDevice(driver=BridgeTestDriver()), name="bridge_test"))
         self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
         self.assertTrue(widget.connect_device("SIM::1", 2.0))
-        window = SimpleNamespace(equips={"bridge_0": widget})
+        window = SimpleNamespace(channels=SimpleNamespace(
+            catalog=SimpleNamespace(equipment={"bridge_0": widget}), devices=SimpleNamespace(records=()),
+            host=DeviceChannelHost(devices=()),
+        ))
         run = SnapshotRun(window, ["bridge_0"], None, scan_key=object(), lab_folder=Path(self.directory.name))
         targets = {t.device_id: t for t in run.targets()}
         self.assertEqual(set(targets["bridge_0"].readers), {"gain"})

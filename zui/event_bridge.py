@@ -19,6 +19,7 @@ arrives after the events published before it.
 panel) does too. Items still queued after ``close()`` are dropped.
 """
 
+import contextlib
 import threading
 
 from PyQt6 import QtCore
@@ -61,7 +62,7 @@ class QtEventBridge(QtCore.QObject):
         bus.subscribe(handler)
         # Deleting the bridge without close() still unsubscribes. The lambda
         # holds the bus and the handler, not the dying Qt object.
-        self.destroyed.connect(lambda *_: bus.unsubscribe(handler))
+        self._unsubscribe_on_delete = self.destroyed.connect(lambda *_: bus.unsubscribe(handler))
 
     @property
     def closed(self) -> bool:
@@ -87,8 +88,11 @@ class QtEventBridge(QtCore.QObject):
         """Unsubscribe from the bus and drop items not delivered yet. Calling
         it again is harmless."""
         with self._lock:
-            self._closed = True
+            closed, self._closed = self._closed, True
         self._bus.unsubscribe(self.post)
+        if not closed:
+            with contextlib.suppress(RuntimeError):  # already deleted
+                QtCore.QObject.disconnect(self._unsubscribe_on_delete)
 
     def _deliver(self, item):
         if self.closed:

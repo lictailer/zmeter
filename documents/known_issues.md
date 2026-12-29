@@ -4,19 +4,19 @@ This file lists confirmed incomplete or deliberately partial behavior. It is
 not a bug dump or speculative roadmap. Code, tests, and device-local READMEs
 remain authoritative; close an item only with the validation named here.
 
-## The device list is set before the Main Window opens
+## Devices are not removed or renamed after Enter ZMeter
 
-- **Current behavior:** The device list is edited in the Device Manager before
-  the Main Window opens and is fixed after Enter ZMeter (ADR 005, by design).
-  Device panels still provide their own connect and disconnect controls, and
-  scan ranges can still change in the Scan Range window.
-- **Impact:** Adding or removing a device, or changing which channels are used
-  in scans, needs a restart. Editing `config/device_config.json` during a
-  session has no effect.
-- **Safe workaround:** Close ZMeter, start it again and edit the list in the
-  Device Manager.
-- **Future fix:** None planned; a fixed list after Enter ZMeter is a settled
-  decision.
+- **Current behavior:** After Enter ZMeter a device can be added, and the
+  "Use in scans" ticks and scan ranges can change, while no scan and no queue
+  runs. A device cannot be removed, renamed or given a new address (ADR 005,
+  by design). Device panels still provide their own connect and disconnect
+  controls.
+- **Impact:** Removing or renaming a device needs a restart. Editing
+  `config/device_config.json` during a session has no effect.
+- **Safe workaround:** Disconnect a device that is not needed any more. To
+  remove it, close ZMeter, start it again and edit the list in the Device
+  Manager.
+- **Future fix:** None planned; it is a settled decision.
 - **Validation:** The Device Manager tests and the lab check named in the
   phase 2 plan.
 

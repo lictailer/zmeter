@@ -127,12 +127,12 @@ class WriteTests(unittest.TestCase):
             self.service.write("dev_a", 0.1)
         self.assertIsNone(self.service.record.latest("dev_a"))
 
-    def test_channel_id_skips_the_label_search(self):
+    def test_a_full_name_and_a_channel_id_reach_the_same_device(self):
         self.catalog.setters["dev_a"] = {"x": lambda value: self.catalog.calls.append(("dev_a_x", value))}
-        # The string rule takes the first matching label ("dev"); the id names
-        # its device.
+        # "dev" and "dev_a" both start the name; the longest one is meant.
         self.assertTrue(self.service.write(ChannelId("dev_a", "x"), 0.2).written)
-        self.assertEqual(self.catalog.calls, [("dev_a_x", 0.2)])
+        self.assertTrue(self.service.write("dev_a_x", 0.3).written)
+        self.assertEqual(self.catalog.calls, [("dev_a_x", 0.2), ("dev_a_x", 0.3)])
 
     def test_replaced_maps_are_seen_at_the_next_call(self):
         self.catalog.setters = {"new": {"y": lambda value: self.catalog.calls.append(("new_y", value))}}

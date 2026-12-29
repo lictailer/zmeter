@@ -1568,48 +1568,17 @@ class Scan(QtWidgets.QWidget):
 
     def _resolve_participating_device_ids(self):
         """Resolve the physical devices used by the current executable scan model."""
-        if self.main_window is None or not hasattr(self.main_window, "equips"):
+        service = _channel_service(self.main_window)
+        if service is None:
             return ()
-
-        physical_channels = []
+        selected = set()
         for reference in self.channel_references():
             if reference.kind.startswith("plot_"):
                 continue
-            channel = reference.channel
-            if channel.startswith("default_"):
+            if reference.access != "set" and reference.channel.startswith("artificial_channel_"):
                 continue
-            if channel.startswith("artificial_channel_"):
-                if reference.access != "set":
-                    continue
-                artificial_logic = getattr(
-                    self.main_window, "artificial_channel_logic", None
-                )
-                if artificial_logic is not None:
-                    physical_channels.extend(
-                        (
-                            artificial_logic.original_channel_x_name,
-                            artificial_logic.original_channel_y_name,
-                        )
-                    )
-                continue
-            if channel.startswith(("compensated_source_", "compensated_target_")):
-                compensation_logic = getattr(
-                    self.main_window, "shift_compensation_logic", None
-                )
-                if compensation_logic is not None:
-                    physical_channels.extend(
-                        compensation_logic.physical_channels(channel)
-                    )
-                continue
-            physical_channels.append(channel)
-
-        resolve = getattr(
-            self.main_window, "resolve_device_label_for_channel", None
-        )
-        if not callable(resolve):
-            return ()
-        selected = {resolve(channel) for channel in physical_channels}
-        return tuple(label for label in self.main_window.equips if label in selected)
+            selected.update(spec.id.device for spec in service.physical_channels(reference.channel))
+        return tuple(device for device in service.devices() if device in selected)
 
     def _capture_participating_device_ids(self):
         device_ids = self._resolve_participating_device_ids()
@@ -1681,8 +1650,8 @@ class Scan(QtWidgets.QWidget):
         a missing scan limit never refuses a start.
         Returns the channels without a scan limit.
         """
-        check = getattr(self.main_window, "channels_without_scan_limit", None)
-        if not callable(check):
+        service = _channel_service(self.main_window)
+        if service is None:
             return []
         try:
             written = [
@@ -1690,7 +1659,7 @@ class Scan(QtWidgets.QWidget):
                 for reference in self.channel_references_from_models(levels, {})
                 if reference.kind in self._WRITTEN_REFERENCE_KINDS
             ]
-            missing = [str(channel) for channel in check(written)]
+            missing = service.channels_without_scan_limit(written)
         except Exception as exc:
             self._log_warning(
                 f"[ScanRange] Scan-limit check failed: {type(exc).__name__}: {exc}"
@@ -2671,9 +2640,10 @@ class Scan(QtWidgets.QWidget):
         the scan log.
         """
         self._shift_compensation_record = None
-        logic = getattr(self.main_window, "shift_compensation_logic", None)
-        if logic is None:
+        channels = getattr(self.main_window, "channels", None)
+        if channels is None:
             return []
+        logic = channels.compensation
         scan_name = str(self.info.get("name", "") or "")
         serial = ""
         try:

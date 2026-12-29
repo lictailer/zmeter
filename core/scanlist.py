@@ -644,8 +644,7 @@ class ManualSetLogic(QtCore.QThread):
             self.sig_result.emit(self._result)
             return
         try:
-            # The channel service's own answer, not write_info's True/False:
-            # a refused write must end this item as failed, with the reason.
+            # A refused write must end this item as failed, with the reason.
             outcome = self.main_window.channel_service.write(
                 command.channel_name, command.value, WriteSource.QUEUE
             )

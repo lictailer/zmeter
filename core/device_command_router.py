@@ -8,6 +8,7 @@ import uuid
 from PyQt6 import QtCore
 
 from zcore.channels import ChannelId, WriteSource
+from zcore.channels.session_channels import SessionChannels
 
 
 class DeviceCommandRouter(QtCore.QObject):
@@ -25,9 +26,18 @@ class DeviceCommandRouter(QtCore.QObject):
         "value",
     }
 
-    def __init__(self, main_window, parent: QtCore.QObject | None = None):
+    def __init__(
+        self,
+        channels: SessionChannels,
+        request_session,
+        parent: QtCore.QObject | None = None,
+    ):
+        """``channels``: the session's channels. ``request_session()``: a
+        context manager that leases the current device list for one request
+        (the device manager's ``session_call``)."""
         super().__init__(parent)
-        self.main_window = main_window
+        self.channels = channels
+        self._request_session = request_session
         self.sig_command_requested.connect(
             self._handle_request,
             QtCore.Qt.ConnectionType.QueuedConnection,
@@ -35,13 +45,13 @@ class DeviceCommandRouter(QtCore.QObject):
 
     @QtCore.pyqtSlot(object)
     def _handle_request(self, request: object) -> None:
-        target = (getattr(self.main_window, "equips", {}).get(request.get("target_device"))
+        target = (self.channels.catalog.equipment.get(request.get("target_device"))
                   if isinstance(request, dict) else None)
         if getattr(target, "route_commands_in_background", False):
             request = deepcopy(request)
             # Reserve before dispatch so shutdown cannot destroy the target
             # between this Qt slot and admission on the background thread.
-            lease = self.main_window.device_request_session()
+            lease = self._request_session()
             try:
                 lease.__enter__()
             except Exception:
@@ -67,7 +77,7 @@ class DeviceCommandRouter(QtCore.QObject):
     def write_refusal(self, device: str, channel: str, value) -> str | None:
         """Why the safety gate would refuse a routed write, or ``None``.
         Nothing is written."""
-        return self.main_window.channel_service.refusal(
+        return self.channels.service.refusal(
             ChannelId(device, channel), value, WriteSource.ROUTER
         )
 
@@ -128,7 +138,7 @@ class DeviceCommandRouter(QtCore.QObject):
             # The manager lease starts before catalog lookup and remains held
             # through validation, execution, and response construction.  This
             # makes list/read/write one linearizable request boundary.
-            with self.main_window.device_request_session() as device_snapshot:
+            with self._request_session() as device_snapshot:
                 return self._route_with_device_session(
                     request_id=request_id,
                     source_device=source_device,
@@ -161,15 +171,14 @@ class DeviceCommandRouter(QtCore.QObject):
         device_snapshot,
     ):
         session_generation = int(getattr(device_snapshot, "generation", 0))
-        applied_snapshot = getattr(self.main_window, "_applied_device_snapshot", None)
-        applied_generation = int(getattr(applied_snapshot, "generation", 0))
+        applied_generation = int(self.channels.devices.generation)
         if session_generation != applied_generation:
             raise RuntimeError(
                 "device catalog is not synchronized with the active manager "
                 f"generation ({applied_generation} != {session_generation})"
             )
 
-        catalog = self.main_window.get_device_channel_catalog()
+        catalog = self.channels.router_catalog()
 
         if action == "list_catalog":
             return self._make_success_response(
@@ -244,16 +253,16 @@ class DeviceCommandRouter(QtCore.QObject):
                 error_message="Write requests require a non-null value.",
             )
 
-        full_channel_name = f"{target_device}_{channel}"
+        target_channel = ChannelId(target_device, channel)
         try:
-            target = getattr(self.main_window, "equips", {}).get(target_device)
+            target = self.channels.catalog.equipment.get(target_device)
             scope = getattr(getattr(target, "logic", None), "routed_request", None)
             with scope() if callable(scope) else nullcontext():
                 if action == "read":
-                    result_value = self.main_window.channel_service.read(full_channel_name)
+                    result_value = self.channels.service.read(target_channel)
                 else:
-                    result = self.main_window.channel_service.write(
-                        full_channel_name, value, WriteSource.ROUTER
+                    result = self.channels.service.write(
+                        target_channel, value, WriteSource.ROUTER
                     )
                     if not result.written:
                         return self._make_error_response(
@@ -264,7 +273,7 @@ class DeviceCommandRouter(QtCore.QObject):
                             channel=channel,
                             error_code="write_refused",
                             error_message=(
-                                f"{full_channel_name} = {value!r} was not written "
+                                f"{target_channel} = {value!r} was not written "
                                 f"({result.status.value}): {result.reason}"
                             ),
                         )

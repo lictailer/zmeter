@@ -2,9 +2,8 @@
 
 A provider is how the channel service reaches the channels of a set of
 devices. ``LegacyProvider`` wraps today's reflected setter and getter
-callables of the main window's catalog. The service does the checks that
-``MainWindow.write_info`` did (NaN, scan range, value record); a provider only
-finds and calls the device.
+callables of the channel catalog. The service does the checks (NaN, safety
+gate) and keeps the value record; a provider only finds and calls the device.
 
 ``RunnerProvider`` (phase 2 PR 13) submits the reads and writes of declarative
 devices to their Runner with the real write source, as the bridge facade does
@@ -17,7 +16,7 @@ channel and for a device error.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from zcore.results import DeviceOperationError, Status
@@ -41,8 +40,8 @@ class LegacyProvider:
     the setters and the getters.
 
     The maps are read through ``setters()`` and ``getters()`` at every call,
-    because the main window replaces them whenever its channel catalog
-    changes (artificial channel names, Shift Compensation mappings).
+    because the session replaces its channel catalog as a whole
+    (``session_channels.py``).
     """
 
     origin = Origin.LEGACY
@@ -62,16 +61,6 @@ class LegacyProvider:
         names = dict.fromkeys(self._setters())
         names.update(dict.fromkeys(self._getters()))
         return tuple(names)
-
-    def write_device(self, full: str) -> str | None:
-        """The device a full channel name is written to: the first device of
-        the setter map that the name starts with, followed by ``_`` (the
-        first-match rule of the old ``write_info``). ``None`` when none."""
-        return first_match(self._setters(), full)
-
-    def read_device(self, full: str) -> str | None:
-        """As ``write_device``, for the getter map (old ``read_info``)."""
-        return first_match(self._getters(), full)
 
     # --- calls -----------------------------------------------------------
 
@@ -119,7 +108,7 @@ class RunnerProvider:
 
     ``runners()`` returns ``{device: runner}`` for the declarative devices of
     the session; it is read at every call, as the catalog maps are.
-    ``setters()`` and ``getters()`` are the main window's catalog maps: a
+    ``setters()`` and ``getters()`` are the maps of the channel catalog: a
     name the catalog does not list as a scan control (or readout) is refused
     with the old "Variable ... not found" error, so panel-only parameters stay
     out of scans, as with the facade.
@@ -237,8 +226,8 @@ def _numeric_limits(limits):
 
 
 def missing_channel_error(device: str, name: str, full: str) -> KeyError:
-    """The old error of ``write_info`` / ``read_info`` for a channel name the
-    device does not have (``full`` is the name the caller used)."""
+    """The error for a channel name the device does not have (``full`` is the
+    name the caller used)."""
     return KeyError(
         f"Variable '{name}' not found in equipment '{device}'. "
         f"Check your channel name '{full}'."
@@ -252,11 +241,3 @@ def _callable(maps: CallableMaps, device: str, name: str, full: str):
         return maps[device][name]
     except KeyError:
         raise missing_channel_error(device, name, full) from None
-
-
-def first_match(devices: Iterable[str], full: str) -> str | None:
-    """The first device name that ``full`` starts with, followed by ``_``."""
-    for device in devices:
-        if full.startswith(f"{device}_"):
-            return device
-    return None

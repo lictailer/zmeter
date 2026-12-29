@@ -26,6 +26,7 @@ from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
 from core.scanlist import ScanListShutdownTimeoutError
 from core.shared_runtime import RuntimeServices
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 from tests.device_config_fixture import (
     create_device_manager_start,
     create_main_window,
@@ -108,7 +109,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             self.assertEqual(self.window.equips[label].device_label, label)
 
         self.assertEqual(
-            self.window.get_device_channel_catalog(),
+            self.window.channels.router_catalog(),
             {
                 "artificial_channel": {
                     "readable": ["n", "E"],
@@ -147,7 +148,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         self.assertEqual(panel.email_edit.text(), "")
         self.assertFalse(self.window.slack_notifier.active)
         self.assertTrue(
-            self.window.write_info(1.0, "default_slack_notification")
+            self.window.channels.service.write("default_slack_notification", 1.0)
         )
         self.assertTrue(self.window.slack_notifier._outbox.empty())
 
@@ -190,7 +191,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
                 ["channel_B"],
             )
             self.assertEqual(
-                window.get_device_channel_catalog()["filtered_mock"],
+                window.channels.router_catalog()["filtered_mock"],
                 {"readable": ["channel_B"], "writable": ["channel_A"]},
             )
         finally:
@@ -312,20 +313,20 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         target = SimpleNamespace(
             device_manager=manager,
             equips={},
-            _force_stop_requested=False,
+            channels=SimpleNamespace(stop_requested=False),
             _report_lifecycle_failures=lambda _report: None,
             _raise_lifecycle_failures=lambda _report: None,
         )
 
         MainWindow.stop_equipments_for_scanning(target)
         MainWindow.force_stop_equipments(target)
-        self.assertTrue(target._force_stop_requested)
+        self.assertTrue(target.channels.stop_requested)
         MainWindow.start_equipments(target)
 
         manager.stop_for_scan.assert_called_once_with()
         manager.force_stop_all.assert_called_once_with()
         manager.start_after_scan.assert_called_once_with()
-        self.assertFalse(target._force_stop_requested)
+        self.assertFalse(target.channels.stop_requested)
 
     def test_scan_lifecycle_methods_delegate_selected_devices(self):
         manager = mock.Mock()
@@ -335,7 +336,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         target = SimpleNamespace(
             device_manager=manager,
             equips={},
-            _force_stop_requested=False,
+            channels=SimpleNamespace(stop_requested=False),
             _raise_lifecycle_failures=lambda _report: None,
         )
         selected = ("mock_device_1",)
@@ -367,26 +368,13 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             self.window.stop_equipments_for_scanning(("mock_device_2",))
 
     def test_scan_participants_cover_executable_physical_channels_only(self):
-        equipment = {
-            "device_b": object(),
-            "device_unused": object(),
-            "device_a": object(),
-            "device_c": object(),
-        }
-
-        def resolve(channel):
-            for label in equipment:
-                if channel.startswith(f"{label}_"):
-                    return label
-            return channel
-
+        pair = FakeArtificialPair()
+        pair.original_channels = ("device_b_output", "device_a_output")
         main_window = SimpleNamespace(
-            equips=equipment,
-            resolve_device_label_for_channel=resolve,
-            artificial_channel_logic=SimpleNamespace(
-                original_channel_x_name="device_b_output",
-                original_channel_y_name="device_a_output",
-            ),
+            channel_service=FakeChannelService(
+                ("device_b", "device_unused", "device_a", "device_c"),
+                artificial=pair,
+            )
         )
 
         def reference(kind, access, channel):

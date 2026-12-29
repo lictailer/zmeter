@@ -65,9 +65,10 @@ def _limit(value: float) -> float | None:
 def system_info(main_window) -> dict:
     """The machine-readable part of the export."""
 
-    snapshot = getattr(main_window, "_applied_device_snapshot", None)
+    channels = main_window.channels
+    snapshot = channels.devices
     devices = []
-    for record in getattr(snapshot, "records", ()) or ():
+    for record in snapshot.records:
         state = getattr(record, "state", "")
         devices.append(
             {
@@ -77,7 +78,7 @@ def system_info(main_window) -> dict:
             }
         )
     limits = []
-    for (device, channel), bounds in (getattr(main_window, "active_scan_range_limits", None) or {}).items():
+    for (device, channel), bounds in channels.catalog.active_scan_range_limits.items():
         low, high = _limit(bounds[0]), _limit(bounds[1])
         if low is None and high is None:
             continue
@@ -86,11 +87,11 @@ def system_info(main_window) -> dict:
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
         "exported_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        "profile": str(getattr(snapshot, "profile_name", "") or ""),
+        "profile": str(snapshot.profile_name or ""),
         "data_folder": data_folder(main_window),
         "devices": devices,
-        "setter_channels": _channel_names(getattr(main_window, "setter_equipment_info", None)),
-        "getter_channels": _channel_names(getattr(main_window, "getter_equipment_info", None)),
+        "setter_channels": _channel_names(channels.control_channels()),
+        "getter_channels": _channel_names(channels.readout_channels()),
         "array_getters": _array_getters(main_window),
         "limits": limits,
     }
@@ -103,7 +104,7 @@ def _array_getters(main_window) -> list[dict]:
     if catalog is None:
         return []
     output = []
-    for names in _channel_names(getattr(main_window, "getter_equipment_info", None)).values():
+    for names in _channel_names(main_window.channels.readout_channels()).values():
         for channel in names:
             if not catalog.is_array(channel):
                 continue

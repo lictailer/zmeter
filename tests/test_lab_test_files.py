@@ -31,6 +31,7 @@ from PyQt6 import QtWidgets
 
 from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
+from zcore.channels.artificial import ArtificialChannelPair
 from core.channel_check import catalog_names, find_unresolved, level_problems
 from core.channel_value_record import ChannelValueRecord
 from core.device_management.registry import build_default_registry
@@ -194,7 +195,7 @@ class PresetTests(unittest.TestCase):
         originals = (data["original_channels"]["x"], data["original_channels"]["y"])
         with redirect_stdout(io.StringIO()):
             # The state before the preset: other names, wide limits.
-            logic = ArtificialChannelLogic(
+            logic = ArtificialChannelLogic(ArtificialChannelPair(
                 write_channel=lambda _value, _channel: None,
                 read_channel=lambda _channel: 0.0,
                 original_channel_x_name="nidaq_0_AO0",
@@ -203,7 +204,7 @@ class PresetTests(unittest.TestCase):
                 artificial_channel_y_name="y",
                 original_channel_x_limits=(-5.0, 5.0),
                 original_channel_y_limits=(-5.0, 5.0),
-            )
+            ))
             window = ArtificialChannel2D(logic, setters)
             self.addCleanup(window.deleteLater)
             path = str(LAB_TEST / "artificial_nE.json")
@@ -395,7 +396,7 @@ class _Bench:
         self.channel_value_record = ChannelValueRecord()
 
         data = preset()
-        self.artificial_channel_logic = ArtificialChannelLogic(
+        self.artificial_channel_logic = ArtificialChannelLogic(ArtificialChannelPair(
             write_channel=self.write_info,
             read_channel=self.read_info,
             original_channel_x_name=data["original_channels"]["x"],
@@ -405,7 +406,7 @@ class _Bench:
             coordinate_pairs=data["coordinate_pairs"],
             original_channel_x_limits=data["original_channel_limits"]["x"],
             original_channel_y_limits=data["original_channel_limits"]["y"],
-        )
+        ))
         self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
         self.shift_compensation_logic = ShiftCompensationLogic(

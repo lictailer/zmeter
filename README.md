@@ -97,7 +97,7 @@ matching `*environment.yml`.
 
 ## Launching ZMeter
 
-ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json` (not committed; one per machine). Nothing connects by itself: add or remove devices, pick addresses (Search lists what is plugged in and sends nothing), set scan settings, connect, then click **Enter ZMeter**. The list is saved automatically on Enter and on Quit, and is fixed after Enter. Enter ZMeter is greyed out while a device is still connecting (its tooltip names the devices) and comes back by itself when the connect ends. After a "wrong instrument" result the row offers **Retry** (the normal checked connect again, for example after fixing a cable) next to **Connect anyway…**. A refused action is explained in one sentence in the log pane at the bottom of the window, and a greyed-out control says why in its tooltip.
+ZMeter starts in the **Device Manager** ([ADR 005](documents/decisions/005-device-setup-and-json-config.md)) with the JSON device config `config/device_config.json` (not committed; one per machine). Nothing connects by itself: add or remove devices, pick addresses (Search lists what is plugged in and sends nothing), set scan settings, connect, then click **Enter ZMeter**. The list is saved automatically on Enter and on Quit. After Enter the main window's **Device Manager** button opens it again: while no scan and no queue runs, devices can still be added (removing or renaming one needs a restart). Enter ZMeter is greyed out while a device is still connecting (its tooltip names the devices) and comes back by itself when the connect ends. After a "wrong instrument" result the row offers **Retry** (the normal checked connect again, for example after fixing a cable) next to **Connect anyway…**. A refused action is explained in one sentence in the log pane at the bottom of the window, and a greyed-out control says why in its tooltip.
 
 1. Activate `zmeter_Aug2026`.
 2. From the repository root, launch:
@@ -120,7 +120,7 @@ The old workbook start is kept as the rollback for one stable tag and is then re
 python start_zmeter.py --profile device_config.xlsx
 ```
 
-In the Device Manager each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the main window's Scan Range window changes scan ranges only, and saves them to the working file.
+In the Device Manager each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the same popup opens from the Device Manager and from the main window's Scan Range window; it is read-only while a scan or the queue runs, and each change is saved at once.
 
 A JSON device config that cannot be read, or that a newer ZMeter wrote, stops the start with a message and is never changed or replaced. A bad device entry does not stop the start; it is listed red. A missing, unreadable, or structurally invalid workbook (`--profile <file>.xlsx`) fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
 
