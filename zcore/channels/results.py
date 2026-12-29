@@ -15,6 +15,7 @@ from typing import Any
 OUTSIDE_SCAN_LIMIT = "outside scan limit"
 OUTSIDE_DEVICE_LIMIT = "outside device limit"  # the same phrase as zcore.runner
 NON_FINITE = "non-finite value"
+REFUSED_BY = "refused by"  # followed by the virtual channel that refused
 
 
 class WriteSource(str, Enum):
@@ -24,6 +25,7 @@ class WriteSource(str, Enum):
     QUEUE = "queue"
     ROUTER = "router"
     PANEL = "panel"
+    WINDOW = "window"  # a one-off set in a ZMeter window (Artificial Channel)
     BENCH = "bench"
 
 
@@ -60,6 +62,12 @@ class WriteResult:
     @property
     def refused(self) -> bool:
         return self.status is WriteStatus.REFUSED
+
+    @property
+    def refused_by_virtual(self) -> bool:
+        """A virtual channel refused the value itself (the target lies outside
+        the Artificial Channel limits), not a limit of a channel."""
+        return self.refused and self.reason.startswith(REFUSED_BY)
 
     @classmethod
     def ok(cls, channel, value, source=WriteSource.SCAN) -> "WriteResult":

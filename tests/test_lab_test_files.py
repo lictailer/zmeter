@@ -426,7 +426,7 @@ class _Bench:
             self.channel_service = None
         else:
             self.channel_service = FakeChannelService(
-                (*self.equips, "default", "artificial_channel", *COMPENSATED_GROUPS),
+                (*self.equips, "default", *COMPENSATED_GROUPS),
                 self._device_write,
                 self._device_read,
                 artificial=self.artificial_channel_logic,
@@ -465,11 +465,6 @@ class _Bench:
     def _device_write(self, value, channel):
         value = float(value)
         logic = self.shift_compensation_logic
-        if channel.startswith("artificial_channel_"):
-            self.artificial_channel_logic.set_channel_value(
-                channel[len("artificial_channel_"):], value
-            )
-            return True
         if channel.startswith(f"{SOURCE_GROUP}_"):
             return logic.write_source(channel[len(SOURCE_GROUP) + 1:], value)
         if channel.startswith(f"{TARGET_GROUP}_"):
@@ -521,10 +516,10 @@ def run_scan(bench, info):
     logic = bench.scan_logic()
     logic.initialize_scan_data(info)
     # As ScanLogic.scan() does before the first point.
-    bench.artificial_channel_logic.reset_skip_next_scan_read()
+    bench.artificial_channel_logic.forget_pending_target()
     with redirect_stdout(io.StringIO()):
         logic.looping(logic.max_level)
-    bench.artificial_channel_logic.reset_skip_next_scan_read()
+    bench.artificial_channel_logic.forget_pending_target()
     data = []
     for index in range(len(info["levels"])):
         getters = info["levels"][f"level{index}"]["getters"]

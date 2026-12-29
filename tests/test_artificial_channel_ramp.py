@@ -20,7 +20,7 @@ from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
 from core.mainWindow import MainWindow
 from core.scan_logic import ScanLogic
-from tests.fake_channel_service import FakeChannelService
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 
 
 IDENTITY_COORDINATES = (
@@ -244,7 +244,6 @@ class ArtificialChannelRampTests(unittest.TestCase):
         self.assertEqual(result["reason"], "original_limit_exceeded")
         self.assertEqual(writes, [])
         self.assertEqual(logic._commanded_artificial_values, {"x": 0.0, "y": 0.0})
-        self.assertTrue(logic.consume_skip_read_for_scan())
 
     def test_scan_skip_retains_target_for_complementary_channel(self):
         writes = []
@@ -330,7 +329,7 @@ class ArtificialChannelRampTests(unittest.TestCase):
         )
 
         logic.set_channel_value("n", 2.0, is_scan_write=True)
-        logic.reset_skip_next_scan_read()
+        logic.forget_pending_target()
         self.assertEqual(
             logic._scan_target_artificial_values,
             logic._commanded_artificial_values,
@@ -427,27 +426,17 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
 class ScanAbortTests(unittest.TestCase):
     def test_aborted_ramp_stops_remaining_artificial_channel_writes(self):
-        calls = []
-
-        class ArtificialChannel:
-            artificial_channels = ("x", "y")
-
-            @staticmethod
-            def set_channel_value(channel, _value, is_scan_write=False):
-                calls.append((channel, is_scan_write))
-                return {"aborted": True}
-
-        scan_logic = ScanLogic(
-            channels=FakeChannelService((), artificial=ArtificialChannel())
-        )
+        pair = FakeArtificialPair()
+        pair.answer = {"aborted": True}
+        scan_logic = ScanLogic(channels=FakeChannelService((), artificial=pair))
         scan_logic.received_stop = False
         scan_logic._build_write_payload = lambda *_indices: {
-            "artificial_channel": {"x": 0.1, "y": 0.2}
+            "artificial_channel": {"n": 0.1, "E": 0.2}
         }
 
         scan_logic.multi_thread_write(0, 0)
 
-        self.assertEqual(calls, [("x", True)])
+        self.assertEqual(pair.calls, [("n", 0.1, True)])
         self.assertTrue(scan_logic.received_stop)
 
 

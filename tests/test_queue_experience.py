@@ -33,9 +33,10 @@ from core.scanlist import (
     queue_error_text,
 )
 from core.slack_notify.messages import queue_text
-from tests.fake_channel_service import FakeChannelService
+from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
 from tests.test_scan_persistence import _PersistenceMainWindow
-from zcore.channels.providers import ArtificialScanProvider, LegacyProvider
+from zcore.channels.artificial import artificial_provider
+from zcore.channels.providers import LegacyProvider
 from zcore.channels.service import ChannelService
 
 SETTERS = {"nidaq_0": ["AO0", "AO1"]}
@@ -50,20 +51,6 @@ def _scan_info():
     return info
 
 
-class _ArtificialLogic:
-    """The part of the artificial channel logic the channel layer calls."""
-
-    artificial_channels = ("n", "E")
-
-    def __init__(self):
-        self.calls = []
-        self.answer = {"skipped": False}
-
-    def set_channel_value(self, name, value, is_scan_write=False):
-        self.calls.append((name, value, is_scan_write))
-        return dict(self.answer)
-
-
 class _ServiceMainWindow:
     def __init__(self, service):
         self.channel_service = service
@@ -75,7 +62,7 @@ class ManualSetThroughTheRealChannelServiceTests(unittest.TestCase):
 
     def setUp(self):
         self.written = []
-        self.artificial = _ArtificialLogic()
+        self.artificial = FakeArtificialPair()
         setters = {
             "gate": {"V": lambda value: self.written.append(("gate_V", value))},
             "artificial_channel": {
@@ -86,7 +73,7 @@ class ManualSetThroughTheRealChannelServiceTests(unittest.TestCase):
             LegacyProvider(lambda: setters, dict),
             scan_limits=lambda: {("gate", "V"): (0.0, 5.0)},
         )
-        self.service.set_artificial_provider(ArtificialScanProvider(self.artificial))
+        self.service.add_provider(artificial_provider(self.artificial))
         self.addCleanup(self.service.close)
         self.logic = ManualSetLogic(_ServiceMainWindow(self.service))
 

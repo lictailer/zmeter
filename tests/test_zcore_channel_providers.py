@@ -8,7 +8,9 @@ import unittest
 from concurrent.futures import Future
 
 from devices.sim_device.sim_device import SimDevice
+from tests.fake_channel_service import FakeArtificialPair
 from zcore.channels import Access, ChannelId, ChannelKind, Origin, WriteSource, WriteStatus
+from zcore.channels.artificial import artificial_provider
 from zcore.channels.providers import LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelIOError, ChannelService
 from zcore.channels.system import COUNT_PAUSE_S, SystemDevice
@@ -192,25 +194,6 @@ class ServiceWithRunnerTests(unittest.TestCase):
         self.assertEqual(len(runner.submitted), before)
 
 
-class ArtificialProviderNameTests(unittest.TestCase):
-    def test_names_that_are_not_artificial_channels_keep_the_old_error(self):
-        from zcore.channels.providers import ArtificialScanProvider
-
-        class Logic:
-            artificial_channels = ("n", "E")
-
-            def set_channel_value(self, name, value, is_scan_write=False):
-                raise AssertionError("not reached")
-
-            read_channel_value = set_channel_value
-
-        provider = ArtificialScanProvider(Logic())
-        with self.assertRaisesRegex(KeyError, "Variable 'nidaq_AO0' not found in equipment 'artificial_channel'"):
-            provider.write_point("nidaq_AO0", 1.0, WriteSource.SCAN)
-        with self.assertRaisesRegex(KeyError, "Variable 'x' not found in equipment 'artificial_channel'"):
-            provider.read_point("x")
-
-
 class SystemDeviceTests(unittest.TestCase):
     def setUp(self):
         self.sleeps = []
@@ -359,16 +342,9 @@ class GroupedCallTests(unittest.TestCase):
     def test_aborted_write_stops_the_rest_of_its_device(self):
         devices = _Devices()
         service = devices.service()
-
-        class Abort:
-            device = "artificial_channel"
-
-            def write_point(self, name, value, source):
-                return __import__("zcore.channels", fromlist=["WriteResult"]).WriteResult.aborted(
-                    f"artificial_channel_{name}", value, "stopped", source
-                )
-
-        service._artificial = Abort()
+        pair = FakeArtificialPair()
+        pair.answer = {"aborted": True}
+        service.add_provider(artificial_provider(pair))
         results = service.write_many(
             {
                 "artificial_channel": {

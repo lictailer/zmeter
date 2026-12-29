@@ -12,7 +12,8 @@ import numpy as np
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
 from zcore.channels import WriteSource
-from zcore.channels.providers import ArtificialScanProvider, LegacyProvider, RunnerProvider
+from zcore.channels.artificial import artificial_provider
+from zcore.channels.providers import LegacyProvider, RunnerProvider
 from zcore.channels.service import ChannelService
 from zcore.channels.system import SystemDevice
 from zcore.scan_settings import scan_limits
@@ -823,7 +824,12 @@ class MainWindow(QtWidgets.QWidget):
 
     def setup_artificial_channel_info(self):
         self.artificial_channel_logic = ArtificialChannelLogic(
-            write_channel=self.write_info,
+            # Set Value of the 2D window. A write through the channel service
+            # (scan, queue, router) reaches the original channels with its own
+            # context instead.
+            write_channel=lambda value, channel: self.write_info(
+                value, channel, WriteSource.WINDOW
+            ),
             read_channel=self.read_info,
             parent=self,
             original_channel_x_limits=(-1.0, 1.0),
@@ -832,9 +838,8 @@ class MainWindow(QtWidgets.QWidget):
             resolve_device_label=self.resolve_device_label_for_channel,
         )
         self.update_artificial_channel_scan_info()
-        # Sweep-point writes and reads of the artificial channel (ADR 006).
-        self.channel_service.set_artificial_provider(
-            ArtificialScanProvider(self.artificial_channel_logic)
+        self.channel_service.add_provider(
+            artificial_provider(self.artificial_channel_logic.pair)
         )
 
         self.artificial_channel_2d = ArtificialChannel2D(
