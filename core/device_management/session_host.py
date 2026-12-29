@@ -192,8 +192,8 @@ class ManagerSessionHost(QtCore.QObject):
         self.manager.disconnect_device(name)
         report(DeviceStatus.DISCONNECTED)
 
-    def freeze(self) -> None:
-        self.manager.freeze()
+    def freeze(self, order: tuple[str, ...] = ()) -> None:
+        self.manager.freeze(order)
 
     def update_scan_channels(self, entry: DeviceEntry) -> None:
         channels = device_config_for(entry).scan_channels

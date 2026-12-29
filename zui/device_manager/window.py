@@ -23,9 +23,19 @@ while no scan and no queue runs it adds devices and changes scan settings
 ("Use in scans" ticks, scan ranges). Each such change is saved at once.
 Remove, rename, Load and a new address are not possible any more.
 
-Names can be edited in the table (double-click) until Enter ZMeter. A name
-that is not valid or that repeats another name is marked red, while it is
-typed and in rows loaded from a file.
+The window opens maximized (``start_zmeter.py``); its normal size is about
+1700 x 870, smaller on a small screen. The column widths follow the window
+until the operator drags one.
+
+The name of each row is a text box (``name_box.py``) that applies on Enter or
+when it is left, until Enter ZMeter. A name that is empty, not valid or that
+repeats another name is marked red, while it is typed and in rows loaded from
+a file.
+
+Move up and Move down move the selected row, connected or not, and send
+nothing to the device. The order is saved with the list, and the main window
+shows its device buttons and channel menus in it. Both buttons go away at
+Enter ZMeter.
 
 Enter ZMeter saves, freezes the Session and emits ``entered``; the start
 code builds the main window from the same devices. It connects nothing. It
@@ -43,7 +53,6 @@ from __future__ import annotations
 
 import threading
 import time
-import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -82,6 +91,7 @@ from zui.event_bridge import QtEventBridge
 from .add_dialog import AddDeviceDialog
 from .address_box import AddressBox, style_status
 from .import_dialog import ImportDialog
+from .name_box import NameBox
 from .scan_settings_popup import ScanSettingsDialog
 
 NAME_COLUMN, DRIVER_COLUMN, ADDRESS_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN, ACTIONS_COLUMN = range(6)
@@ -95,8 +105,7 @@ RENAME_WARNING = (
     "formulas that use the old name will not find the device."
 )
 
-
-BAD_NAME_BACKGROUND = "#ffd6d6"
+RENAME_TIP = "Type a new name and press Enter, or click elsewhere. Esc restores it."
 
 SEARCH_TOOLTIP = (
     "List VISA resources, COM ports, Kinesis serials and NI devices. "
@@ -108,9 +117,25 @@ ADDRESS_FIXED = "The address is fixed after Enter ZMeter. The device's panel can
 # How the Session words the reason of a disconnect that failed.
 DISCONNECT_FAILED = "disconnect failed:"
 
-# Starting widths in pixels; the operator can still drag them. The address
-# column takes the spare width.
-COLUMN_WIDTHS = {NAME_COLUMN: 190, DRIVER_COLUMN: 150, IDENTITY_COLUMN: 200}
+MOVE_TIP = "Move the selected device one row {where}. A connected device stays connected."
+MOVE_NO_SELECTION = "Click a device's row first."
+
+# The window's normal size, before it is fitted to the screen.
+WINDOW_SIZE = QtCore.QSize(1700, 870)
+# How Name, Driver, Address and Identity share the width that Status and
+# Actions leave (their parts of the table in the owner's screenshot), and the
+# narrowest width of each.
+COLUMN_SHARES = {NAME_COLUMN: 17.5, DRIVER_COLUMN: 11.0, ADDRESS_COLUMN: 25.0, IDENTITY_COLUMN: 21.6}
+COLUMN_MINIMUMS = {NAME_COLUMN: 130, DRIVER_COLUMN: 80, ADDRESS_COLUMN: 150, IDENTITY_COLUMN: 80}
+
+
+def default_window_rect(available: QtCore.QRect) -> QtCore.QRect:
+    """The normal window: ``WINDOW_SIZE``, made smaller to fit the free screen
+    area ``available`` with its title bar, in the middle of it."""
+    size = WINDOW_SIZE.boundedTo(QtCore.QSize(available.width() - 40, available.height() - 80))
+    rect = QtCore.QRect(QtCore.QPoint(0, 0), size)
+    rect.moveCenter(available.center())
+    return rect
 
 
 def _status_text(status: str) -> str:
@@ -130,32 +155,32 @@ def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else f"{text}."
 
 
-class _NameDelegate(QtWidgets.QStyledItemDelegate):
-    """The name editor: marks a name that is not valid or already used red
-    while it is typed and shows the reason in the window."""
+class _DeviceTable(QtWidgets.QTableWidget):
+    """The table, which says when its width changed."""
 
-    def __init__(self, window: "DeviceManagerWindow"):
-        super().__init__(window.table)
-        # A weak reference: a strong one would make the window part of a
-        # reference cycle that the garbage collector may clear in any order.
-        self._window = weakref.ref(window)
+    resized = QtCore.pyqtSignal()
 
-    def createEditor(self, parent, option, index):  # noqa: N802 - Qt name
-        editor = QtWidgets.QLineEdit(parent)
-        old = index.data(QtCore.Qt.ItemDataRole.UserRole)
-        window = self._window
+    def resizeEvent(self, event):  # noqa: N802 - Qt name
+        super().resizeEvent(event)
+        self.resized.emit()
 
-        def check(text, editor=editor):
-            if window() is not None:
-                window().check_name_edit(editor, old, text)
 
-        def clear(*_args):
-            if window() is not None:
-                window().show_name_problem("")
+class _RowPicker(QtCore.QObject):
+    """Selects a row when the operator clicks or tabs into one of its boxes
+    or buttons, greyed out or not. The table itself sees only the clicks
+    between them."""
 
-        editor.textChanged.connect(check)
-        editor.destroyed.connect(clear)
-        return editor
+    def __init__(self, table: QtWidgets.QTableWidget, row: int, widgets, parent: QtCore.QObject):
+        super().__init__(parent)
+        self._table = table
+        self._row = row
+        for widget in widgets:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, _widget, event):  # noqa: N802 - Qt name
+        if event.type() in (QtCore.QEvent.Type.MouseButtonPress, QtCore.QEvent.Type.FocusIn):
+            self._table.selectRow(self._row)
+        return False
 
 
 class _RowActions(QtWidgets.QWidget):
@@ -225,9 +250,17 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._quitting = False
         self._updating = False
         self._rows: dict[str, int] = {}
+        # The selected row and its device; kept here because every change of
+        # the list builds the table anew.
+        self._selected: tuple[int, str] | None = None
+        # Set when the operator dragged a column: the widths stay from then on.
+        self._columns_dragged = False
+        self._laying_out = False
 
         self.setWindowTitle("ZMeter Device Manager")
-        self.resize(1100, 560)
+        screen = self.screen()
+        if screen is not None:
+            self.setGeometry(default_window_rect(screen.availableGeometry()))
         self._build_ui()
         self._search_finished.connect(self._apply_search, QtCore.Qt.ConnectionType.QueuedConnection)
         self._bridge = QtEventBridge(session.bus, parent=self)
@@ -245,6 +278,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.search_button.setToolTip(SEARCH_TOOLTIP)
         self.connect_all_button = QtWidgets.QPushButton("Connect all", central)
         self.disconnect_all_button = QtWidgets.QPushButton("Disconnect all", central)
+        self.move_up_button = QtWidgets.QPushButton("Move up", central)
+        self.move_down_button = QtWidgets.QPushButton("Move down", central)
         self.load_button = QtWidgets.QPushButton("Load…", central)
         self.save_as_button = QtWidgets.QPushButton("Save as…", central)
         self.save_as_button.setToolTip(
@@ -255,7 +290,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.quit_button = QtWidgets.QPushButton("Quit", central)
         for button in (
             self.add_button, self.search_button, self.connect_all_button, self.disconnect_all_button,
-            self.load_button, self.save_as_button,
+            self.move_up_button, self.move_down_button, self.load_button, self.save_as_button,
         ):
             bar.addWidget(button)
         bar.addStretch(1)
@@ -270,16 +305,15 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         info.addWidget(self.search_label)
         layout.addLayout(info)
 
-        self.table = QtWidgets.QTableWidget(0, len(COLUMNS), central)
+        self.table = _DeviceTable(0, len(COLUMNS), central)
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
-        self.table.setEditTriggers(
-            QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked
-            | QtWidgets.QAbstractItemView.EditTrigger.EditKeyPressed
-        )
-        self.table.setItemDelegateForColumn(NAME_COLUMN, _NameDelegate(self))
-        self.table.itemChanged.connect(self._on_item_changed)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.resized.connect(self._share_column_widths)
+        self.table.horizontalHeader().sectionResized.connect(self._on_column_resized)
         layout.addWidget(self.table, 3)
         self.name_problem_label = QtWidgets.QLabel(central)
         self.name_problem_label.setStyleSheet("color: #b00020;")
@@ -295,6 +329,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.search_button.clicked.connect(self.start_search)
         self.connect_all_button.clicked.connect(self.connect_all)
         self.disconnect_all_button.clicked.connect(self.disconnect_all)
+        self.move_up_button.clicked.connect(lambda: self.move_selected(-1))
+        self.move_down_button.clicked.connect(lambda: self.move_selected(1))
         self.load_button.clicked.connect(self.load)
         self.save_as_button.clicked.connect(self.save_as)
         self.enter_button.clicked.connect(self.enter)
@@ -356,13 +392,12 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                     devices[self._rows[device.name]].entry.problem and not device.entry.problem
                 ):
                     self._rows[device.name] = row
-                name_item = QtWidgets.QTableWidgetItem(device.name)
-                name_item.setData(QtCore.Qt.ItemDataRole.UserRole, device.name)
-                self.table.setItem(row, NAME_COLUMN, name_item)
                 for column in (DRIVER_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN):
-                    item = QtWidgets.QTableWidgetItem()
-                    item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
-                    self.table.setItem(row, column, item)
+                    self.table.setItem(row, column, QtWidgets.QTableWidgetItem())
+                name_box = NameBox(lambda text, name=device.name: self.new_name_problem(name, text), self.table)
+                name_box.committed.connect(lambda text, name=device.name: self._apply_name(name, text))
+                name_box.problem_changed.connect(self._show_typed_name_problem)
+                self.table.setCellWidget(row, NAME_COLUMN, name_box)
                 box = AddressBox(self.table)
                 box.committed.connect(lambda text, name=device.name: self.set_address(name, text))
                 self.table.setCellWidget(row, ADDRESS_COLUMN, box)
@@ -375,20 +410,106 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                     lambda _=False, name=device.name, index=row: self.remove_device(name, index=index)
                 )
                 self.table.setCellWidget(row, ACTIONS_COLUMN, actions)
+                buttons = actions.findChildren(QtWidgets.QPushButton)
+                _RowPicker(self.table, row, (name_box, box, box.lineEdit(), actions, *buttons), actions)
             for row, device in enumerate(devices):
                 self._show_device(device, row)
             self._lay_out_columns()
+            self._restore_selection([device.name for device in devices])
         finally:
             self._updating = False
+        self.show_name_problem("")
         self._refresh_controls()
 
     def _lay_out_columns(self) -> None:
-        self.table.resizeColumnsToContents()
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(ADDRESS_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for column, width in COLUMN_WIDTHS.items():
-            header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.Interactive)
-            self.table.setColumnWidth(column, width)
+        self._laying_out = True
+        try:
+            for column in (STATUS_COLUMN, ACTIONS_COLUMN):
+                self.table.resizeColumnToContents(column)
+            header = self.table.horizontalHeader()
+            header.setSectionResizeMode(ADDRESS_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            header.setMinimumSectionSize(min(COLUMN_MINIMUMS.values()))
+            self.table.resizeRowsToContents()
+        finally:
+            self._laying_out = False
+        self._share_column_widths()
+
+    def _share_column_widths(self) -> None:
+        """Name, Driver and Identity get their share of the width that Status
+        and Actions leave; Address stretches over the rest."""
+        if self._columns_dragged or self._laying_out:
+            return
+        self._laying_out = True
+        try:
+            spare = self.table.viewport().width() - sum(
+                self.table.columnWidth(column) for column in (STATUS_COLUMN, ACTIONS_COLUMN)
+            )
+            whole = sum(COLUMN_SHARES.values())
+            for column in (NAME_COLUMN, DRIVER_COLUMN, IDENTITY_COLUMN):
+                width = int(spare * COLUMN_SHARES[column] / whole)
+                self.table.setColumnWidth(column, max(width, COLUMN_MINIMUMS[column]))
+        finally:
+            self._laying_out = False
+
+    def _on_column_resized(self, column: int, _old: int, _new: int) -> None:
+        # Address also changes by itself when the window or a neighbour does.
+        if not (self._laying_out or self._updating) and column in (NAME_COLUMN, DRIVER_COLUMN, IDENTITY_COLUMN):
+            self._columns_dragged = True
+
+    # --- selection and order ----------------------------------------------------
+
+    def _on_selection_changed(self) -> None:
+        if self._updating:
+            return
+        rows = self.table.selectionModel().selectedRows()
+        row = rows[0].row() if rows else -1
+        devices = self.session.devices()
+        self._selected = (row, devices[row].name) if 0 <= row < len(devices) else None
+        self._refresh_move_buttons()
+
+    def _restore_selection(self, names: Sequence[str]) -> None:
+        """Select the same device again after the table was built anew."""
+        if self._selected is None:
+            return
+        row, name = self._selected
+        if not (row < len(names) and names[row] == name):
+            row = self._rows.get(name, -1)
+        if row < 0:
+            self._selected = None
+            return
+        self._selected = (row, name)
+        self.table.selectRow(row)
+
+    def move_selected(self, steps: int) -> bool:
+        """Move the selected device ``steps`` rows down (up when negative).
+        It stays selected, so the button can be clicked again."""
+        if self._selected is None:
+            return False
+        row, name = self._selected
+        new = self._run(f"{name} was not moved", lambda: self.session.move(name, steps, index=row))
+        if new is None or new == row:
+            return False
+        self._selected = (new, name)
+        self.refresh_table()
+        self.table.scrollTo(self.table.model().index(new, STATUS_COLUMN))
+        return True
+
+    def _refresh_move_buttons(self) -> None:
+        frozen = self.session.frozen
+        last = len(self.session.names) - 1
+        row = None if self._selected is None else self._selected[0]
+        for button, where, at_end in (
+            (self.move_up_button, "up", row == 0),
+            (self.move_down_button, "down", row == last),
+        ):
+            button.setVisible(not frozen)
+            button.setEnabled(row is not None and not at_end)
+            if row is None:
+                button.setToolTip(MOVE_NO_SELECTION)
+            elif at_end:
+                button.setToolTip(f"{self._selected[1]} is the {'first' if where == 'up' else 'last'} device.")
+            else:
+                button.setToolTip(MOVE_TIP.format(where=where))
 
     def name_problem(self, device: SessionDevice) -> str:
         """Why the row's name is marked red: not a valid name, or a bad
@@ -402,21 +523,22 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
                 return f"the name {device.name!r} is used by another device"
         return ""
 
-    def check_name_edit(self, editor: QtWidgets.QLineEdit, old: str, text: str) -> str:
-        """Mark the name being typed; returns the problem or ""."""
-        text = text.strip()
-        problem = "" if text == old else new_name_problem(text, [n for n in self.session.names if n != old])
-        editor.setStyleSheet(f"background: {BAD_NAME_BACKGROUND};" if problem else "")
-        editor.setToolTip(problem)
+    def new_name_problem(self, name: str, new_name: str) -> str:
+        """Why device ``name`` cannot be called ``new_name``, or ""."""
+        return new_name_problem(new_name, [other for other in self.session.names if other != name])
+
+    def _show_typed_name_problem(self, problem: str) -> None:
         self.show_name_problem(f"Name: {problem}" if problem else "")
-        return problem
+
+    def _apply_name(self, name: str, new_name: str) -> None:
+        if not self.rename(name, new_name):
+            box = self.table.cellWidget(self._rows[name], NAME_COLUMN) if name in self._rows else None
+            if box is not None:
+                box.restore()
 
     def show_name_problem(self, text: str) -> None:
-        try:
-            self.name_problem_label.setText(text)
-            self.name_problem_label.setVisible(bool(text))
-        except RuntimeError:  # the window is being deleted
-            pass
+        self.name_problem_label.setText(text)
+        self.name_problem_label.setVisible(bool(text))
 
     def _show_device(self, device: SessionDevice, row: int | None = None) -> None:
         if row is None:
@@ -428,27 +550,20 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         valid = not device.entry.problem
         self._updating = True
         try:
-            name_item = self.table.item(row, NAME_COLUMN)
-            name_item.setText(device.name)
             editable = valid and idle and not frozen
-            flags = name_item.flags()
-            name_item.setFlags(
-                flags | QtCore.Qt.ItemFlag.ItemIsEditable if editable else flags & ~QtCore.Qt.ItemFlag.ItemIsEditable
-            )
             name_problem = self.name_problem(device)
             if name_problem:
-                name_item.setBackground(QtGui.QColor(BAD_NAME_BACKGROUND))
-                name_item.setToolTip(f"{name_problem}. Remove this row, or fix the name in the file and load it again.")
+                tip = f"{name_problem}. Remove this row, or fix the name in the file and load it again."
+            elif editable:
+                tip = RENAME_TIP
+            elif frozen:
+                tip = LIST_FIXED
+            elif valid:
+                tip = "Disconnect the device to rename it"
             else:
-                name_item.setBackground(QtGui.QBrush())
-                if editable:
-                    name_item.setToolTip("Double-click to rename")
-                elif frozen:
-                    name_item.setToolTip(LIST_FIXED)
-                elif valid:
-                    name_item.setToolTip("Disconnect the device to rename it")
-                else:
-                    name_item.setToolTip(self._not_built_reason(device))
+                tip = self._not_built_reason(device)
+            name_box: NameBox = self.table.cellWidget(row, NAME_COLUMN)
+            name_box.set_state(device.name, editable=editable, problem=name_problem, tip=tip)
             info = self.drivers.get(device.driver)
             driver_item = self.table.item(row, DRIVER_COLUMN)
             driver_item.setText(device.driver or "?")
@@ -517,6 +632,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
 
     def _refresh_controls(self) -> None:
         frozen = self.session.frozen
+        self._refresh_move_buttons()
         self.load_button.setEnabled(not frozen)
         self.load_button.setToolTip(LIST_FIXED if frozen else "")
         searching = self._search_thread is not None
@@ -677,17 +793,6 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             return False
         self.log_message("WARNING", f"Renamed {name} to {new_name}. {RENAME_WARNING}")
         return True
-
-    def _on_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
-        if self._updating or item.column() != NAME_COLUMN:
-            return
-        old = item.data(QtCore.Qt.ItemDataRole.UserRole)
-        if not self.rename(old, item.text()):
-            self._updating = True
-            try:
-                item.setText(old)
-            finally:
-                self._updating = False
 
     def set_address(self, name: str, address: str) -> None:
         device = self._run(f"The address of {name} was not changed", lambda: self.session.set_address(name, address))

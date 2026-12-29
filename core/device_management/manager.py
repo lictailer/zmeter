@@ -1041,12 +1041,18 @@ class DeviceManager(QtCore.QObject):
                 scan_channels=ChannelFilters(setters=setters, getters=getters),
             )
 
-    def freeze(self) -> None:
+    def freeze(self, order: Iterable[str] = ()) -> None:
         """Enter ZMeter: from now on devices are only added, until the final
-        teardown."""
+        teardown. ``order`` is the device list's order: snapshots, and with
+        them the main window's buttons and channel menus, follow it. A device
+        that it does not name comes last. The teardown order stays the order
+        in which the devices were built."""
 
         self._require_owner_thread("freeze")
         with self._lock:
+            names = [name for name in dict.fromkeys(order) if name in self._records]
+            names += [name for name in self._records if name not in names]
+            self._records = {name: self._records[name] for name in names}
             self._frozen = True
 
     def _require_list_editable_locked(self, operation: str) -> None:

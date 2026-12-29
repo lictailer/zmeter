@@ -23,14 +23,16 @@ Rules:
   in that row between Retry (``connect``: the checked connect again at the
   same address, for example after fixing a cable), Connect anyway
   (``connect`` with ``accept_identity``) and a new address.
-* After ``freeze()`` devices are only added: remove, rename, set address and
-  replace are refused (Disconnect stops using a device). Connect and
+* After ``freeze()`` devices are only added: remove, rename, move, set address
+  and replace are refused (Disconnect stops using a device). Connect and
   disconnect stay allowed. While no scan and no queue runs, a device can be
   added and the scan settings ("Use in scans" ticks and scan ranges) can be
   changed; both replace the channel catalog, and a refused replacement (a
   queued scan still uses the channel) changes nothing.
 * A device that is connecting or connected must be disconnected before it is
-  renamed or its address changes.
+  renamed or its address changes. Its place in the list can change while it is
+  connected (``move``): the device itself is not touched. ``freeze()`` hands
+  the order to the host, so the main window lists the devices in it.
 * Status reports from the host may arrive on any thread. A report for an
   earlier connect or disconnect of the same device is ignored.
 
@@ -100,7 +102,8 @@ class DeviceStatusChanged:
 
 @dataclass(frozen=True)
 class DeviceListChanged:
-    """Devices were added, removed, renamed or the whole list was replaced."""
+    """Devices were added, removed, renamed or moved, or the whole list was
+    replaced."""
 
     names: tuple[str, ...]
 
@@ -176,7 +179,9 @@ class SessionHost(Protocol):
 
     def disconnect(self, name: str, report: Reporter) -> None: ...
 
-    def freeze(self) -> None: ...
+    def freeze(self, order: tuple[str, ...] = ()) -> None:
+        """Enter ZMeter. ``order`` is the device list's order; the devices
+        are listed in it from now on."""
 
     def update_scan_channels(self, entry: DeviceEntry) -> None:
         """The entry's "Use in scans" ticks changed. The device is not
@@ -380,12 +385,7 @@ class Session:
         entry may repeat a valid entry's name."""
         with self._operation():
             self._require_editable("remove a device")
-            if index is None:
-                item = self._item(name)
-            elif 0 <= index < len(self._items) and self._items[index].entry.name == name:
-                item = self._items[index]
-            else:
-                raise SessionError(f"no device named {name!r} at position {index}")
+            item = self._item_at(name, index)
             self._items.remove(item)
             item.attempt += 1  # a late report for it is ignored
             self._terminate(item)
@@ -409,6 +409,22 @@ class Session:
             self._emit(DeviceListChanged(self._names()))
             view = item.view()
         return view
+
+    def move(self, name: str, steps: int, *, index: int | None = None) -> int:
+        """Move a device ``steps`` places down the list (up when negative),
+        at most to its end; ``index`` as in ``remove``. Nothing is sent to
+        the device, so a connected one can be moved. Returns the new
+        position."""
+        with self._operation():
+            self._require_editable("move a device")
+            item = self._item_at(name, index)
+            old = self._items.index(item)
+            new = min(max(old + int(steps), 0), len(self._items) - 1)
+            if new != old:
+                self._items.insert(new, self._items.pop(old))
+                self._dirty = True
+                self._emit(DeviceListChanged(self._names()))
+        return new
 
     def set_address(self, name: str, address: Any) -> SessionDevice:
         """Change a disconnected device's address. The device is rebuilt, so
@@ -528,7 +544,7 @@ class Session:
         with self._operation():
             if self._frozen:
                 return
-            self.host.freeze()
+            self.host.freeze(tuple(item.entry.name for item in self._items if item.built))
             self._frozen = True
             self._emit(SessionFrozen(self._names()))
 
@@ -627,6 +643,14 @@ class Session:
         if matches:
             return matches[0]
         raise SessionError(f"no device named {name!r}")
+
+    def _item_at(self, name: str, index: int | None) -> _Item:
+        """The entry ``name``; ``index`` picks one of several with that name."""
+        if index is None:
+            return self._item(name)
+        if 0 <= index < len(self._items) and self._items[index].entry.name == name:
+            return self._items[index]
+        raise SessionError(f"no device named {name!r} at position {index}")
 
     def _require_editable(self, what: str) -> None:
         if self._frozen:

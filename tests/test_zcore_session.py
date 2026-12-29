@@ -67,9 +67,10 @@ class FakeHost:
         self.calls.append(("disconnect", name))
         self.reports.setdefault(name, []).append(report)
 
-    def freeze(self):
+    def freeze(self, order=()):
         self.calls.append(("freeze",))
         self.frozen = True
+        self.order = order
 
     def update_scan_channels(self, entry):
         self.calls.append(("update_scan_channels", entry.name, entry.scan_channels))
@@ -385,6 +386,48 @@ class ConnectTests(SessionTestCase):
         self.session.connect("a")
         self.host.last_report("a")(DeviceStatus.CONNECTED)
         self.assertEqual(self.statuses(), [("a", "connecting"), ("a", "connected"), ("b", "connecting")])
+
+
+class OrderTests(SessionTestCase):
+    def test_a_connected_device_moves_and_the_host_hears_nothing(self):
+        self.session.replace(config(entry("a"), entry("b"), entry("c")))
+        self.session.connect("a")
+        self.host.last_report("a")(DeviceStatus.CONNECTED)
+        calls = list(self.host.calls)
+        self.events.clear()
+        self.assertEqual(self.session.move("a", 1), 1)
+        self.assertEqual(self.session.names, ("b", "a", "c"))
+        self.assertEqual(self.session.device("a").status, DeviceStatus.CONNECTED)
+        self.assertEqual(self.host.calls, calls)
+        self.assertEqual([type(e) for e in self.events], [DeviceListChanged])
+        self.assertTrue(self.session.dirty)
+
+    def test_a_move_stops_at_the_ends(self):
+        self.session.replace(config(entry("a"), entry("b"), entry("c")))
+        self.assertEqual(self.session.move("a", -1), 0)
+        self.assertFalse(self.session.dirty)
+        self.assertEqual(self.session.move("a", 9), 2)
+        self.assertEqual(self.session.names, ("b", "c", "a"))
+        with self.assertRaisesRegex(SessionError, "no device named 'd'"):
+            self.session.move("d", 1)
+
+    def test_a_bad_entry_with_a_repeated_name_moves_by_its_position(self):
+        self.session.replace(config(entry("a"), entry("a", problem="repeated"), entry("b")))
+        self.assertEqual(self.session.move("a", 1, index=1), 2)
+        self.assertEqual([d.entry.problem for d in self.session.devices()], ["", "", "repeated"])
+
+    def test_the_order_is_saved_and_goes_to_the_host_at_freeze(self):
+        self.session.replace(config(entry("a"), entry("b"), entry("c"), entry("bad", problem="no driver")))
+        self.session.move("c", -2)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "device_config.json"
+            self.session.save(path)
+            loaded = load_device_config(path, DRIVERS)
+        self.assertEqual([d.name for d in loaded.devices], ["c", "a", "b", "bad"])
+        self.session.freeze()
+        self.assertEqual(self.host.order, ("c", "a", "b"))
+        with self.assertRaisesRegex(SessionError, "after Enter ZMeter devices can only be added"):
+            self.session.move("c", 1)
 
 
 class FreezeAndSaveTests(SessionTestCase):

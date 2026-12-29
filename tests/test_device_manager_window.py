@@ -183,6 +183,28 @@ class WindowTestCase(unittest.TestCase):
     def cell(self, name, column):
         return self.window.table.item(self.row(name), column).text()
 
+    def name_box(self, name):
+        return self.window.table.cellWidget(self.row(name), window_module.NAME_COLUMN)
+
+    def type_name(self, name, text, key=QtCore.Qt.Key.Key_Return):
+        """Type ``text`` into the name box of ``name`` and press ``key``
+        (None: only type)."""
+        box = self.name_box(name)
+        box.setFocus()
+        box.selectAll()
+        if text:
+            QtTest.QTest.keyClicks(box, text)
+        else:
+            QtTest.QTest.keyClick(box, QtCore.Qt.Key.Key_Delete)
+        if key is not None:
+            QtTest.QTest.keyClick(box, key)
+        return box
+
+    def names_shown(self):
+        self.row(self.session.names[0])
+        table = self.window.table
+        return [table.cellWidget(row, window_module.NAME_COLUMN).text() for row in range(table.rowCount())]
+
     def address_box(self, name):
         return self.window.table.cellWidget(self.row(name), window_module.ADDRESS_COLUMN)
 
@@ -224,71 +246,111 @@ class ListEditingTests(WindowTestCase):
         self.assertNotIn("demo_device", self.window.addable_drivers)
         self.assertIn("demo_device", self.window.drivers)
 
-    def test_rename_in_the_table_and_a_refused_rename_is_reverted(self):
+    def test_enter_in_the_name_box_renames(self):
         self.make([
             DeviceEntry(name="sim_device_0", driver="sim_device", address="SIM::A"),
             DeviceEntry(name="mock_device_0", driver="mock_device"),
         ])
-        item = self.window.table.item(self.row("sim_device_0"), window_module.NAME_COLUMN)
-        item.setText("lockin")
+        self.type_name("sim_device_0", "lockin")
         self.assertEqual(self.session.names, ("lockin", "mock_device_0"))
-        self.assertTrue(any("will not find the device" in line for line in self.window.log_lines()))
-        item = self.window.table.item(self.row("lockin"), window_module.NAME_COLUMN)
-        item.setText("mock_device_0")
-        self.assertEqual(self.session.names, ("lockin", "mock_device_0"))
-        self.assertEqual(self.cell("lockin", window_module.NAME_COLUMN), "lockin")
+        self.assertEqual(self.names_shown(), ["lockin", "mock_device_0"])
+        lines = self.window.log_lines()
+        self.assertEqual(sum("will not find the device" in line for line in lines), 1)
 
-    def test_a_name_that_is_used_or_not_valid_is_marked_while_typed(self):
+    def test_leaving_the_name_box_renames_and_esc_restores(self):
+        self.make([DeviceEntry(name="sim_device_0", driver="sim_device", address="SIM::A")])
+        box = self.type_name("sim_device_0", "other", QtCore.Qt.Key.Key_Escape)
+        self.assertEqual(box.text(), "sim_device_0")
+        self.address_box("sim_device_0").setFocus()
+        self.assertEqual(self.session.names, ("sim_device_0",))
+        self.assertFalse(self.session.dirty)
+        self.type_name("sim_device_0", "lockin", None)
+        self.assertEqual(self.session.names, ("sim_device_0",))
+        self.address_box("sim_device_0").setFocus()
+        self.assertEqual(self.session.names, ("lockin",))
+
+    def test_a_bad_name_is_red_with_the_reason_and_the_old_name_returns(self):
         self.make([
             DeviceEntry(name="lockin", driver="sim_device", address="SIM::A"),
             DeviceEntry(name="mock_device_0", driver="mock_device"),
         ])
-        table = self.window.table
-        item = table.item(self.row("lockin"), window_module.NAME_COLUMN)
-        self.assertTrue(item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
-        self.assertEqual(item.toolTip(), "Double-click to rename")
-        delegate = table.itemDelegateForColumn(window_module.NAME_COLUMN)
-        editor = delegate.createEditor(table.viewport(), QtWidgets.QStyleOptionViewItem(), table.indexFromItem(item))
         label = self.window.name_problem_label
         for text, problem in (
             ("mock_device_0", "already used"),
             ("2nd", "must start with a letter"),
             ("lock in", "must start with a letter"),
+            ("", "name"),
             ("lockin", ""),
             ("lockin_2", ""),
         ):
-            editor.setText(text)
+            box = self.type_name("lockin", text, None)
             if problem:
                 self.assertIn(problem, label.text(), text)
+                self.assertIn(problem, box.toolTip(), text)
                 self.assertFalse(label.isHidden(), text)
-                self.assertIn(window_module.BAD_NAME_BACKGROUND, editor.styleSheet())
+                self.assertIn("background", box.styleSheet())
+                # Enter does not apply it; it stays to be corrected.
+                QtTest.QTest.keyClick(box, QtCore.Qt.Key.Key_Return)
+                self.assertEqual(box.text(), text)
+                self.assertEqual(self.session.names, ("lockin", "mock_device_0"))
             else:
                 self.assertTrue(label.isHidden(), text)
-                self.assertEqual(editor.styleSheet(), "")
-        editor.setText("2nd")
-        editor.deleteLater()
-        self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents)
-        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
-        self.assertTrue(label.isHidden())  # the mark goes with the editor
+                self.assertEqual(box.styleSheet(), "")
+        box = self.type_name("lockin", "2nd", None)
+        self.address_box("lockin").setFocus()
+        self.assertEqual(box.text(), "lockin")
+        self.assertEqual(box.styleSheet(), "")
+        self.assertTrue(label.isHidden())
+        self.assertEqual(self.session.names, ("lockin", "mock_device_0"))
+
+    def test_a_name_being_typed_survives_an_update_of_its_row(self):
+        self.make([DeviceEntry(name="lockin", driver="sim_device", address="SIM::A")])
+        box = self.type_name("lockin", "lockin_to", None)
+        self.window._refresh_all_choices()  # a Search ended
+        self.assertEqual(box.text(), "lockin_to")
+        QtTest.QTest.keyClicks(box, "p")
+        QtTest.QTest.keyClick(box, QtCore.Qt.Key.Key_Return)
+        self.assertEqual(self.session.names, ("lockin_top",))
 
     def test_a_connected_device_says_how_to_rename_it(self):
         self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
+        self.assertFalse(self.name_box("sim").isReadOnly())
         self.window.toggle_connection("sim")
         self.wait_status("sim", DeviceStatus.CONNECTED)
-        item = self.window.table.item(self.row("sim"), window_module.NAME_COLUMN)
-        self.assertFalse(item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
-        self.assertEqual(item.toolTip(), "Disconnect the device to rename it")
+        box = self.type_name("sim", "other")
+        self.assertTrue(box.isReadOnly())
+        self.assertEqual(box.toolTip(), "Disconnect the device to rename it")
+        self.assertEqual(self.session.names, ("sim",))
 
-    def test_name_and_driver_columns_are_wide_and_identity_is_not_stretched(self):
+    def test_the_columns_share_the_width_until_one_is_dragged(self):
         self.make([DeviceEntry(name="sim", driver="sim_device", address="SIM::A")])
-        header = self.window.table.horizontalHeader()
-        for column, width in window_module.COLUMN_WIDTHS.items():
-            self.assertEqual(self.window.table.columnWidth(column), width)
-            self.assertEqual(header.sectionResizeMode(column), QtWidgets.QHeaderView.ResizeMode.Interactive)
-        self.assertEqual(
-            header.sectionResizeMode(window_module.ADDRESS_COLUMN), QtWidgets.QHeaderView.ResizeMode.Stretch
-        )
-        self.assertGreater(window_module.COLUMN_WIDTHS[window_module.NAME_COLUMN], 150)
+        table = self.window.table
+        header = table.horizontalHeader()
+
+        def widths():
+            return {column: table.columnWidth(column) for column in window_module.COLUMN_SHARES}
+
+        for size in (1700, 2300):
+            self.window.resize(size, 870)
+            self.app.processEvents()
+            found = widths()
+            share = sum(found.values()) / sum(window_module.COLUMN_SHARES.values())
+            for column, part in window_module.COLUMN_SHARES.items():
+                self.assertAlmostEqual(found[column], part * share, delta=3)
+            self.assertEqual(sum(table.columnWidth(c) for c in range(table.columnCount())), table.viewport().width())
+        header.resizeSection(window_module.NAME_COLUMN, 300)  # the operator drags
+        self.window.resize(1800, 870)
+        self.app.processEvents()
+        self.window.add("mock_device")
+        self.app.processEvents()
+        self.assertEqual(table.columnWidth(window_module.NAME_COLUMN), 300)
+
+    def test_the_normal_window_fits_a_small_screen(self):
+        rect = window_module.default_window_rect
+        self.assertEqual(rect(QtCore.QRect(0, 0, 2560, 1392)).size(), QtCore.QSize(1700, 870))
+        small = QtCore.QRect(100, 0, 1280, 680)
+        self.assertEqual(rect(small).size(), QtCore.QSize(1240, 600))
+        self.assertTrue(small.contains(rect(small)))
 
     def test_address_change_while_disconnected_and_locked_while_connected(self):
         self.make([DeviceEntry(name="sim_device_0", driver="sim_device", address="SIM::A")])
@@ -329,10 +391,10 @@ class ListEditingTests(WindowTestCase):
         self.assertEqual(table.item(1, window_module.STATUS_COLUMN).text(), "Build failed")
         self.assertEqual(table.cellWidget(0, window_module.ADDRESS_COLUMN).currentText(), "MOCK::A")
         # The bad row is marked red; the valid one is not.
-        red = QtGui.QColor(window_module.BAD_NAME_BACKGROUND)
-        self.assertEqual(table.item(1, window_module.NAME_COLUMN).background().color(), red)
-        self.assertIn("used by another device", table.item(1, window_module.NAME_COLUMN).toolTip())
-        self.assertNotEqual(table.item(0, window_module.NAME_COLUMN).background().color(), red)
+        good, bad = (table.cellWidget(row, window_module.NAME_COLUMN) for row in (0, 1))
+        self.assertIn("background", bad.styleSheet())
+        self.assertIn("used by another device", bad.toolTip())
+        self.assertEqual((good.text(), good.styleSheet()), ("twin", ""))
         table.cellWidget(1, window_module.ACTIONS_COLUMN).remove_button.click()
         devices = self.session.devices()
         self.assertEqual([(d.name, d.address, d.status) for d in devices],
@@ -356,6 +418,95 @@ class ListEditingTests(WindowTestCase):
         self.app.processEvents()
         self.assertEqual(self.session.device("sim").address, "SIM::A")
         self.assertEqual(box.currentText(), "SIM::A")
+
+
+class OrderTests(WindowTestCase):
+    def make_three(self):
+        self.make([
+            DeviceEntry(name="a", driver="sim_device", address="SIM::A"),
+            DeviceEntry(name="b", driver="mock_device"),
+            DeviceEntry(name="c", driver="mock_device"),
+        ])
+        return self.window.move_up_button, self.window.move_down_button
+
+    def click_row(self, name, column=window_module.DRIVER_COLUMN):
+        """Press the mouse where the operator does, whatever widget is there."""
+        table = self.window.table
+        rect = table.visualRect(table.model().index(self.row(name), column))
+        spot = table.viewport().mapTo(self.window, rect.center())
+        QtTest.QTest.mouseClick(self.window.windowHandle(), QtCore.Qt.MouseButton.LeftButton, pos=spot)
+
+    def selected(self):
+        self.row(self.session.names[0])
+        return [index.row() for index in self.window.table.selectionModel().selectedRows()]
+
+    def test_a_connected_device_moves_with_repeated_clicks(self):
+        up, down = self.make_three()
+        self.assertFalse(up.isEnabled() or down.isEnabled())
+        self.assertEqual(up.toolTip(), window_module.MOVE_NO_SELECTION)
+        self.window.toggle_connection("a")
+        self.wait_status("a", DeviceStatus.CONNECTED)
+        device = self.start.manager.device_instance("a")
+        self.click_row("a")
+        self.assertFalse(up.isEnabled())
+        self.assertIn("first", up.toolTip())
+        down.click()
+        down.click()
+        self.assertEqual(self.session.names, ("b", "c", "a"))
+        self.assertEqual(self.names_shown(), ["b", "c", "a"])
+        self.assertEqual(self.selected(), [2])
+        self.assertFalse(down.isEnabled())
+        self.assertTrue(up.isEnabled())
+        self.assertIs(self.start.manager.device_instance("a"), device)
+        self.assertEqual(self.session.device("a").status, DeviceStatus.CONNECTED)
+        self.assertTrue(self.session.dirty)
+
+    def test_clicks_on_the_boxes_of_a_row_select_it(self):
+        up, _down = self.make_three()
+        self.window.toggle_connection("a")
+        self.wait_status("a", DeviceStatus.CONNECTED)
+        for name, row in (("c", 2), ("a", 0), ("b", 1)):  # a: read-only name, greyed-out address
+            for column in (window_module.NAME_COLUMN, window_module.ADDRESS_COLUMN, window_module.ACTIONS_COLUMN):
+                self.window.table.clearSelection()
+                self.click_row(name, column)
+                self.assertEqual(self.selected(), [row], (name, column))
+        self.assertTrue(up.isEnabled())
+
+    def test_the_selection_follows_the_device(self):
+        up, down = self.make_three()
+        self.click_row("c")
+        self.window.remove_device("a")
+        self.assertEqual(self.selected(), [1])
+        self.window.remove_device("c")
+        self.assertEqual(self.selected(), [])
+        self.assertFalse(up.isEnabled() or down.isEnabled())
+
+    def test_the_main_window_uses_the_order_and_the_buttons_go(self):
+        up, down = self.make_three()
+        self.window.rename("a", "gate")  # rebuilt, so the manager has it last
+        self.app.processEvents()
+        self.click_row("b")
+        down.click()
+        self.assertEqual(self.session.names, ("gate", "c", "b"))
+        self.assertTrue(self.window.enter())
+        saved = load_device_config(self.working, self.start.drivers)
+        self.assertEqual([d.name for d in saved.devices], ["gate", "c", "b"])
+        self.app.processEvents()
+        self.assertTrue(up.isHidden() and down.isHidden())
+        with tempfile.TemporaryDirectory() as data:
+            main = MainWindow(info=ScanInfo, save_path=data, device_manager=self.start.manager,
+                              device_session=self.session, device_config_path=self.working,
+                              device_manager_window=self.window)
+            try:
+                self.assertEqual([b.text() for b in main.open_equipment_buttons], ["gate", "c", "b"])
+                self.assertEqual(list(main.setter_equipment_info)[:3], ["gate", "c", "b"])
+                self.assertEqual(list(main.getter_equipment_info)[:3], ["gate", "c", "b"])
+            finally:
+                main.shutdown_session()
+                main.scanlist.hide()
+                main.hide()
+                main.deleteLater()
+                self.app.processEvents()
 
 
 class ConnectionTests(WindowTestCase):
@@ -546,7 +697,7 @@ class MessageTests(WindowTestCase):
         ])
         window = self.window
         self.assertFalse(window.log.isHidden())  # the message area is always in view
-        window.table.item(self.row("lockin"), window_module.NAME_COLUMN).setText("mock_device_0")
+        self.assertFalse(window.rename("lockin", "mock_device_0"))
         self.assertTrue(self.last_line().endswith(
             "[WARNING] lockin was not renamed: the name 'mock_device_0' is already used."))
         self.assertIsNone(window.add("mock_device", name="lockin"))
@@ -613,7 +764,6 @@ class MessageTests(WindowTestCase):
             {"name": "bad", "driver": "no_such_driver", "address": ""},
         ]}), encoding="utf-8")
         self.assertTrue(self.window.load_path(path))
-        table = self.window.table
 
         # A row that cannot be used: every greyed-out control gives the reason.
         actions = self.actions("bad")
@@ -622,9 +772,8 @@ class MessageTests(WindowTestCase):
             self.assertFalse(control.isEnabled())
             self.assertTrue(control.toolTip().startswith(reason), control.toolTip())
             self.assertIn("Remove it, or fix the file and load it again.", control.toolTip())
-        name_item = table.item(self.row("bad"), window_module.NAME_COLUMN)
-        self.assertFalse(name_item.flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
-        self.assertTrue(name_item.toolTip().startswith(reason))
+        self.assertTrue(self.name_box("bad").isReadOnly())
+        self.assertTrue(self.name_box("bad").toolTip().startswith(reason))
         self.assertTrue(actions.remove_button.isEnabled())
         self.assertEqual(actions.remove_button.toolTip(), "")
 
@@ -1285,6 +1434,7 @@ class StartTests(unittest.TestCase):
         seen = {}
 
         def action(window, start):
+            seen["maximized"] = window.isMaximized()
             window.add("sim_device", address="SIM::A")
             window.enter()
             seen["frozen"] = start.session.frozen
@@ -1293,6 +1443,7 @@ class StartTests(unittest.TestCase):
         code, start, saved = self.run_start(config, action)
         self.assertEqual(code, 0)
         self.assertTrue(seen["frozen"])
+        self.assertTrue(seen["maximized"])
         self.assertEqual([d["name"] for d in saved["devices"]], ["m", "sim_device_0"])  # saved on Enter
         self.assertTrue(start.manager.teardown_report.succeeded)
 
