@@ -381,7 +381,11 @@ class PanelReconnectTests(HostTestCase):
         adapter = self.manager._records[name].adapter
         with mock.patch.object(adapter, "force_stop", side_effect=RuntimeError("stop failed on purpose")):
             self.assertFalse(self.manager.force_stop_for_scan((name,)).succeeded)
-        time.sleep(0.002)  # what follows is later than the lock on any clock
+        # What follows must be later than the lock. On Windows the clock moves
+        # in steps of about 16 ms before Python 3.13.
+        locked_at = self.manager._records[name].locked_at
+        while time.monotonic() <= locked_at:
+            time.sleep(0.002)
         return self.manager.device_instance(name)
 
     def assert_locked(self, name):
