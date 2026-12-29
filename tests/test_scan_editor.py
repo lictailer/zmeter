@@ -282,7 +282,7 @@ class ScanEditorTests(unittest.TestCase):
 
     def test_system_export_is_read(self):
         main_window = fake_main_window()
-        main_window.getter_equipment_info["andor_0"] = ["spectrum", "image"]
+        main_window.channels.readout_channels()["andor_0"] = ["spectrum", "image"]
         main_window.array_catalog = _ArrayCatalog()
         text = system_export.export_markdown(
             system_export.system_info(main_window), {}, [], '# Lab\n```json\n{"not": 1}\n```'
@@ -306,20 +306,18 @@ class ScanEditorTests(unittest.TestCase):
             self.assertSame(linear, widget.info)
             for _edit in range(8):
                 name = source.choice(["start", "end", "mid", "span", "step", "points"])
-                value = source.randint(2, 300) if name == "points" else round(source.uniform(-3, 3), 3)
-                if name == "step":
-                    # A step ZMeter can use: not 0 and in the sweep's direction.
-                    value = round(abs(value) + 0.01, 3) * (1 if widget.info["span"] >= 0 else -1)
-                    if round(widget.info["span"] / value + 1) < 2:
-                        continue  # one point left: ZMeter divides by zero, the editor keeps step 0
+                value = source.randint(1, 300) if name == "points" else round(source.uniform(-3, 3), 3)
                 result = self.zm(
                     "(function (error) { return [error, linear]; })(ZM.editLinear(linear, name, text))",
                     linear=linear, name=name, text=str(value),
                 )
-                self.assertIsNone(result[0])
                 linear = result[1]
+                refusals = []
+                widget.sig_message.connect(refusals.append)
                 getattr(widget, f"{name}_le").setText(str(value))
                 getattr(widget, f"{name}_le").editingFinished.emit()
+                widget.sig_message.disconnect(refusals.append)
+                self.assertEqual(bool(result[0]), bool(refusals), f"{name}={value}")
                 self.assertSame(linear, widget.info, f"{name}={value}")
             widget.deleteLater()
 
@@ -327,7 +325,7 @@ class ScanEditorTests(unittest.TestCase):
         linear = self.zm("ZM.newLinear(0, 1, 11)")
         for name, text in (
             ("start", "abc"), ("start", ""), ("start", "0x10"), ("points", "0"), ("points", "2.5"),
-            ("step", "0"), ("step", "-0.1"),
+            ("step", "0"), ("step", "5"),
         ):
             with self.subTest(name=name, text=text):
                 error, after = self.zm(

@@ -374,8 +374,7 @@ var ZM = (function () {
   }
 
   // core/individual_setter.py LinearSetting. Returns a message and changes
-  // nothing when the text cannot be used. ZMeter divides by zero when start,
-  // end or span is edited on a one-point sweep; here the step stays 0.
+  // nothing when the text cannot be used. A one-point sweep has step 0.
   function editLinear(linear, field, text) {
     const value = parseNumber(text);
     if (value === null) return "\"" + String(text).trim() + "\" is not a number";
@@ -393,8 +392,10 @@ var ZM = (function () {
       if (field === "span") restep();
     } else if (field === "step") {
       if (value === 0) return "the step cannot be 0";
-      const points = roundHalfEven(next.span / value + 1);
-      if (points < 1) return "the step has the wrong sign for this start and end";
+      if (next.span === 0) return "the step cannot be set while start and end are equal";
+      // The sign of the step follows start and end, so only its size counts.
+      const points = roundHalfEven(Math.abs(next.span / value) + 1);
+      if (!(points >= 2)) return "the step does not fit between start and end";
       if (points > 10000000) return "this step gives too many points";
       next.points = points;
       restep();
