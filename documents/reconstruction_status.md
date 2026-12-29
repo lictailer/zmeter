@@ -7,7 +7,8 @@ The behavior-preserving reconstruction is implemented. It was merged into
 The active architecture now uses a validated Excel device configuration, a lazy driver registry,
 manager-owned devices and shared runtimes, transactional catalogs, the flat
 `devices/` namespace, and the Main Window System Log. The mock-only runtime
-add, disconnect and remove was removed in v2 phase 2 (ADR 005).
+add, disconnect and remove was removed in v2 phase 2 (ADR 005); since phase 2
+PR 17 a device can be added after Enter ZMeter while ZMeter is idle.
 
 The default start is the Device Manager with `config/device_config.json`
 (phase 2 PR 8, ADR 005). The root `device_config.xlsx` workbook is the old

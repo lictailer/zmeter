@@ -12,17 +12,20 @@ The checked-in startup path is:
 start_zmeter.py
   -> QApplication
   -> RuntimeServices (lazy VisaRuntime + KinesisRuntime)
-  -> validated Excel configuration + reviewed lazy DriverRegistry
-  -> DeviceManager
-  -> MainWindow
-       -> device discovery and command router
+  -> Session (device list, statuses, channels) + Device Manager window
+       -> DeviceManager (device instances, lifecycle) through ManagerSessionHost
+       -> SessionChannels, after Enter ZMeter
+            -> ChannelService -> SafetyGate -> providers (Runner, legacy, system, virtual)
+            -> channel catalog (one immutable snapshot)
+  -> MainWindow (shows the catalog, opens windows, log)
+       -> CatalogView, DeviceCommandRouter
        -> ScanList
             -> LiveQueueModel
             -> Scan
-                 -> ScanLogic
+                 -> ScanLogic -> ChannelService
 ```
 
-- `start_zmeter.py` is a thin entry point. By default it opens the Device Manager with the JSON device config `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)): the Session builds each device through the reviewed registry on one manager, nothing connects by itself, and Enter ZMeter fixes the list and builds `MainWindow` from the same devices. For `--profile <file>.xlsx` it runs the old workbook start (kept for one stable tag): it selects an Excel workbook, validates it against the reviewed registry, creates one manager, and supplies the fixed initial output paths plus the manager snapshot to `MainWindow`. It contains no device imports, addresses, serials, or channel lists. The checked-in `device_config.xlsx` is the old start's workbook and the first start's import source.
+- `start_zmeter.py` is a thin entry point. By default it opens the Device Manager with the JSON device config `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)): the Session builds each device through the reviewed registry on one manager, nothing connects by itself, and Enter ZMeter builds `MainWindow` from the same devices. After that devices are only added, while ZMeter is idle. For `--profile <file>.xlsx` it runs the old workbook start (kept for one stable tag): it selects an Excel workbook, validates it against the reviewed registry, creates one manager, and supplies the fixed initial output paths plus the manager snapshot to `MainWindow`. It contains no device imports, addresses, serials, or channel lists. The checked-in `device_config.xlsx` is the old start's workbook and the first start's import source.
 - `DeviceManager` is the single owner of enabled device instances and ordered lifecycle records. Profile loading, runtime transaction acknowledgement, and final QWidget close/delete run on its UI-owner thread; slow runtime connect/disconnect/stop/terminate work runs on dedicated lifecycle workers. Startup load is transactional, and final shutdown aggregates failures without releasing shared runtimes under a device that failed to terminate.
 - The startup/profile boundary owns one `RuntimeServices` provider. Enabled
   VISA devices receive `provider.visa`; K10CR1 and BBD30X receive
@@ -35,9 +38,9 @@ start_zmeter.py
   runtime remain retained until the vendor call actually returns. A failed or
   timed-out listing shows one sentence under the button. Kinesis
   validation, `clr`, DLL loading, and device connections remain explicit.
-- `MainWindow` turns an ordered manager snapshot into one immutable `DeviceCatalogSnapshot`. The device list is fixed once the profile loads (ADR 005); the catalog is rebuilt only for artificial-channel and Shift Compensation edits, after a side-effect-free idle/reference preflight. Callable maps, display choices, scan/manual menus, artificial-channel choices, active range-limit view, device buttons, and router catalog are reconciled as one UI-thread transaction. A consumer failure restores the preceding snapshot.
+- `SessionChannels` (`zcore/channels/session_channels.py`, held by the Session; [ADR 006](decisions/006-channel-layer-and-safety-gate.md) section 10) owns the `ChannelService`, the `SafetyGate`, the artificial channel pair, Shift Compensation, the scan ranges and the channel catalog, one immutable `DeviceCatalogSnapshot`. The catalog is replaced as a whole when the artificial channel names, a Shift Compensation mapping, the "Use in scans" ticks or the device list change, after a side-effect-free idle and reference check. The scan and manual menus, artificial-channel choices, device buttons and router follow through `CatalogView` (`core/catalog_view.py`) as one UI-thread transaction; when one of them fails, all go back to the preceding snapshot. `MainWindow` holds no channel maps of its own. The old workbook start has no Session, so its main window makes its own `SessionChannels`.
 - Catalog replacement is allowed only while scan and queue work, deferred output finalization, and queue UI completion are idle. References from executable available/queued/manual/current work, the live queue model, artificial-channel mappings, and device-owned state block removal. Active Shift Compensation mappings do not block: a mapping whose raw channel leaves the catalog is deactivated with a note, while queued work that uses its `compensated_*` channel still blocks as a normal reference. Completed Past items and the available template remain diagnostic references but do not block; definitions are never silently rewritten.
-- There is no runtime add, disconnect, or remove (deleted in v2 phase 2, ADR 005). Shutdown admission is serialized with scan, queue, whole-router-request, individual device-call, and reviewed device-busy reservations. One outer queue activity lease covers the complete run, including queued manual setters; those setters do not acquire a nested manual lease. Every record shares the one catalog generation, so callables bound before the final teardown are refused after it. The final teardown runs inside the UI seal that `MainWindow` installs with `DeviceManager.set_shutdown_hooks`.
+- After Enter ZMeter a device can be added while ZMeter is idle (`Session.add`: build, scan ranges, catalog; a device that cannot be built or published is not kept). There is no runtime remove or rename (ADR 005). Shutdown admission is serialized with scan, queue, whole-router-request, individual device-call, and reviewed device-busy reservations. One outer queue activity lease covers the complete run, including queued manual setters; those setters do not acquire a nested manual lease. Every record shares the one catalog generation, so callables bound before the final teardown are refused after it. The final teardown runs inside the UI seal that `MainWindow` installs with `DeviceManager.set_shutdown_hooks`.
 - `ScanList` owns available, queued, manual, and completed widgets. `LiveQueueModel` is the authoritative stable-ID state for pending/current queue entries; the queue worker consumes it sequentially and exposes stop-now, stop-after-current and stop-on-failure behavior (a failed item closes the run unless "Stop on failure" is unticked; see [scan_engine.md](scan_engine.md#queue)).
 - `Scan` owns one scan editor/window, plot widgets, run log, persistence UI, its `ScanLogic` worker, and one bounded scan-boundary worker. Its explicit `preparing`, `running`, and `finalizing` states keep restart, queue advancement, and shutdown serialized through device restore and output persistence.
 - `ScanLogic` owns scan traversal, per-level data arrays, grouped scan I/O, timing, pause/stop checkpoints, progress, autosave triggers, and an immutable terminal result. It never calls device-widget lifecycle or final persistence methods directly. Since phase 2 PR 12 it reaches devices only through the channel service it is given (`ScanLogic(channels=...)`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)); it holds no main window (`tests/test_layering.py`, rule 6).
@@ -45,7 +48,7 @@ start_zmeter.py
 ## Application system log
 
 The bottom of the Main Window contains a session-only System Log for concise
-application-level startup, profile, catalog, runtime-device mutation,
+application-level startup, profile, catalog, added devices,
 scan-range-configuration, lifecycle, and shutdown events. Entries use local
 timestamps plus `INFO`, `WARNING`, or `ERROR`, auto-scroll, and retain at most
 500 in-memory lines. Enabled-device startup results are shown in workbook order;
@@ -95,17 +98,17 @@ Taking the next entry or atomically closing an empty active run occurs under the
 
 ## Device discovery and command routing
 
-`MainWindow` discovers callable methods on each registered device's `.logic` object:
+`discover_logic_channels()` (`core/device_management/channel_info.py`) finds the callable methods on each device's `.logic` object:
 
 - `get_<channel>()`: no positional arguments;
 - `set_<channel>(value)`: exactly one positional argument;
 - variadic signatures are rejected.
 
-Workbook channel filters may reduce the exposed channels. Full scan channel names are `<device_label>_<channel>`; matching uses the exact registered label prefix, so labels may contain underscores.
+The "Use in scans" ticks (or the workbook channel filters) may reduce the exposed channels. Full scan channel names are `<device_label>_<channel>`; a name is matched against the device list and the longest device name wins, so labels may contain underscores.
 
 Catalog snapshots are detached read-only views. Repeated publication must not retain a removed device's bound callables, duplicate buttons/actions/signals, or mutate an older snapshot. Unknown names in a workbook allowlist continue to be silently skipped, but an already stored unknown channel still counts as a reference to its exact device label when removal is considered.
 
-For cross-device operations, use the injected `DeviceCommandRouter`/`DeviceCommandClient`. The router publishes readable/writable catalogs and routes validated `read`, `write`, and `list_catalog` requests through `MainWindow`. One manager session lease spans catalog lookup, validation, device execution, and response construction, so the final teardown cannot start in the middle of a request. Device modules must not import or reach into one another directly.
+For cross-device operations, use the injected `DeviceCommandRouter`/`DeviceCommandClient`. The router publishes readable/writable catalogs and routes validated `read`, `write`, and `list_catalog` requests to the channel service. One manager session lease spans catalog lookup, validation, device execution, and response construction, so the final teardown cannot start in the middle of a request. Device modules must not import or reach into one another directly.
 
 ## Scan and data flow
 
@@ -117,11 +120,11 @@ Array getters (spectra, frames) are declared by devices in `ARRAY_GETTERS`; `Mai
 
 ## v2 (transition)
 
-New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. No phase has switched its default yet: these packages run only when a workbook enables a declarative device, except `zui/device_log.py`, the device-log helper the current panels share. See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
+New code of the v2 transition lives in `zcore/` (no Qt, no hardware dependencies; file formats in `zcore/data/`) and `zui/`, with import rules enforced by `tests/test_layering.py`. Phase 2 made them part of every start: the Session and the Device Manager window ([ADR 005](decisions/005-device-setup-and-json-config.md)), and the channel layer with the safety gate ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)). See [ADR 003](decisions/003-v2-architecture.md) and [naming.md](naming.md); the sections above describe the current architecture.
 
 ### Device layer
 
-Phase 1 added the declarative device layer ([ADR 004](decisions/004-declarative-device-sdk.md)). Its only device is `sim_device`; the device contract is in [device_contract.md](device_contract.md#declarative-devices-v2).
+Phase 1 added the declarative device layer ([ADR 004](decisions/004-declarative-device-sdk.md)). Its devices are `sim_device` and `keithley2450`; the device contract is in [device_contract.md](device_contract.md#declarative-devices-v2).
 
 ```text
 devices/<device>/        Device subclass (declarations) + driver_class (hardware calls)
@@ -140,13 +143,29 @@ devices/<device>/        Device subclass (declarations) + driver_class (hardware
 - `zui/bridge/` lets the old core use a declarative device unchanged: a generated logic class with `get_`/`set_` methods, `ARRAY_GETTERS`, and `SNAPSHOT_GETTERS`; `BridgeWidget`, an `AutoPanel` with the old-style lifecycle methods; and `declarative_registration`, which builds the registry entry and imports the device lazily. It is an ADR 003 transition interface, removed at the end of phase 5. It is the only part of `zui` that imports `core`.
 - `devices/sim_device/` is registered as `sim_device` and shares its simulator with `mockDevice` (also an ADR 003 transition interface).
 
-Device limits of declarative devices are enforced in the Runner; scan limits are unchanged. See [hardware_safety.md](hardware_safety.md#ranges-units-and-configuration).
+Device limits of declarative devices are checked by the safety gate and again in the Runner; scan limits are checked by the gate. See [hardware_safety.md](hardware_safety.md#ranges-units-and-configuration).
+
+### Channel layer
+
+Phase 2 put one channel service between everything that writes or reads a scan channel and the devices ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)):
+
+```text
+ScanLogic, queue manual set, command router, artificial channel window, panels
+  -> zcore.channels.service.ChannelService     value record, grouped I/O, audit log
+       -> zcore.safety.SafetyGate              finite value, device limit, scan range
+       -> providers: RunnerProvider (declarative devices), LegacyProvider (old-style devices),
+          SystemDevice ("default"), VirtualProvider (artificial_channel, compensated_*)
+```
+
+- Every write returns a `WriteResult` (written, skipped, refused with a reason, incomplete, aborted) and names its source (scan, queue, router, window, panel).
+- A virtual channel writes its physical channels through the service again, so their limits apply.
+- Panels of old-style devices still write to their device logic directly.
 
 ## Extension and coupling rules
 
 - Add instruments as device packages behind the device contract; do not add vendor calls to `core/`.
-- Keep addresses, serials, and enabled-device lists in the configuration workbook; keep output paths and lab-specific limits at their existing UI/configuration boundaries.
-- Keep scan runtime independent of individual device imports; it addresses discovered channels through `MainWindow`.
+- Keep addresses, serials, and the device list in the device config; keep output paths and lab-specific limits at their existing UI/configuration boundaries.
+- Keep scan runtime independent of individual device imports; it addresses channels through the channel service.
 - Use the shared router for cross-device reads/writes.
 - Preserve lifecycle coherence across widget, logic, hardware, scan start/stop, force stop, and shutdown.
 - Preserve scan ordering, signal payloads, persistence, and plotting consumers together when changing their contracts.
@@ -158,7 +177,8 @@ Device limits of declarative devices are enforced in the Runner; scan limits are
 | --- | --- | --- |
 | Startup devices, labels, addresses, or filters | `config/device_config.json` edited in the Device Manager (or the old start's workbook), plus a reviewed registry entry when needed | README, environment, safety |
 | Launcher behavior (Device Manager start, old workbook start) | `start_zmeter.py`, `core/device_management/device_manager_start.py` | configuration validation and shutdown tests |
-| App ownership, discovery, routing, shutdown | `core/mainWindow.py`, `core/device_command_router.py` | device contract, safety |
+| Channels, catalog, limits, virtual channels | `zcore/channels/`, `zcore/safety.py`, `core/catalog_view.py`, `core/device_management/channel_host.py` | ADR 006, safety, recorded write order tests |
+| App windows, routing, shutdown | `core/mainWindow.py`, `core/device_command_router.py` | device contract, safety |
 | Queue behavior | `core/scanlist.py`, `core/queue_model.py` | scan lifecycle and shutdown |
 | Scan UI, plots, save/load | `core/scan.py`, plot/level widgets | scan engine, data format |
 | Traversal, timing, grouped I/O | `core/scan_logic.py` | scan tests and safety |
