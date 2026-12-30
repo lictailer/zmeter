@@ -18,7 +18,7 @@ if "win32com" not in sys.modules:
 
 from PyQt6 import QtWidgets
 
-from core.artificial_channel_2d_main import ArtificialChannel2D
+from core.artificial_linear_page import ArtificialLinearPage
 from core.artificial_channel_logic import ArtificialChannelLogic
 from zcore.channels.artificial import ArtificialChannelPair
 from zcore.channels.providers import HISTORY
@@ -394,7 +394,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
     def test_target_and_current_labels_update_independently(self):
         logic = make_logic(lambda _value, _channel: None)
-        widget = ArtificialChannel2D(
+        widget = ArtificialLinearPage(
             logic,
             {"device_x": ["output"], "device_y": ["output"]},
         )
@@ -409,12 +409,12 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
                 }
             )
 
-            self.assertEqual(widget.ACx_value_label.text(), "0.500000")
-            self.assertEqual(widget.ACy_value_label.text(), "-0.250000")
-            self.assertEqual(widget.ACx_currentvalue_label.text(), "0.100000")
-            self.assertEqual(widget.ACy_currentvalue_label.text(), "-0.050000")
-            self.assertEqual(widget.OCx_value_label.text(), "0.100000")
-            self.assertEqual(widget.OCy_value_label.text(), "-0.050000")
+            self.assertEqual(widget.target_labels[0].text(), "0.500000")
+            self.assertEqual(widget.target_labels[1].text(), "-0.250000")
+            self.assertEqual(widget.now_labels[0].text(), "0.100000")
+            self.assertEqual(widget.now_labels[1].text(), "-0.050000")
+            self.assertEqual(widget.now_labels[2].text(), "0.100000")
+            self.assertEqual(widget.now_labels[3].text(), "-0.050000")
         finally:
             widget.close()
 
@@ -427,7 +427,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
             readback=lambda output, source, fresh=False: values[output],
             default_readback=lambda output: {"gate_V": HISTORY, "daq_AO0": "daq_AO0"}.get(output, ""),
         )
-        widget = ArtificialChannel2D(
+        widget = ArtificialLinearPage(
             ArtificialChannelLogic(pair),
             {"gate": ["V"], "daq": ["AO0", "AO1"]},
             getter_equipment_info={"gate": ["V", "I"], "daq": ["AO0"], "artificial_channel": ["n"]},
@@ -451,14 +451,14 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
             self.assertTrue(widget._on_set_config_clicked())
             self.assertEqual(writes, [])
-            self.assertEqual(widget.ACx_currentvalue_label.text(), "0.750000")
-            self.assertEqual(widget.ACy_currentvalue_label.text(), "0.250000")
+            self.assertEqual(widget.now_labels[0].text(), "0.750000")
+            self.assertEqual(widget.now_labels[1].text(), "0.250000")
             self.assertEqual(
                 widget.logic.to_config()["readbacks"], {"x": HISTORY, "y": "daq_AO0"}
             )
             values["daq_AO0"] = 0.5
             widget.readvalue_pushButton.click()
-            self.assertEqual(widget.ACx_currentvalue_label.text(), "1.000000")
+            self.assertEqual(widget.now_labels[0].text(), "1.000000")
             self.assertEqual(writes, [])
 
             widget.refresh_readback_choices({"daq": ["AI0"]}, set())
@@ -486,10 +486,10 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
         logic.RAMP_INTER_STEP_DELAY_S = 0.02
         # The two outputs were set to 0 before, so the move has steps.
         logic.set_artificial_channel_values(0.0, 0.0)
-        widget = ArtificialChannel2D(logic, {"device_x": ["output"], "device_y": ["output"]})
+        widget = ArtificialLinearPage(logic, {"device_x": ["output"], "device_y": ["output"]})
         try:
             text = widget.setvalue_pushButton.text()
-            widget.ACx_setvalue_doubleSpinBox.setValue(1.5)
+            widget.new_boxes[0].setValue(1.5)
             widget.setvalue_pushButton.click()
             self.assertEqual(widget.setvalue_pushButton.text(), "Stop")
             self.assertTrue(reached.wait(5))
@@ -507,7 +507,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
         def write(_value, _channel):
             raise OSError("VI_ERROR_TMO")
 
-        widget = ArtificialChannel2D(
+        widget = ArtificialLinearPage(
             make_logic(write), {"device_x": ["output"], "device_y": ["output"]}
         )
         try:
@@ -520,7 +520,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
     def test_standard_log_reports_ready_state_and_limit_skip(self):
         logic = make_logic(lambda _value, _channel: None)
-        widget = ArtificialChannel2D(
+        widget = ArtificialLinearPage(
             logic,
             {"device_x": ["output"], "device_y": ["output"]},
         )

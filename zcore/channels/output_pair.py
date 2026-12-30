@@ -13,6 +13,12 @@ how its scan channels map to the two outputs and back:
 * ``_steps(target, outputs)``: the small steps for outputs that do not ramp
   together.
 
+Every type has a ``center``: the values of the two outputs where its lengths
+are 0. An autoposition run can set it (``take_center``; ADR 006, section 17).
+A new center moves nothing, the next write uses it. The values set last stay
+valid then, so a scan can set one channel outside the run and sweep another
+one inside.
+
 ``artificial_provider`` publishes the scan channels to the channel service. The
 outputs are written through the context of the write (``VirtualContext``), so
 those writes pass the same checks as any other write.
@@ -34,11 +40,12 @@ Qt-free.
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -72,6 +79,14 @@ class ArtificialStateChanged:
     state: dict
 
 
+@dataclass(frozen=True)
+class ArtificialCenterChanged:
+    """A write or an autoposition run set another center, in the units of the
+    outputs. (Set Config announces a new configuration instead.)"""
+
+    center: tuple[float, float]
+
+
 class OutputPairChannel:
     """See the module docstring.
 
@@ -82,6 +97,8 @@ class OutputPairChannel:
     ``SessionChannels``; without them an original channel is its own readback.
     ``ramp_together(targets, should_stop=, on_step=)`` is that of
     ``ChannelService``; without it every move is made in small steps.
+    ``center_devices(channel)`` names the autoposition devices that set the
+    center of ``channel``.
 
     One move runs at a time; another write waits for it. ``moving`` tells that
     one runs, ``stop()`` ends it.
@@ -93,13 +110,12 @@ class OutputPairChannel:
     # Scan channels that change where the movers lead without moving. The
     # count of refused points before a scan leaves a sweep of them out.
     settings_channels: tuple[str, ...] = ()
-    # Channels of devices whose writes in the same scan point come first.
-    waits_for: tuple[str, ...] = ()
     _SHARED_STATE_ATTRIBUTES = (
         "original_channels",
         "artificial_channels",
         "original_channel_limits",
         "original_channel_readbacks",
+        "center",
         "_commanded_artificial_values",
         "_scan_target_artificial_values",
         "_commanded_is_reading",
@@ -120,6 +136,7 @@ class OutputPairChannel:
         output_mark: Callable[[str], object] | None = None,
         default_readback: Callable[[str], str] | None = None,
         ramp_together: Callable[..., list | None] | None = None,
+        center_devices: Callable[["OutputPairChannel"], tuple[str, ...]] | None = None,
     ):
         self.events = EventBus()
         self._write_channel = write_channel
@@ -128,6 +145,7 @@ class OutputPairChannel:
         self._output_mark_cb = output_mark or (lambda _output: None)
         self._default_readback_cb = default_readback or (lambda output: output)
         self._ramp_together_cb = ramp_together
+        self._center_devices_cb = center_devices or (lambda _channel: ())
         self._should_abort_ramp_cb = should_abort_ramp
         self._resolve_device_label_cb = resolve_device_label
         self._move_lock = threading.RLock()
@@ -139,6 +157,8 @@ class OutputPairChannel:
         self.artificial_channels: tuple[str, ...] = ()
         self.original_channel_limits: dict[str, tuple[float, float]] = {}
         self.original_channel_readbacks: dict[str, str] = {}
+        self.center = (0.0, 0.0)
+        self._centers_used: list[dict] = []
         self.state: dict[str, Any] = {}
 
     # --- what a type defines ------------------------------------------------
@@ -146,11 +166,6 @@ class OutputPairChannel:
     @property
     def movers(self) -> tuple[str, ...]:
         return self.artificial_channels
-
-    @property
-    def previewable(self) -> bool:
-        """``preview`` can tell where a scan will lead."""
-        return True
 
     def _to_outputs(self, values: dict[str, float]) -> tuple[float, float]:
         raise NotImplementedError
@@ -168,16 +183,13 @@ class OutputPairChannel:
         limits, and the steps only bring them back."""
         raise NotImplementedError
 
-    def _prepare_move(self) -> str:
-        """Called before every write of a mover; a reason refuses it."""
-        return ""
-
-    def _keeps_targets(self) -> bool:
-        """The commanded values stay although something else moved an output."""
-        return False
-
     def _arrived(self, target: dict[str, float]) -> None:
-        """The outputs reached ``target``."""
+        """The outputs reached ``target``; called before that state is
+        published."""
+        used = self._centers_used
+        if not used or (used[-1]["x"], used[-1]["y"]) != self.center:
+            since = datetime.now().isoformat(timespec="seconds")
+            used.append({**dict(zip("xy", self.center)), "since": since})
 
     def _state_details(self) -> dict[str, Any]:
         """What ``state`` has besides the movers and the outputs."""
@@ -193,8 +205,69 @@ class OutputPairChannel:
         raise NotImplementedError
 
     def record(self) -> dict[str, Any]:
-        """What the file of a scan that starts now keeps of this channel."""
-        return self.to_config()
+        """What the file of a scan that starts now keeps of this channel:
+        ``to_config`` and ``centers_used``, which this object fills while the
+        scan runs with each center a move used, in order."""
+        self._centers_used = []
+        return {**self.to_config(), "centers_used": self._centers_used}
+
+    def draft(self, config: dict[str, Any]) -> "OutputPairChannel":
+        """A channel of this type with ``config`` that reaches no output: the
+        window shows settings with it that are not applied yet. Raises
+        ``ValueError`` when they cannot work."""
+        channel = type(self)(lambda _value, _name: None, lambda _name: math.nan)
+        channel.apply_config(config)
+        return channel
+
+    def outputs_at(self, values: dict[str, float]) -> tuple[float, float]:
+        """Where ``values`` (``{mover: value}``) put the two outputs."""
+        return self._to_outputs(values)
+
+    def values_at(self, outputs: tuple[float, float]) -> dict[str, float]:
+        """``{mover: value}`` with the outputs at ``outputs``."""
+        return self._from_outputs(outputs)
+
+    def allows(self, outputs: tuple[float, float]) -> bool:
+        """``outputs`` are inside the two limits."""
+        return self._is_original_coordinate_within_limits(*outputs)
+
+    # --- the center -----------------------------------------------------------
+
+    @property
+    def center_devices(self) -> tuple[str, ...]:
+        """The autoposition devices that set this center after each run."""
+        return tuple(self._center_devices_cb(self))
+
+    def place_center(self, center: tuple[float, float]) -> None:
+        """Another center; everything else of the map stays. Nothing moves."""
+        self.center = center
+
+    def prepare_center_run(self) -> None:
+        """An autoposition run that will set the center is about to move the
+        outputs. The values set last count after it, except when something
+        else moved an output already."""
+        with self._one_move():
+            marks = self._output_marks()
+            if marks != self._settled_marks:
+                self._take_as_commanded(None, marks)
+
+    def take_center(self, point: Mapping[str, float], device: str) -> None:
+        """The run of ``device`` ended with the outputs at ``point``
+        (``{output: value}``), which is the center from now on."""
+        with self._one_move():
+            center = tuple(float(point[name]) for name in self.original_channels)
+            self.place_center(center)
+            self._drop_shared_reading()
+            marks = self._output_marks()
+            if self._commanded_is_reading or None in self._commanded_artificial_values.values():
+                self._take_as_commanded(center, marks)
+            else:
+                self._present_outputs, self._settled_marks = center, marks
+            self.state = self._make_state(self._from_outputs(center), center)
+        self.events.publish(ArtificialCenterChanged(center))
+        self.events.publish(ArtificialStateChanged(self.state))
+        placed = ", ".join(f"{name}={value:.6g}" for name, value in zip(self.original_channels, center))
+        self._emit_log("INFO", f"{self._LOG} {device} set the center to {placed}.")
 
     # --- configuration ------------------------------------------------------
 
@@ -332,13 +405,14 @@ class OutputPairChannel:
             self._commanded_is_reading = False
             self._present_outputs = step_outputs
             self._settled_marks = self._output_marks(ctx)
+            if index == len(steps) - 1:
+                self._arrived(target)
             self.state = self._make_state(values, step_outputs)
             last_state = dict(self.state)
             self.events.publish(ArtificialStateChanged(self.state))
             if index < len(steps) - 1:
                 time.sleep(self.RAMP_INTER_STEP_DELAY_S)
 
-        self._arrived(target)
         self._sync_scan_target_to_commanded()
         if not is_scan_write:
             self._log_applied(target, outputs)
@@ -434,11 +508,6 @@ class OutputPairChannel:
     def _set_channel(self, channel_name, value, is_scan_write, ctx) -> dict[str, Any]:
         if channel_name not in self.movers:
             raise KeyError(f"Unknown channel '{channel_name}'. Channels that move: {self.movers}.")
-        reason = self._prepare_move()
-        if reason:
-            if is_scan_write:  # a later write of the scan may complete it
-                self._scan_target_artificial_values[channel_name] = value
-            return self._refuse(reason)
         self._find_present_values(ctx)
         known = self._scan_target_artificial_values if is_scan_write else self._commanded_artificial_values
         target = {**known, channel_name: value}
@@ -457,9 +526,6 @@ class OutputPairChannel:
     def move(self, target: dict[str, float]) -> dict[str, Any]:
         """Set every mover at once (the Set button of the window)."""
         with self._one_move():
-            reason = self._prepare_move()
-            if reason:
-                return self._refuse(reason)
             return self._move_to({name: float(target[name]) for name in self.movers}, False, None)
 
     def _refuse(self, reason: str) -> dict[str, Any]:
@@ -587,10 +653,6 @@ class OutputPairChannel:
         They stay None when a readback is unknown."""
         known = None not in self._commanded_artificial_values.values()
         if known and self._output_marks(ctx) == self._settled_marks:
-            return
-        if known and self._keeps_targets():
-            self._present_outputs = self._read_original_channels(ctx)
-            self._settled_marks = self._output_marks(ctx)
             return
         if known:
             self._emit_log(
@@ -734,10 +796,11 @@ class ArtificialChannel:
     def depends_on(self) -> tuple[str, ...]:
         originals = self._pair.original_channels
         readbacks = (self._pair.readback_of(name) for name in originals)
+        # An autoposition run in the same scan point comes first. (Only the
+        # device part of the name counts.)
+        finders = (f"{device}_position" for device in self._pair.center_devices)
         return tuple(
-            dict.fromkeys(
-                (*originals, *(r for r in readbacks if r and r != HISTORY), *self._pair.waits_for)
-            )
+            dict.fromkeys((*originals, *(r for r in readbacks if r and r != HISTORY), *finders))
         )
 
     def read(self, ctx: VirtualContext) -> float:
@@ -774,8 +837,9 @@ def artificial_provider(channels: Callable[[], list]) -> VirtualProvider:
         groups=lambda: [
             CoupledGroup(
                 tuple(channel.movers),
-                channel.preview if channel.previewable else None,
+                channel.preview,
                 tuple(channel.settings_channels),
+                tuple(channel.center_devices),
             )
             for channel in channels()
         ],

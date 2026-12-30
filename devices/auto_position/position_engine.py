@@ -156,6 +156,9 @@ class PositionSettings:
     registration: RegistrationSettings = field(default_factory=RegistrationSettings)
     point: tuple[float, float] = (0.0, 0.0)
     directory: str = ""
+    # After each run the point becomes the center of this artificial channel.
+    update_center: bool = False
+    center_channel: str = ""
 
     def validate(self):
         self.map.validate()
@@ -163,13 +166,20 @@ class PositionSettings:
         self.map.point(self.point)
         if not isinstance(self.directory, str):
             raise ValueError("Results directory must be text")
+        if type(self.update_center) is not bool or not isinstance(self.center_channel, str):
+            raise ValueError("The center setting must be a tick and the name of an artificial channel")
+        if self.update_center and not self.center_channel:
+            raise ValueError("Choose the artificial channel whose center is updated, or untick it")
 
     def to_dict(self):
         return {"schema_version": 1, **asdict(self)}
 
     @classmethod
     def from_dict(cls, data):
-        if data.get("schema_version") != 1 or set(data) != {"schema_version", "map", "registration", "point", "directory"}:
+        # Setups saved before phase 2 U8 have no center setting.
+        center = {key: data[key] for key in ("update_center", "center_channel") if key in data}
+        if data.get("schema_version") != 1 or set(data) - set(center) != {
+                "schema_version", "map", "registration", "point", "directory"}:
             raise ValueError("Auto-position setup schema 1 is required")
         registration = dict(data["registration"])
         # Setups saved before this patch store absolute max_shift_x/y limits.
@@ -177,7 +187,7 @@ class PositionSettings:
         registration.pop("max_shift_x", None)
         registration.pop("max_shift_y", None)
         result = cls(MapSettings.from_dict(data["map"]), RegistrationSettings(**registration),
-                     tuple(data["point"]), data["directory"])
+                     tuple(data["point"]), data["directory"], **center)
         result.validate()
         return result
 

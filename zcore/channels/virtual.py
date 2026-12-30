@@ -149,12 +149,14 @@ class CoupledGroup:
     """Channels ``names`` of one device that form one point together (an
     artificial channel). ``preview(targets)``, or None, tells which targets the
     group would refuse and where they put its original channels
-    (``zcore/channels/skip_count.py``); a sweep of one of ``settings`` changes
-    that, so ``preview`` says nothing then."""
+    (``zcore/channels/skip_count.py``). A scan that writes one of ``settings``,
+    or a channel of one of ``devices``, changes that, so ``preview`` says
+    nothing about it."""
 
     names: tuple[str, ...]
     preview: Callable | None = None
     settings: tuple[str, ...] = ()
+    devices: tuple[str, ...] = ()
 
 
 class VirtualProvider:
@@ -201,10 +203,10 @@ class VirtualProvider:
     def coupled_groups(self) -> tuple[frozenset[ChannelId], ...]:
         return tuple(self._ids(group.names) for group in self._groups() if len(group.names) > 1)
 
-    def coupled_previews(self) -> tuple[tuple[frozenset[ChannelId], Callable | None, frozenset[ChannelId]], ...]:
-        """``(channels, preview, settings)`` of each coupled group."""
+    def coupled_previews(self) -> tuple[tuple, ...]:
+        """``(channels, preview, settings, devices)`` of each coupled group."""
         return tuple(
-            (self._ids(group.names), group.preview, self._ids(group.settings))
+            (self._ids(group.names), group.preview, self._ids(group.settings), frozenset(group.devices))
             for group in self._groups()
             if len(group.names) > 1
         )

@@ -1,5 +1,5 @@
-"""The polar artificial channel (phase 2 U5): lines through a center, by hand
-or from an autoposition device. No hardware."""
+"""The polar artificial channel (phase 2 U5): lines through a center. The
+center from autoposition: ``tests/test_artificial_center.py``. No hardware."""
 
 import json
 import math
@@ -24,35 +24,9 @@ ALONG, ACROSS, ANGLE = (f"artificial_channel_{name}" for name in ("along", "acro
 CENTER_X, CENTER_Y = "artificial_channel_center_x", "artificial_channel_center_y"
 
 
-class FakeAutoPosition(FakeDevice):
-    """Each ``position`` write moves the two outputs to the next of ``finds``."""
-
-    def __init__(self, devices, finds=(), outputs=("a_A", "b_A")):
-        super().__init__(controls=("position",), readouts=("x", "y"))
-        self.devices, self.finds, self.outputs, self.point = devices, list(finds), outputs, None
-
-    def discover(self):
-        return {"position": self.run_once}, {
-            "x": lambda: self.point[0],
-            "y": lambda: self.point[1],
-        }
-
-    def run_once(self, _value):
-        self.point = self.finds.pop(0)
-        for output, value in zip(self.outputs, self.point):
-            self.devices[output[0]].values["A"] = value
-
-    def center_outputs(self):
-        return self.outputs
-
-    def center_point(self):
-        return self.point
-
-
 class PolarCase(unittest.TestCase):
     def setUp(self):
         self.devices = {name: FakeDevice() for name in ("a", "b", "c")}
-        self.finder = self.devices["autopos"] = FakeAutoPosition(self.devices)
         self.host = FakeChannelHost(self.devices)
         self.channels = SessionChannels(self.host)
         self.addCleanup(self.channels.close)
@@ -62,11 +36,10 @@ class PolarCase(unittest.TestCase):
         self.polar.RAMP_INTER_STEP_DELAY_S = 0.0
         self.configure()
 
-    def configure(self, limits=(-10.0, 10.0), outputs=("a_A", "b_A"), follow="", offset=(0.0, 0.0), **rest):
+    def configure(self, limits=(-10.0, 10.0), outputs=("a_A", "b_A"), **rest):
         config = {
             "original_channels": dict(zip("xy", outputs)),
             "original_channel_limits": {"x": list(limits), "y": list(limits)},
-            "follow": {"device": follow, "offset": dict(zip("xy", offset))},
             **rest,
         }
         self.channels.change_artificial(lambda: self.polar.apply_config(config))
@@ -102,15 +75,14 @@ class PositionTests(PolarCase):
         self.place(2.0, 1.0, 30.0)
         self.assert_outputs(math.sqrt(3.0) - 0.5, 1.0 + math.sqrt(3.0) / 2)
 
-    def test_micrometers_with_a_different_scale_on_each_axis(self):
-        self.configure(um_per_volt={"x": 10.0, "y": -4.0}, center={"x": 1.0, "y": 0.0})
-        self.place(20.0, 8.0, 0.0)
-        self.assertEqual(self.outputs(), (3.0, -2.0))
-        self.place(20.0, 8.0, 40.0)
+    def test_lengths_are_in_the_units_of_the_outputs(self):
+        self.configure(center={"x": 1.0, "y": 0.0})
+        self.place(2.0, 0.8, 40.0)
         read = self.channels.service.read
-        self.assertAlmostEqual(read(ALONG), 20.0)
-        self.assertAlmostEqual(read(ACROSS), 8.0)
+        self.assertAlmostEqual(read(ALONG), 2.0)
+        self.assertAlmostEqual(read(ACROSS), 0.8)
         self.assertEqual(read(ANGLE), 40.0)
+        self.assertAlmostEqual(math.dist(self.outputs(), (1.0, 0.0)), math.hypot(2.0, 0.8))
 
     def test_a_single_write_keeps_the_others(self):
         self.devices["a"].values["A"], self.devices["b"].values["A"] = 1.0, 0.5
@@ -158,24 +130,8 @@ class PositionTests(PolarCase):
 
 
 class ConfigTests(PolarCase):
-    def compensate(self, source, target):
-        logic = self.channels.compensation
-        mapping = logic.add_mapping()
-        logic.set_points(mapping.mapping_id, [0.0, 1.0, 2.0], [0.0, 0.0, 0.0])
-        logic.update_mapping(
-            mapping.mapping_id, source_set=source, source_read=source, target_set=target, target_read=target
-        )
-        logic.fit(mapping.mapping_id, model="polynomial", options={"degree": 1})
-        self.channels.change_compensation(lambda: logic.activate(mapping.mapping_id))
-
     def test_round_trip(self):
-        self.configure(
-            angle=12.5,
-            um_per_volt={"x": 10.0, "y": 12.0},
-            follow="autopos",
-            offset=(0.1, -0.2),
-            channels={"along": "L"},
-        )
+        self.configure(angle=12.5, center={"x": 0.1, "y": -0.2}, channels={"along": "L"})
         saved = json.loads(json.dumps(self.polar.to_config()))
         self.assertEqual(saved["type"], "polar")
         self.assertEqual(self.polar.artificial_channels, ("L", "across", "angle", "center_x", "center_y"))
@@ -186,78 +142,11 @@ class ConfigTests(PolarCase):
     def test_refused_settings(self):
         for settings, text in (
             ({"outputs": ("a_A", "a_A")}, "must be different"),
-            ({"um_per_volt": {"x": 10.0, "y": None}}, "both"),
-            ({"um_per_volt": {"x": 0.0, "y": 1.0}}, "cannot be 0"),
             ({"channels": {"along": "across"}}, "must be different"),
             ({"center": {"x": math.nan}}, "finite"),
-            ({"follow": "a"}, "no such autoposition device"),
         ):
             with self.subTest(settings), self.assertRaisesRegex(ValueError, text):
                 self.configure(**settings)
-
-    def test_following_needs_the_same_two_outputs(self):
-        with self.assertRaisesRegex(ValueError, "must drive the same two outputs"):
-            self.configure(outputs=("a_A", "c_A"), follow="autopos")
-        with self.assertRaisesRegex(ValueError, "must drive the same two outputs"):
-            self.configure(outputs=("b_A", "a_A"), follow="autopos")  # x and y swapped
-        self.configure(follow="autopos")
-
-    def test_following_needs_a_readback_for_both_outputs(self):
-        with mock.patch.object(self.polar, "default_readback", return_value=""):
-            with self.assertRaisesRegex(ValueError, "choose a readback for both"):
-                self.configure(follow="autopos")
-        self.configure(follow="autopos")
-
-    def test_with_shift_compensation_both_use_the_compensated_targets(self):
-        self.compensate("c_A", "a_A")
-        with self.assertRaisesRegex(ValueError, "Use compensated_target_a_A as the output here and in 'autopos'"):
-            self.configure(follow="autopos")
-        with self.assertRaisesRegex(ValueError, "must drive the same two outputs"):
-            self.configure(outputs=("compensated_target_a_A", "b_A"), follow="autopos")
-        self.finder.outputs = ("compensated_target_a_A", "b_A")
-        self.configure(outputs=("compensated_target_a_A", "b_A"), follow="autopos")
-
-
-class FollowTests(PolarCase):
-    def setUp(self):
-        super().setUp()
-        self.configure(follow="autopos", offset=(0.5, 0.0))
-
-    def test_no_center_before_the_first_run(self):
-        result = self.write(ALONG, 1.0)
-        self.assertTrue(result.refused)
-        self.assertIn("found no center yet", result.reason)
-        self.assertTrue(math.isnan(self.channels.service.read(CENTER_X)))
-
-    def test_the_center_is_the_last_point_plus_the_offset(self):
-        self.finder.finds = [(1.0, 2.0), (3.0, 2.0)]
-        self.finder.run_once(1)
-        self.polar.move({"along": 1.0, "across": 0.0, "angle": 90.0})
-        self.assert_outputs(1.5, 3.0)
-        self.finder.run_once(1)
-        self.assertEqual(self.outputs(), (3.0, 2.0))
-        self.write(ALONG, 1.0)
-        self.assert_outputs(3.5, 3.0)
-        self.assertEqual(self.channels.service.read(CENTER_X), 3.5)
-
-    def test_the_record_has_the_followed_center(self):
-        record = self.polar.record()
-        self.assertEqual(record["center"], {"x": None, "y": None})
-        self.finder.point = (1.0, 2.0)
-        self.assertEqual(self.polar.record()["center"], {"x": 1.5, "y": 2.0})
-
-    def test_the_center_cannot_be_written(self):
-        self.finder.point = (0.0, 0.0)
-        result = self.write(CENTER_X, 1.0)
-        self.assertTrue(result.refused)
-        self.assertIn("follows 'autopos'", result.reason)
-
-    def test_the_device_got_other_outputs_meanwhile(self):
-        self.finder.point = (0.0, 0.0)
-        self.finder.outputs = ("c_A", "b_A")
-        result = self.write(ALONG, 1.0)
-        self.assertTrue(result.refused)
-        self.assertIn("same two outputs", result.reason)
 
 
 class ScanTests(PolarCase):
@@ -271,31 +160,6 @@ class ScanTests(PolarCase):
         logic.run()
         self.assertEqual(errors, [])
         return logic.level_data_arrays[0]
-
-    def test_three_lines_that_follow_the_center(self):
-        """across outside, an autoposition run before each line, along inside.
-        The run moves the outputs; across stays what the scan set."""
-        self.configure(follow="autopos", angle=90.0)
-        self.finder.finds = [(1.0, 0.0), (2.0, 0.0), (3.0, 1.0)]
-        record, _shared = self.channels.artificial_in_scan([ALONG, ACROSS], [ALONG, ACROSS])
-        x, y = self.scan(
-            level([ALONG], [[-1.0, 0.0, 1.0]], ["a_A", "b_A"]),
-            level(["autopos_position"], [[1.0]]),
-            level([ACROSS], [[-0.5, 0.0, 0.5]]),
-        ).reshape(2, 3, 3)
-        self.assertEqual(x.tolist(), [[1.5] * 3, [2.0] * 3, [2.5] * 3])
-        self.assertEqual(y.tolist(), [[-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [0.0, 1.0, 2.0]])
-        used = [(center["x"], center["y"]) for center in record[0]["centers_used"]]
-        self.assertEqual(used, [(1.0, 0.0), (2.0, 0.0), (3.0, 1.0)])
-
-    def test_a_run_in_the_same_scan_point_comes_first(self):
-        self.configure(follow="autopos")
-        self.finder.finds = [(1.0, 0.0), (2.0, 0.0)]
-        x, y = self.scan(
-            level([ALONG, ACROSS, "autopos_position"], [[0.0, 1.0], [0.25, 0.25], [1.0, 1.0]], ["a_A", "b_A"])
-        ).reshape(2, 2)
-        self.assertEqual(x.tolist(), [1.0, 3.0])
-        self.assertEqual(y.tolist(), [0.25, 0.25])
 
     def test_a_point_outside_the_limits_is_nan(self):
         self.configure(limits=(-1.0, 1.0))
@@ -348,39 +212,53 @@ class WindowTests(PolarCase):
 
     def test_set_config(self):
         page = self.page
-        page.follow_combo.setCurrentIndex(page.follow_combo.findData("autopos"))
-        self.assertFalse(page.center_boxes[0].isEnabled())
-        page.offset_boxes[1].setValue(0.25)
-        page.scale_edits[0].setText("10")
-        page.scale_edits[1].setText("12.5")
+        page.center_boxes[1].setValue(0.25)
         page.angle_box.setValue(30.0)
         page.name_edits["along"].setText("L")
+        self.assertIn("press Set Config", page.message_label.text())
+        self.assertEqual(self.polar.angle, 0.0)
         page.setconfig_pushButton.click()
         config = self.polar.to_config()
-        self.assertEqual(config["follow"], {"device": "autopos", "offset": {"x": 0.0, "y": 0.25}})
-        self.assertEqual(config["um_per_volt"], {"x": 10.0, "y": 12.5})
+        self.assertEqual(config["center"], {"x": 0.0, "y": 0.25})
         self.assertEqual((config["angle"], config["channels"]["along"]), (30.0, "L"))
-        self.assertEqual(page.name_labels[0].text(), "L (um)")
-        self.assertEqual(page.set_boxes["angle"].value(), 30.0)
+        self.assertEqual(page.name_labels[0].text(), "L")
+        self.assertEqual(page.new_boxes[2].value(), 30.0)
+        self.assertEqual(page.message_label.text(), "")
 
     def test_a_refusal_is_shown_and_changes_nothing(self):
         before = self.polar.to_config()
-        self.finder.outputs = ("c_A", "b_A")
-        self.page.follow_combo.setCurrentIndex(self.page.follow_combo.findData("autopos"))
+        self.page.name_edits["along"].setText("across")
+        self.page.angle_box.setValue(5.0)
+        self.assertIn("must be different", self.page.message_label.text())
         with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
             self.page.setconfig_pushButton.click()
-        self.assertIn("must drive the same two outputs", warning.call_args.args[2])
+        self.assertIn("must be different", warning.call_args.args[2])
         self.assertEqual(self.polar.to_config(), before)
-        self.assertEqual(self.page.follow_combo.currentData(), "")
+        self.assertEqual(self.page.name_edits["along"].text(), "along")
+
+    def test_a_click_uses_the_new_angle(self):
+        self.page.new_boxes[2].setValue(90.0)
+        self.page.plot.sig_clicked.emit(1.0, 3.0)
+        values = [box.value() for box in self.page.new_boxes]
+        for found, wanted in zip(values, (3.0, -1.0, 90.0)):
+            self.assertAlmostEqual(found, wanted)
+
+    def test_a_scan_that_turns_the_line_turns_it_in_the_window(self):
+        self.write(ALONG, 1.0)
+        self.write(ANGLE, 90.0)
+        self.app.processEvents()
+        self.assertEqual(self.page.angle_box.value(), 90.0)
+        self.assertEqual(self.page.message_label.text(), "")
+        self.assertEqual(self.page.new_boxes[2].value(), 90.0)
 
     def test_set_and_read(self):
-        self.page.set_boxes["along"].setValue(2.0)
+        self.page.new_boxes[0].setValue(2.0)
         self.page.setvalue_pushButton.click()
         self.page._move_thread.join()
         self.app.processEvents()
         self.assertEqual(self.outputs(), (2.0, 0.0))
         self.page.readvalue_pushButton.click()
-        self.assertEqual(self.page.state_labels[0].text(), "2.000000")
+        self.assertEqual(self.page.now_labels[0].text(), "2.000000")
 
     def test_a_file_of_another_type_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

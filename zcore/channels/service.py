@@ -660,7 +660,7 @@ class ChannelService:
         """
 
         settings = {
-            channel.full for _names, _preview, found in self.coupled_previews() for channel in found
+            channel.full for _names, _preview, found, _devices in self.coupled_previews() for channel in found
         }
 
         def run(items):
@@ -785,9 +785,8 @@ class ChannelService:
         )
 
     def coupled_previews(self):
-        """``(channels, preview, settings)`` of each coupled group; ``preview``
-        is None when it cannot tell before a scan which targets it would
-        refuse."""
+        """``(channels, preview, settings, devices)`` of each coupled group, see
+        ``CoupledGroup``."""
         return tuple(
             found for provider in self._virtual_providers() for found in provider.coupled_previews()
         )

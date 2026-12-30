@@ -29,7 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
-from core.artificial_channel_2d_main import ArtificialChannel2D
+from core.artificial_linear_page import ArtificialLinearPage
 from core.artificial_channel_logic import ArtificialChannelLogic
 from zcore.channels.artificial import ArtificialChannelPair
 from core.channel_check import catalog_names, find_unresolved, level_problems
@@ -205,7 +205,7 @@ class PresetTests(unittest.TestCase):
                 original_channel_x_limits=(-5.0, 5.0),
                 original_channel_y_limits=(-5.0, 5.0),
             ))
-            window = ArtificialChannel2D(logic, setters)
+            window = ArtificialLinearPage(logic, setters)
             self.addCleanup(window.deleteLater)
             path = str(LAB_TEST / "artificial_nE.json")
             with mock.patch.object(

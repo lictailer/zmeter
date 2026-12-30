@@ -44,6 +44,21 @@ class FakeRouter:
         for ref, access in ((geometry.x, "writable"), (geometry.y, "writable"), (geometry.signal, "readable")):
             self.catalog.setdefault(ref.device, {"writable": [], "readable": []})[access].append(ref.channel)
         self.on_write = self.on_read = None
+        self.centers, self.center_error = [], ""
+
+    def artificial_names(self):
+        return ("Linear", "Polar")
+
+    def check_center(self, name, outputs):
+        if self.center_error:
+            raise ValueError(self.center_error)
+
+    def prepare_center(self, name, outputs):
+        self.check_center(name, outputs)
+        self.centers.append(("prepare", name, outputs, len(self.writes)))
+
+    def set_center(self, name, point, device):
+        self.centers.append(("set", name, point, device))
 
     def write_refusal(self, device, channel, value):
         low, high = self.limits.get((device, channel), (-math.inf, math.inf))
@@ -78,6 +93,13 @@ class RegistrationTests(unittest.TestCase):
         np.testing.assert_array_equal(restored.image, ref.image)
         self.assertFalse(restored.image.flags.writeable)
         self.assertEqual(restored.point, ref.point)
+        ticked = replace(settings, update_center=True, center_channel="Linear")
+        self.assertEqual(PositionSettings.from_dict(json.loads(json.dumps(ticked.to_dict()))), ticked)
+        old = ticked.to_dict()  # saved before the center setting
+        del old["update_center"], old["center_channel"]
+        self.assertEqual(PositionSettings.from_dict(json.loads(json.dumps(old))), settings)
+        with self.assertRaisesRegex(ValueError, "Choose the artificial channel"):
+            replace(settings, update_center=True).validate()
         for bad in (replace(settings.map, x=settings.map.y), replace(settings.map, x_min=1, x_max=0)):
             with self.assertRaises(ValueError): bad.validate()
         for percent in (0, 50, float("nan")):
@@ -272,15 +294,72 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(router.writes, [])
             self.assertEqual(path.read_text(), "existing data")
 
-    def test_a_new_reference_clears_the_point_a_polar_channel_follows(self):
+    def test_a_new_reference_clears_the_commanded_point(self):
         with tempfile.TemporaryDirectory() as directory:
             logic, _router = self.make_logic(directory)
             logic.acquire_reference()
             logic.set_position(1)
-            self.assertIsNotNone(logic.center_point())
+            self.assertFalse(np.isnan(logic.get_x()))
             logic.acquire_reference()
-            self.assertIsNone(logic.center_point())
             self.assertTrue(np.isnan(logic.get_x()))
+
+    def test_every_run_sets_the_center_of_the_chosen_artificial_channel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logic, router = self.make_logic(directory)
+            runs = []
+            logic.sig_last_run.connect(runs.append)
+            logic.acquire_reference()
+            logic.set_position(1)
+            self.assertEqual((logic.center_target(), router.centers), ("", []))
+            logic.set_center_target(True, "Linear")
+            logic.acquire_reference()  # not a run: the center stays
+            self.assertEqual(router.centers, [])
+            router.shift, before = (2, -3), len(router.writes)
+            logic.set_position(1)
+            outputs = ("nidaq_AO0", "nidaq_AO1")
+            point = dict(zip(outputs, (logic.get_x(), logic.get_y())))
+            self.assertEqual(router.centers, [("prepare", "Linear", outputs, before),
+                                              ("set", "Linear", point, logic.device_label)])
+            self.assertEqual(runs[-1]["center_of"], "Linear")
+            # A rejected match moves to the last good point: that is the center too.
+            router.shift = (0, 15)
+            self.assertEqual(logic.set_position(1), 0)
+            self.assertEqual(router.centers[-1], ("set", "Linear", point, logic.device_label))
+            # A center that cannot be set stops the run before anything moves.
+            router.center_error, before = "Both must move the same two outputs.", len(router.writes)
+            with self.assertRaisesRegex(ValueError, "same two outputs"): logic.set_position(1)
+            self.assertEqual(len(router.writes), before)
+            self.assertEqual(logic.get_status(), -1)
+
+    def test_the_tick_and_the_menu_apply_at_once_and_show_a_problem(self):
+        from devices.auto_position.position_main import AutoPositionMain
+        panel, router = AutoPositionMain(), FakeRouter()
+        self.addCleanup(panel.close)
+        panel.configure_command_router(router)
+        combo = panel.center_combo
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Linear", "Polar"])
+        panel.update_center.setChecked(True)
+        self.assertEqual(panel.logic.center_target(), "Linear")
+        self.assertFalse(panel.position_form.isRowVisible(panel.center_problem))
+        router.center_error = "Both must move the same two outputs."
+        combo.setCurrentIndex(1)
+        combo.activated.emit(1)
+        self.assertEqual(panel.logic.center_target(), "Polar")
+        self.assertEqual(panel.center_problem.text(), router.center_error)
+        self.assertTrue(panel.position_form.isRowVisible(panel.center_problem))
+        router.artificial_names = lambda: ("Linear",)  # the chosen one was deleted
+        panel._offer_centers()
+        self.assertEqual((combo.currentText(), panel.logic.center_target()), ("Polar (not there)", "Polar"))
+        settings = panel.read_settings()
+        self.assertEqual((settings.update_center, settings.center_channel), (True, "Polar"))
+        panel.load_controls(PositionSettings())
+        self.assertFalse(panel.update_center.isChecked())
+        panel.load_controls(settings)
+        self.assertEqual(panel.read_settings(), settings)
+        panel._last_run_changed({"time": "t", "trigger": "scan", "outcome": "complete", "message": None,
+                                 "shift_x": 0.0, "shift_y": 0.0, "correlation": 0.9, "point": (0.001, 0.002),
+                                 "center_of": "Polar", "units": ("V", "V"), "folder": "f", "last_commands": {}})
+        self.assertIn("new center of 'Polar'", panel.last_run_label.text())
 
     def test_rejected_match_falls_back_to_reference_point_then_last_good_point(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -289,7 +368,6 @@ class PositionWorkflowTests(unittest.TestCase):
             logic.sig_last_run.connect(runs.append)
             for name in ("get_x", "get_y", "get_shift_x", "get_correlation", "get_status"):
                 self.assertTrue(np.isnan(getattr(logic, name)()))
-            self.assertIsNone(logic.center_point())
             logic.acquire_reference()
             good_template = router.template.copy()
             g = logic.settings.map
@@ -299,8 +377,6 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual((router.values[g.x], router.values[g.y]), (0, 0))
             self.assertEqual(logic.get_status(), 0)
             self.assertEqual((logic.get_x(), logic.get_y()), (0, 0))
-            self.assertEqual(logic.center_point(), (0, 0))  # what a polar artificial channel follows
-            self.assertEqual(logic.center_outputs(), (f"{g.x.device}_{g.x.channel}", f"{g.y.device}_{g.y.channel}"))
             self.assertTrue(np.isnan(logic.get_shift_x()))
             data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
             self.assertEqual(data["status"], "fallback")
@@ -316,14 +392,12 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(logic.set_position(1), 1)
             good = (logic.get_x(), logic.get_y())
             self.assertAlmostEqual(good[0], -0.006, delta=0.0002)
-            self.assertEqual(logic.center_point(), good)
             self.assertEqual(logic.get_status(), 1)
             self.assertEqual(runs[-1]["outcome"], "complete")
             # 3) A shift beyond 25% of the map is rejected: move to the last good point, not the map corner.
             router.shift = (0, 15)
             self.assertEqual(logic.set_position(1), 0)
             self.assertEqual((router.values[g.x], router.values[g.y]), good)
-            self.assertEqual(logic.center_point(), good)
             self.assertEqual(logic.get_status(), 0)
             data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
             self.assertEqual(data["fallback"]["target_source"], "last_good_point")
@@ -430,6 +504,7 @@ class PositionWorkflowTests(unittest.TestCase):
         self.assertEqual(panel.read_settings(), PositionSettings())
         router = FakeRouter()
         panel.configure_command_router(router)
+        self.assertEqual(panel.logic.settings, PositionSettings())
         for method in ("phase", "intensity", "normalized"):
             panel.method.setCurrentIndex(panel.method.findData(method))
             settings = panel.read_settings()

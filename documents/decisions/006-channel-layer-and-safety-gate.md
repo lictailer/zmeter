@@ -440,33 +440,44 @@ channels and outputs. `ArtificialChannelPair` is the linear type, `PolarChannel`
 (`zcore/channels/polar.py`) the polar one, for linecuts:
 
 - Scan channels `along`, `across`, `angle`, `center_x` and `center_y`. 0
-  degrees points to +x, the angle grows counter-clockwise. `along` and `across`
-  are in micrometers with a scale per volt for each output, else in volts. The
-  center and its offset are in the units of the outputs.
+  degrees points to +x, the angle grows counter-clockwise. The lengths and the
+  center are in the units of the outputs.
 - A write of `along`, `across` or `angle` moves at once. A write of the center
   moves nothing; the next of those writes uses it. In one scan point the center
   is written first, whatever the order of the setters. A center swept on a
   level inside the lines has no effect until the next write of a line channel;
   `centers_used` shows what was used.
-- The center is set by hand or follows a device. A device that can be followed
-  has `center_outputs()` and `center_point()` on its logic (auto_position has).
-  The point is asked for at every move, so a run that fell back to its last
-  good point counts too. Before the first run, and after a new reference until
-  the next run, a write is refused.
-- To follow a device both outputs need a readback, because each run moves them
-  and the next move must start from where they are.
-- Set Config refuses to follow a device that drives other outputs, or the same
-  ones in the other order, and an output that an active Shift Compensation
-  mapping corrects: both must then use the compensated target. The same check
-  runs before every move, because either side can change later.
-- While the center follows a device, `along` and `across` keep the values set
-  last, since every run moves the outputs. A run in the same scan point comes
-  before the channel's own write.
 - An artificial channel can be swept over more than two levels, with levels
   between them that do not write it: `across`, then an autoposition run, then
   `along`.
-- The count before a scan leaves out a polar channel whose center the scan
-  writes or a device gives; the report at the end has its refused points.
+- The count before a scan leaves out an artificial channel whose center the
+  scan moves; the report at the end has its refused points.
+
+### 17. The center of an artificial channel (phase 2 U8)
+
+This replaces the center that follows a device (U5). It holds for both types,
+because a linear channel is swept around a found spot too (reflection scans).
+
+- Every artificial channel has a `center`: the output values where its lengths
+  are 0. For the linear type it follows from the three point pairs, and another
+  center moves the three pairs along. So the pairs always describe the map in
+  use, and older config files load unchanged.
+- Autoposition pushes the center. Its panel has a tick and a menu of the
+  artificial channels. After every run the point the run moved to, corrected or
+  fallback, becomes the center; acquiring a reference does not change it. To
+  put the center beside the feature, choose another measurement point.
+- The router carries it (`artificial_names`, `check_center`, `prepare_center`,
+  `set_center`). A run that cannot set the center (the channel is gone, or the
+  two do not move the same two outputs, compensated on both sides when Shift
+  Compensation corrects one) fails before it moves anything, because data taken
+  around an old center would be wrong without a sign of it.
+- A new center moves nothing; the next write uses it. The values set last stay
+  valid, so `E` set on an outer level holds while each run moves the outputs
+  and `n` is swept inside. A value that was only read, or one that something
+  else changed before the run, is not kept.
+- The logic of the device answers `center_target()` with the name of the
+  artificial channel. From this the channel service knows that in one scan
+  point the run comes before the writes of that channel.
 - The record in the scan file has `centers_used`: each center a move used.
 
 ## Relation to earlier ADRs
