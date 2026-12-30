@@ -1,9 +1,11 @@
 import copy
+import json
 import os
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -16,6 +18,7 @@ from PyQt6 import QtCore, QtWidgets
 from core.scan import (
     Scan,
     _OutputJobResult,
+    _OutputSlide,
     _ScanOutputSnapshot,
     _persist_scan_outputs,
 )
@@ -441,6 +444,49 @@ class ScanBoundaryTests(unittest.TestCase):
         self.assertTrue(
             any(str(written) in message for _level, message in result.messages)
         )
+
+    def _output_snapshot(self, payload, **changes):
+        target = self.output_root / "0000_boundary.json"
+        return _ScanOutputSnapshot(**{
+            "ppt_path": None, "slides": (), "json_path": str(target), "json_payload": payload,
+            "json_name": target.name, "backup_dir": "",
+            "recovery_dir": str(self.output_root / "recovery"), **changes,
+        })
+
+    def test_two_scans_that_end_together_write_two_files(self):
+        barrier = threading.Barrier(2, timeout=10)
+
+        def slow_exists(path, exists=os.path.exists):
+            found = exists(path)
+            if str(path).endswith("0000_boundary.json"):
+                barrier.wait()  # both looked before one wrote
+            return found
+
+        with mock.patch("core.scan.os.path.exists", slow_exists):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(
+                    lambda name: _persist_scan_outputs(self._output_snapshot({"name": name})),
+                    ("first", "second"),
+                ))
+        paths = {result.json_path for result in results}
+        self.assertEqual(len(paths), 2)
+        names = {json.loads(Path(path).read_text(encoding="utf-8"))["name"] for path in paths}
+        self.assertEqual(names, {"first", "second"})
+
+    def test_the_data_file_is_written_before_powerpoint(self):
+        seen = []
+        slide = _OutputSlide(title="0000_boundary.json - Plots", text="", images=())
+        (self.output_root / "0000_boundary.json").write_text("{}", encoding="utf-8")
+
+        def add_slide(**options):
+            written = self.output_root / "0000_boundary_1.json"
+            seen.append((json.loads(written.read_text(encoding="utf-8")), options["slide_title"]))
+
+        with mock.patch("core.scan.add_slide_with_png_bytes", add_slide):
+            _persist_scan_outputs(self._output_snapshot(
+                {"name": "boundary"}, slides=(slide,), ppt_path=str(self.output_root / "log.pptx")
+            ))
+        self.assertEqual(seen, [({"name": "boundary"}, "0000_boundary_1.json - Plots")])
 
     def test_ppt_capture_failure_still_builds_json_recovery_snapshot(self):
         with mock.patch.object(

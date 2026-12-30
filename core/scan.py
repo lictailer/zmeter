@@ -128,8 +128,8 @@ class _ScanJSONEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def _write_json_payload(path, payload):
-    with open(path, "w", encoding="utf-8") as json_file:
+def _write_json_payload(path, payload, mode="w"):
+    with open(path, mode, encoding="utf-8") as json_file:
         # Compact: array getters make the data large, and indentation
         # nearly triples the file size.
         json.dump(payload, json_file, cls=_ScanJSONEncoder, separators=(",", ":"))
@@ -262,35 +262,74 @@ def _write_recovery_payload(snapshot, messages):
         )
 
 
+def _write_new_json(path, payload):
+    """Write ``payload`` to ``path``, or to the first free ``name_1``,
+    ``name_2``, ... Returns the path. Making the file is the check whether
+    the name is free, so two scans that end together never share one."""
+    folder, name = os.path.split(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    name_part, extension = os.path.splitext(name)
+    count = 0
+    while True:
+        candidate = path if not count else os.path.join(folder, f"{name_part}_{count}{extension}")
+        try:
+            _write_json_payload(candidate, payload, mode="x")
+            return candidate
+        except FileExistsError:
+            count += 1
+
+
 def _persist_scan_outputs(snapshot):
     """Persist one immutable completion snapshot without touching Qt widgets."""
     messages = []
     timings = []
     json_path = snapshot.json_path
     resolved_json_name = snapshot.json_name
-    if json_path is not None:
+    # The data first: PowerPoint can take long, or wait for an answer.
+    started = time.perf_counter()
+    json_written = False
+    if json_path is None:
+        messages.append(
+            ("WARNING", "Manual save canceled by user; writing recovery JSON.")
+        )
+        _write_recovery_payload(snapshot, messages)
+    else:
         try:
-            folder, selected_name = os.path.split(json_path)
-            resolved_json_name = selected_name or snapshot.json_name
-            candidate = json_path
-            count = 1
-            while os.path.exists(candidate):
-                name_part, extension = os.path.splitext(resolved_json_name)
-                candidate = os.path.join(
-                    folder, f"{name_part}_{count}{extension}"
-                )
-                count += 1
-            json_path = candidate
-            resolved_json_name = os.path.basename(candidate)
+            json_path = _write_new_json(json_path, snapshot.json_payload)
+            resolved_json_name = os.path.basename(json_path)
+            messages.append(("INFO", f"Manual save succeeded: {json_path}"))
+            json_written = True
         except Exception as exc:
-            json_path = None
             messages.append(
-                (
-                    "ERROR",
-                    "Primary JSON path preparation failed; writing recovery JSON: "
-                    f"{type(exc).__name__}: {exc}",
-                )
+                ("ERROR", f"Manual save failed: {type(exc).__name__}: {exc}")
             )
+            _write_recovery_payload(snapshot, messages)
+    timings.append(("JSON write", time.perf_counter() - started))
+
+    if json_path is not None and json_written:
+        started = time.perf_counter()
+        if os.path.exists("Z:\\"):
+            if snapshot.backup_dir:
+                try:
+                    os.makedirs(snapshot.backup_dir, exist_ok=True)
+                    backup_target = os.path.join(
+                        snapshot.backup_dir, os.path.basename(json_path)
+                    )
+                    shutil.copy2(json_path, backup_target)
+                    messages.append(("INFO", f"JSON backup succeeded: {backup_target}"))
+                except Exception as exc:
+                    messages.append(
+                        (
+                            "WARNING",
+                            f"JSON backup failed: {type(exc).__name__}: {exc}",
+                        )
+                    )
+            else:
+                messages.append(("WARNING", "JSON backup skipped: backup path is empty."))
+        else:
+            messages.append(("WARNING", "JSON backup skipped: drive Z: not found."))
+        timings.append(("JSON backup copy", time.perf_counter() - started))
 
     if snapshot.ppt_path:
         ppt_written = False
@@ -354,52 +393,6 @@ def _persist_scan_outputs(snapshot):
         else:
             messages.append(("WARNING", "PPT backup skipped: drive Z: not found."))
         timings.append(("PPT backup copy", time.perf_counter() - started))
-
-    started = time.perf_counter()
-    json_written = False
-    if json_path is None:
-        messages.append(
-            ("WARNING", "Manual save canceled by user; writing recovery JSON.")
-        )
-        _write_recovery_payload(snapshot, messages)
-    else:
-        try:
-            json_folder = os.path.dirname(json_path)
-            if json_folder:
-                os.makedirs(json_folder, exist_ok=True)
-            _write_json_payload(json_path, snapshot.json_payload)
-            messages.append(("INFO", f"Manual save succeeded: {json_path}"))
-            json_written = True
-        except Exception as exc:
-            messages.append(
-                ("ERROR", f"Manual save failed: {type(exc).__name__}: {exc}")
-            )
-            _write_recovery_payload(snapshot, messages)
-    timings.append(("JSON write", time.perf_counter() - started))
-
-    if json_path is not None and json_written:
-        started = time.perf_counter()
-        if os.path.exists("Z:\\"):
-            if snapshot.backup_dir:
-                try:
-                    os.makedirs(snapshot.backup_dir, exist_ok=True)
-                    backup_target = os.path.join(
-                        snapshot.backup_dir, os.path.basename(json_path)
-                    )
-                    shutil.copy2(json_path, backup_target)
-                    messages.append(("INFO", f"JSON backup succeeded: {backup_target}"))
-                except Exception as exc:
-                    messages.append(
-                        (
-                            "WARNING",
-                            f"JSON backup failed: {type(exc).__name__}: {exc}",
-                        )
-                    )
-            else:
-                messages.append(("WARNING", "JSON backup skipped: backup path is empty."))
-        else:
-            messages.append(("WARNING", "JSON backup skipped: drive Z: not found."))
-        timings.append(("JSON backup copy", time.perf_counter() - started))
 
     return _OutputJobResult(
         tuple(messages),
