@@ -21,7 +21,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6 import QtWidgets
 
 from core.array_getters import ArrayInfo
-from core.brakets import Brakets
 from core.channel_check import catalog_names, find_unresolved, level_problems
 from core.queue_files import read_queue
 from core.scan import Scan, read_scan_file
@@ -153,16 +152,6 @@ class BuildPlanTests(unittest.TestCase):
     def test_export_json_block_is_read_past_other_json_blocks(self):
         self.assertEqual(self.system["format"], "zmeter_system")
         self.assertIn("Keithley_bg_V", self.system["setter_channels"]["Keithley_bg"])
-
-    def test_setting_array_matches_zmeter_brakets(self):
-        destinations = {"A": [1.0, 2.0, 3.0], "B": [10.0], "C": [5.0, 6.0]}
-        for method in ("", "A,B,C", "A+B,C", "A+C,B", "a + b , c"):
-            with self.subTest(method=method):
-                expected = Brakets(
-                    method, destinations, personalized_input=bool(method)
-                ).output
-                actual = np.array(build_plan.setting_array(method.replace(" ", ""), destinations))
-                np.testing.assert_array_equal(actual, expected)
 
     def test_one_scan_writes_a_setting_file_that_loads_like_save_setting(self):
         plan = {"items": [nlh_scan()]}
@@ -358,7 +347,7 @@ class BuildPlanTests(unittest.TestCase):
         levels = payload["levels"]
         self.assertEqual(len(levels), 4)
         self.assertEqual(levels["level0"]["fixed_axis"]["name"], "column")
-        self.assertEqual(len(levels["level0"]["setting_array"][0]), 6)
+        self.assertEqual(len(levels["level0"]["setters"]["setter0"]["explicit_setting"]), 6)
         self.assertEqual(levels["level1"]["fixed_axis"]["name"], "row")
         self.assertEqual(levels["level1"]["getters"], ["none"])
         self.assertEqual(levels["level2"]["getters"], ["none"])

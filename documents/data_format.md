@@ -10,7 +10,7 @@ The top-level fields are:
 
 | Field | Type/meaning |
 | --- | --- |
-| `format_version` | Integer scan JSON format version, currently `2`; written first. A file without it is read as version 1. See [Format version and software](#format-version-and-software) |
+| `format_version` | Integer scan JSON format version; written first: `2` in a file with the whole scan dictionary, `3` in a recipe (scan setting files and the scans of a saved queue), which leaves out what ZMeter calculates; see [Scan setting files](#scan-setting-files). A file without it is read as version 1. See [Format version and software](#format-version-and-software) |
 | `software` | Which ZMeter code wrote the file; written second. See [Format version and software](#format-version-and-software) |
 | `name` | String scan name |
 | `levels` | Mapping of contiguous `level0` ... `levelN` objects |
@@ -38,7 +38,7 @@ Every scan JSON that ZMeter writes starts with `format_version` and
 manual **Save** file and its recovery copy, `autosave.json`, scan setting
 files, and the scan files of a saved queue (`queue.json` keeps its own
 `format`/`version`). `core/scan_file_info.py` adds both fields when the file
-is written; the scan's in-memory `info` does not get them. A loaded file
+is written (`stamp_scan_payload`, or `stamp_recipe` for a recipe); the scan's in-memory `info` does not get them. A loaded file
 that is saved again gets the current values, because the new file describes
 the run and code that wrote it.
 
@@ -58,17 +58,21 @@ Versions:
 | `format_version` | Files |
 | --- | --- |
 | absent (read as 1) | Written before v1.0-beta.5; also v1.0-beta.5 files written from a scan window that had not run a scan (for example a setting file of a new scan) |
-| `2` | v1.0-beta.5 files written from a scan window that had run a scan or loaded a version 2 file: setup capture put the field into the scan's `info` at run start, next to its `setup` and `questionnaire` keys. Every scan file written since `software` was added, stamped at write time |
+| `2` | v1.0-beta.5 files written from a scan window that had run a scan or loaded a version 2 file: setup capture put the field into the scan's `info` at run start, next to its `setup` and `questionnaire` keys. Every scan file written since `software` was added, stamped at write time; since version 3 no longer the scan setting files and the scans of a saved queue |
+| `3` | Recipes since phase 2 U7: scan setting files, the scans of a saved queue, and the output of the scan planner skill and the offline scan editor. Finished data files, `autosave.json` and recovery copies stay at `2` |
 
 Versions 1 and 2 have the same keys apart from the optional setup-capture
-keys, so readers treat them alike.
+keys, so readers treat them alike. Version 3 has fewer keys; see
+[Scan setting files](#scan-setting-files). Version 4 is reserved for the key
+renames of phase 4 ([naming.md](naming.md)).
 
 Reading: a file without `format_version` is version 1. A file whose
 `format_version` is newer than this ZMeter supports, or is not a positive
-integer, is refused on load with a message; nothing is guessed. No such file
-exists yet.
+integer, is refused on load with a message; nothing is guessed. A ZMeter from
+before version 3 therefore refuses a new recipe, and still opens every data
+file.
 
-Version rule: bump `SCAN_FORMAT_VERSION` when a persisted key is added with
+Version rule: bump `SCAN_FORMAT_VERSION` or `RECIPE_FORMAT_VERSION` when a persisted key is added with
 a new meaning, renamed or removed, or when the meaning of an existing value
 changes. Readers keep accepting every older version. Adding an optional key
 that older readers can ignore does not need a bump.
@@ -156,11 +160,19 @@ Load requires a JSON object. It defaults missing `comments` and `scan_log`, norm
 
 A file whose `data` is missing or empty loads as a scan setting: `data` becomes `{}`, the log reports `Loaded scan setting`, and the file is not treated as this scan's saved data file, so questionnaire answers are never written next to it.
 
-Current compatibility is therefore limited: old files missing `comments`, `scan_log`, or `plots_per_page` are tolerated, files without `format_version` are read as version 1, and files with a newer `format_version` are refused; a migration layer between format versions does not exist yet (versions 1 and 2 need none).
+Current compatibility is therefore limited: old files missing `comments`, `scan_log`, or `plots_per_page` are tolerated, files without `format_version` are read as version 1, and files with a newer `format_version` are refused; versions 1 and 2 need no migration, and `core/scan_recipe.py` completes a recipe (version 3) to the same dictionary when it is read.
 
 ## Scan setting files
 
-**Save setting** in the scan window (below **Load**) writes the current scan configuration without measurement data. The file uses the scan JSON schema above with `data` set to `{}` and `scan_log` set to `[]`. The previous run's `setup` snapshots are left out, and questionnaire answers are dropped; `questionnaire` is kept only as `{"enabled": true, "record": null}` when the questionnaire is switched on. The in-memory scan is not changed.
+**Save setting** in the scan window (below **Load**) writes the current scan configuration without measurement data. The file is a recipe (`format_version` 3): the scan JSON schema above without the values that ZMeter calculates again on load. Left out are
+
+- of a linear sweep: `linear_setting.destinations`, `linear_setting.span`, the setter's `destinations` copy and its unused `explicit_setting`; `start`, `end`, `step`, `mid` and `points` stay;
+- of an explicit list: `linear_setting.destinations`, `linear_setting.span` and the `destinations` copy; the full list stays in `explicit_setting`;
+- the level's `setting_array`, and the empty `data` and `scan_log`.
+
+`explicit` is written as `true` or `false`. When a file without data is read, of any version, ZMeter puts these values back (`core/scan_recipe.py`), so the points are identical to those before saving. In a file edited by hand the values of a linear sweep can disagree (`step`, `mid`, `span` or the list of points, compared to about one part in a million): start, end and points are used, and the message line and the log of the scan window name the setter and the values that did not fit. A saved queue reports the same in the log of the scan list.
+
+The previous run's `setup` snapshots are left out, and questionnaire answers are dropped; `questionnaire` is kept only as `{"enabled": true, "record": null}` when the questionnaire is switched on. The in-memory scan is not changed.
 
 The save dialog opens in the data folder with `scan_setting_<scan-name>.json` as the default name. There is no serial, so setting files never affect serial discovery. The write is atomic (temporary file, then replace); overwriting an existing setting file is confirmed by the dialog. No backup copy, recovery JSON, or `.setup.json` sidecar is written, and a canceled dialog writes nothing.
 

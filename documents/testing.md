@@ -371,6 +371,12 @@ unknown cases from fake files, the stamp order, legacy files without the
 fields, and refusal of a newer version. The persistence, boundary, setting-file
 and queue-file suites check that each writer stamps its file.
 
+`tests.test_scan_recipe` covers the smaller recipes (`format_version` 3): the
+points of every lab test recipe and of three recipes written before the change
+(`tests/fixtures/recipes_before_format_3/`) are identical after Load and Save
+setting, sweeps whose values disagree are corrected and named, and a finished
+data file keeps its keys and lists.
+
 They cover nested scalar shape/dtype/order, grouped reads and writes, averaged
 getters, signal metadata, pause/resume/stop, queue order, the hourly autosave
 trigger, empty and populated JSON round trips, `NaN` encoding, fields and level

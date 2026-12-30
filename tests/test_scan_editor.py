@@ -33,9 +33,11 @@ from core.array_getters import ArrayInfo
 from core.brakets import Brakets
 from core.individual_setter import ExplicitSetting, LinearSetting
 from core.scan import Scan, plots_per_page_choice, read_scan_file
-from core.scan_file_info import SCAN_FORMAT_VERSION
+from core.scan_file_info import RECIPE_FORMAT_VERSION
 from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
+from core.scan_messages import scan_file_problem
+from core.scan_recipe import unpack_recipe
 from core.setup_capture import system_export
 from tests.test_scan_persistence import _PersistenceMainWindow
 from tests.test_system_export import fake_main_window
@@ -181,7 +183,7 @@ class ScanEditorTests(unittest.TestCase):
     # --- formats -----------------------------------------------------------
 
     def test_constants_match_zmeter(self):
-        self.assertEqual(self.zm("ZM.FORMAT_VERSION"), SCAN_FORMAT_VERSION)
+        self.assertEqual(self.zm("ZM.FORMAT_VERSION"), RECIPE_FORMAT_VERSION)
         self.assertEqual(self.zm("ZM.QUEUE_FILE"), queue_files.QUEUE_FILE)
         self.assertEqual(self.zm("ZM.FIXED"), array_levels.FIXED_AXIS_KEY)
         combo = self._scan_window().PlotsPerPage
@@ -201,7 +203,7 @@ class ScanEditorTests(unittest.TestCase):
                 exported = self._write(self._export(path.read_text(encoding="utf-8")))
                 actual = read_scan_file(exported)
                 self.assertEqual(actual["software"]["source"], "zmeter-scan-editor")
-                self.assertEqual(actual["format_version"], SCAN_FORMAT_VERSION)
+                self.assertEqual(actual["format_version"], RECIPE_FORMAT_VERSION)
                 self.assertSame(_comparable(actual), _comparable(expected))
                 # And ZMeter reads the exported file back to the same scan.
                 again = self._scan_window()
@@ -231,7 +233,7 @@ class ScanEditorTests(unittest.TestCase):
         for text, message in (
             ("{", "not a JSON file"),
             ("[]", "not a ZMeter scan file"),
-            (json.dumps({**scan, "format_version": SCAN_FORMAT_VERSION + 1}), "newer ZMeter"),
+            (json.dumps({**scan, "format_version": RECIPE_FORMAT_VERSION + 1}), "newer ZMeter"),
             ((LAB_TEST / "queue" / "queue.json").read_text(encoding="utf-8"), "open the whole queue folder"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(RuntimeError, message):
@@ -373,7 +375,7 @@ class ScanEditorTests(unittest.TestCase):
     # --- levels, plots, checks ---------------------------------------------
 
     def _array_scan(self, *getters_per_level):
-        info = copy.deepcopy(json.loads(SCAN_FILES[0].read_text(encoding="utf-8")))
+        info = read_scan_file(SCAN_FILES[0])
         level = info["levels"]["level0"]
         info["levels"] = {}
         for index, getters in enumerate(getters_per_level):
@@ -526,6 +528,40 @@ class ScanEditorTests(unittest.TestCase):
                     for name in ("manual_set_before", "manual_set_after"):
                         self.assertSame(replaced["levels"][key][name], level[name])
 
+    def test_sweeps_that_disagree_are_corrected_and_named_like_zmeter(self):
+        for change in ({"step": 0.5}, {"mid": 7, "span": 3}, {"destinations": [1, 2]}, {"step": -0.1}, {}):
+            with self.subTest(change=change):
+                info = read_scan_file(SCAN_FILES[0])
+                linear = info["levels"]["level0"]["setters"]["setter0"]["linear_setting"]
+                linear.update({"start": 0, "end": 1, "points": 11, "step": 0.1, "mid": 0.5, "span": 1})
+                linear["destinations"] = np.linspace(0, 1, 11).tolist()
+                linear.update(change)
+                text = json.dumps(info)
+                read = self.zm("ZM.readScan(text)", text=text)
+                expected = json.loads(text)
+                notes = unpack_recipe(expected)
+                self.assertEqual(len(notes), 1 if change and change != {"step": -0.1} else 0)
+                # ZMeter also names the channel.
+                channel = expected["levels"]["level0"]["setters"]["setter0"]["channel"]
+                self.assertEqual(read["notes"], [note.replace(f" ({channel})", "") for note in notes])
+                self.assertSame(
+                    read["info"]["levels"]["level0"]["setters"]["setter0"]["linear_setting"],
+                    expected["levels"]["level0"]["setters"]["setter0"]["linear_setting"],
+                )
+
+    def test_an_impossible_number_of_points_is_refused_like_zmeter(self):
+        for points in (None, 0, 2.5, 10**9):
+            with self.subTest(points=points):
+                info = json.loads(SCAN_FILES[0].read_text(encoding="utf-8"))
+                linear = info["levels"]["level0"]["setters"]["setter0"]["linear_setting"]
+                linear["points"] = points
+                if points is None:
+                    del linear["points"]
+                with self.assertRaisesRegex(RuntimeError, "cannot be a sweep with"):
+                    self._read(info)
+                unpack_recipe(info)
+                self.assertIsNotNone(scan_file_problem(info))
+
     def test_level_checks_and_point_totals_match_zmeter(self):
         base = json.loads(SCAN_FILES[0].read_text(encoding="utf-8"))
         no_channel, no_points = copy.deepcopy(base), copy.deepcopy(base)
@@ -535,6 +571,7 @@ class ScanEditorTests(unittest.TestCase):
         for info in (no_channel, no_points, *scans):
             with self.subTest(name=info["name"]):
                 payload = self.zm("ZM.scanPayload(ZM.readScan(text).info, true)", text=json.dumps(info))
+                unpack_recipe(payload)
                 problems = self.zm("ZM.levelProblems(ZM.readScan(text).info)", text=json.dumps(info))
                 self.assertEqual([tuple(entry) for entry in problems], channel_check.level_problems(payload))
                 if problems:

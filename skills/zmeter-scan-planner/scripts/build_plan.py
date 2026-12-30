@@ -36,12 +36,12 @@ QUEUE_FILE = "queue.json"
 QUEUE_FORMAT = "zmeter_queue"
 QUEUE_VERSION = 1
 SCAN_SETTING_PREFIX = "scan_setting_"
+FORMAT_VERSION = 3  # core/scan_file_info.py RECIPE_FORMAT_VERSION
 # ZMeter's plots-per-page layouts (rows x columns) and how many plots each shows.
 PLOT_LAYOUTS = (("2x1", 2), ("2x2", 4), ("2x4", 8), ("3x3", 9), ("3x4", 12))
 MAX_ARRAY_DIMS = 2
 FIXED_AXIS_KEY = "fixed_axis"
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-NAN = float("nan")
 
 _AVERAGE_TOKEN = re.compile(r"^level(\d+)_average_(.+)$")
 _METHOD_TEXT = re.compile(r"^[A-Za-z+,\s]*$")
@@ -316,59 +316,12 @@ def check_plan(plan, system):
 
 # --------------------------------------------------------------- building --
 
-def _parse_method(text):
-    """'A+B,C' -> [['A', 'B'], 'C'] (as ZMeter's Brakets)."""
-    out = []
-    for chunk in re.split(r"\s*,\s*", text.strip()):
-        if not chunk:
-            continue
-        parts = [part.upper() for part in re.split(r"\s*\+\s*", chunk) if part]
-        out.append(parts if len(parts) > 1 else parts[0])
-    return out
-
-
-def setting_array(method, destinations):
-    """Rows = setters A, B, ...; columns = points.  Segments separated by ','
-    run one after another; letters joined by '+' move together.  Without a
-    method every setter runs in its own segment (A,B,C).  Unused cells are NaN.
-    """
-    letters = list(destinations)
-    tree = _parse_method(method if method else ",".join(letters))
-
-    def length(node, parallel):
-        if isinstance(node, list):
-            sizes = [length(sub, not parallel and isinstance(sub, list)) for sub in node]
-            return (max(sizes, default=0)) if parallel else sum(sizes)
-        return len(destinations.get(node, []))
-
-    rows = [[NAN] * length(tree, False) for _ in letters]
-
-    def fill(node, start, parallel):
-        if isinstance(node, list):
-            if parallel:
-                for sub in node:
-                    fill(sub, start, False)
-            else:
-                column = start
-                for sub in node:
-                    fill(sub, column, isinstance(sub, list))
-                    column += length(sub, isinstance(sub, list))
-            return
-        values = destinations.get(node)
-        if values:
-            rows[letters.index(node)][start:start + len(values)] = values
-
-    fill(tree, 0, False)
-    return rows
-
-
 def _setter_entry(setter):
     values = _setter_values(setter)
     explicit = "values" in setter
     start, end = (values[0], values[-1]) if explicit else (float(setter["start"]), float(setter["end"]))
     points = len(values)
-    linear = values if not explicit else _setter_values({"start": start, "end": end, "points": points})
-    return {
+    entry = {
         "channel": setter["channel"],
         "explicit": explicit,
         "linear_setting": {
@@ -376,13 +329,12 @@ def _setter_entry(setter):
             "end": end,
             "step": (end - start) / (points - 1) if points > 1 else 0,
             "mid": (start + end) / 2,
-            "span": end - start,
             "points": points,
-            "destinations": linear,
         },
-        "explicit_setting": values if explicit else [start, end],
-        "destinations": values,
     }
+    if explicit:
+        entry["explicit_setting"] = values
+    return entry
 
 
 def _shift_getter(getter, shift):
@@ -416,17 +368,13 @@ def _fixed_level(channel, axis, name, count, units, getters):
                     "end": last,
                     "step": 1,
                     "mid": last / 2,
-                    "span": last,
                     "points": count,
-                    "destinations": list(range(count)),
                 },
-                "explicit_setting": list(values),
-                "destinations": list(values),
+                "explicit_setting": values,
             }
         },
         "setting_method": "",
         "getters": list(getters),
-        "setting_array": [list(values)],
         "settle_time": 0.0,
         "start_wait_time": 0.0,
         "manual_set_before": [],
@@ -455,12 +403,10 @@ def fixed_levels(scan, arrays):
 def _level_entry(level, arrays=None, shift=0):
     setters = level["setters"]
     method = (level.get("setting_method") or "").replace(" ", "")
-    destinations = {LETTERS[i]: _setter_values(setter) for i, setter in enumerate(setters)}
     return {
         "setters": {f"setter{i}": _setter_entry(setter) for i, setter in enumerate(setters)},
         "setting_method": method,
         "getters": _level_getters(level, arrays or {}, shift),
-        "setting_array": setting_array(method, destinations),
         "settle_time": float(level.get("settle_time", 0.0)),
         "start_wait_time": float(level.get("start_wait_time", 0.0)),
         "manual_set_before": [{m["channel"]: float(m["value"])} for m in level.get("manual_set_before") or []],
@@ -512,7 +458,8 @@ def plots_per_page(plot_count):
 
 
 def scan_setting(scan, arrays=None):
-    """A scan in the form ZMeter's Save setting writes (no data, empty log).
+    """A scan in the form ZMeter's Save setting writes: format 3, without
+    data, log and the values that ZMeter calculates (core/scan_recipe.py).
 
     ``arrays`` is ``array_getters(system)``; array getters of level0 become
     fixed levels below the plan's levels.
@@ -526,13 +473,12 @@ def scan_setting(scan, arrays=None):
         comments = (comments + "\n" if comments else "") + f"Estimated duration: about {minutes:g} min (planner estimate)."
     plots = _plots(scan, arrays)
     return {
+        "format_version": FORMAT_VERSION,
         "levels": {f"level{i}": level for i, level in enumerate(fixed + user)},
-        "data": {},
         "plots": plots,
         "name": str(scan["name"]).strip(),
         "plots_per_page": plots_per_page(len(plots["line_plots"]) + len(plots["image_plots"])),
         "comments": comments,
-        "scan_log": [],
     }
 
 

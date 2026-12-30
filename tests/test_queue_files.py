@@ -14,6 +14,7 @@ from core import queue_files
 from core.queue_files import QUEUE_FILE, read_queue
 from core.scan import _ScanJSONEncoder, read_scan_file
 from core.scan_info import ScanInfo
+from core.scan_recipe import pack_recipe
 from core.scanlist import ManualSetItem, ScanItem, ScanList
 from tests.test_scan_persistence import _PersistenceMainWindow
 
@@ -110,7 +111,7 @@ class QueueFileTests(unittest.TestCase):
         )
         # Each scan file is a plain scan setting file.
         alone = read_scan_file(folder / "01_gate sweep.json")
-        self.assertEqual(alone["format_version"], 2)
+        self.assertEqual(alone["format_version"], 3)
         self.assertIn("source", alone["software"])
         self.assertNotIn("format_version", queue)
         self.assertEqual(alone["name"], "gate sweep")
@@ -142,8 +143,13 @@ class QueueFileTests(unittest.TestCase):
         self.assertEqual(queue[2].text(), "nidaq_0_AO0->0.5")
         for item, saved in zip(loaded_scans, saved_payloads):
             reloaded = _plain(item.scan.setting_payload())
-            for key in ("name", "levels", "plots", "comments", "plots_per_page"):
+            for key in ("name", "plots", "comments", "plots_per_page"):
                 self.assertEqual(reloaded[key], _plain(saved[key]), key)
+            self.assertEqual(
+                pack_recipe(reloaded)["levels"], pack_recipe(_plain(saved))["levels"]
+            )
+            for name, level in _plain(saved)["levels"].items():
+                self.assertEqual(reloaded["levels"][name]["setting_array"], level["setting_array"])
             self.assertIsNone(item.scan.last_saved_json_path)
 
     def test_save_refuses_an_existing_folder_or_an_empty_queue(self):
