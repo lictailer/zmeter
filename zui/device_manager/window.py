@@ -160,6 +160,16 @@ class _DeviceTable(QtWidgets.QTableWidget):
 
     resized = QtCore.pyqtSignal()
 
+    def show_selected(self, row: int) -> None:
+        """Select ``row`` and leave the keyboard focus alone. ``selectRow``
+        also makes the row's first cell the current one, and Qt then moves the
+        focus into the name box there. With a click on an address box the two
+        boxes took the focus from each other until ZMeter crashed."""
+        flags = QtCore.QItemSelectionModel.SelectionFlag
+        self.selectionModel().select(
+            self.model().index(row, STATUS_COLUMN), flags.ClearAndSelect | flags.Rows
+        )
+
     def resizeEvent(self, event):  # noqa: N802 - Qt name
         super().resizeEvent(event)
         self.resized.emit()
@@ -170,7 +180,7 @@ class _RowPicker(QtCore.QObject):
     or buttons, greyed out or not. The table itself sees only the clicks
     between them."""
 
-    def __init__(self, table: QtWidgets.QTableWidget, row: int, widgets, parent: QtCore.QObject):
+    def __init__(self, table: _DeviceTable, row: int, widgets, parent: QtCore.QObject):
         super().__init__(parent)
         self._table = table
         self._row = row
@@ -179,7 +189,7 @@ class _RowPicker(QtCore.QObject):
 
     def eventFilter(self, _widget, event):  # noqa: N802 - Qt name
         if event.type() in (QtCore.QEvent.Type.MouseButtonPress, QtCore.QEvent.Type.FocusIn):
-            self._table.selectRow(self._row)
+            self._table.show_selected(self._row)
         return False
 
 
@@ -478,7 +488,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self._selected = None
             return
         self._selected = (row, name)
-        self.table.selectRow(row)
+        self.table.show_selected(row)
 
     def move_selected(self, steps: int) -> bool:
         """Move the selected device ``steps`` rows down (up when negative).
