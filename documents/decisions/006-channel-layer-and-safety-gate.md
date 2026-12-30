@@ -391,8 +391,8 @@ moves them:
   of one output moves neither (with the small steps, the other one moved).
 - The devices read their start themselves (a declared ramp needs a `get`), so
   an unknown History does not matter here.
-- When a start cannot be read (a read error, or a device that is not
-  connected), ZMeter logs a warning and each output goes to its target on its
+- When a start cannot be read (a read error or timeout, or a device that is
+  not connected; not one that is busy or refuses the call), ZMeter logs a warning and each output goes to its target on its
   own declared ramp; they do not arrive together (owner's decision,
   2026-12-30). The start is read once more for this. A ramp needs a start and
   ZMeter never jumps instead, so an output that still cannot be read stays

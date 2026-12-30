@@ -9,7 +9,7 @@ import unittest
 from tests.gate_devices import GateLab
 from zcore.channels.results import WriteSource, WriteStatus
 from zcore.ramp_group import Leg, plan_steps
-from zcore.runner import Source
+from zcore.runner import Operation, Source
 
 
 def leg(start, target, rate, interval=0.05, threshold=0.0):
@@ -208,6 +208,90 @@ class ServiceTests(GateCase):
         with self.assertRaises(RuntimeError):
             lab.pair.set_artificial_channel_values(1.0, 0.0)
         self.assertEqual([(row[1], row[3]) for row in rows], [("g1_V", "written"), ("g2_V", "error")])
+        self.assertEqual((lab.pair.state["g1_V"], lab.pair.state["g2_V"]), (0.5, "Unknown"))
+        self.assertEqual(lab.pair.state["n"], "Unknown")
+        self.g2.noise = []
+        lab.pair.set_artificial_channel_values(0.0, 0.0)
+        rows.clear()
+        self.g2.noise = [float("nan")] * 5
+        with self.assertRaises(RuntimeError):
+            lab.write("n", 1.0, source=WriteSource.QUEUE)
+        self.assertEqual(
+            [(row[1], row[3]) for row in rows],
+            [("g1_V", "written"), ("artificial_channel_n", "error")],
+        )
+
+    def test_a_read_that_times_out_does_not_keep_the_other_one(self):
+        lab, lines = self.lab_with_log()
+        lab.runners["g2"].default_timeout_s = 0.1
+        free = threading.Event()
+        self.addCleanup(free.set)
+        self.g2.get_level = lambda: free.wait(5) and 0.0
+        with self.assertRaises(RuntimeError):
+            self.move(1.0, 1.0)
+        self.assertEqual((self.g1.level, self.g2.writes, len(lines)), (1.0, [], 1))
+
+    def test_a_busy_gate_moves_neither(self):
+        lab, lines = self.lab_with_log()
+        lab.runners["g2"].default_timeout_s = 0.1
+        busy, free = threading.Event(), threading.Event()
+        self.addCleanup(free.set)
+        self.g2.set_offset = lambda _value: (busy.set(), free.wait(5))
+        lab.runners["g2"].submit(Operation.set("offset", 0.1, source=Source.PANEL, timeout=5.0))
+        busy.wait(5)
+        with self.assertRaises(RuntimeError):
+            self.move(1.0, 1.0)
+        self.assertEqual((self.g1.writes, self.g2.writes, lines), ([], [], []))
+
+    def test_a_refused_call_moves_neither_unless_the_gate_is_disconnected(self):
+        lab, _lines = self.lab_with_log()
+        bind = lab.host.bind
+
+        def refuse(name, generation, call):
+            if name == "g2":
+                raise RuntimeError("g2 is refused")
+            return bind(name, generation, call)
+
+        lab.host.bind = refuse
+        with self.assertRaisesRegex(RuntimeError, "g2 is refused"):
+            self.move(1.0, 1.0)
+        self.assertEqual(self.g1.writes, [])
+        lab.runners["g2"].disconnect(source=Source.TEST)
+        with self.assertRaisesRegex(RuntimeError, "g2 is refused"):
+            self.move(1.0, 1.0)
+        self.assertEqual(self.g1.level, 1.0)
+
+    def test_a_halt_ends_a_move_on_its_own(self):
+        for halted in ("g1", "g2"):
+            with self.subTest(halted=halted):
+                self.lab()
+                self.g2.noise = [float("nan")] * 5
+                done = threading.Event()
+
+                def halt(value):
+                    if value > 0.3 and not done.is_set():
+                        done.set()
+                        threading.Thread(target=self.lab_.runners[halted].halt).start()
+
+                self.g1.on_write = halt
+                results = self.move(5.0, -5.0)
+                self.assertEqual({result.status for result in results}, {WriteStatus.ABORTED})
+                self.assertLess(self.g1.level, 2.0)
+                self.assertEqual(self.g2.writes, [])
+
+    def test_no_gate_that_can_be_read_moves_none(self):
+        self.lab()
+        self.g1.noise, self.g2.noise = [float("nan")] * 5, [float("nan")] * 5
+        with self.assertRaisesRegex(RuntimeError, "g1.*start value"):
+            self.move(1.0, 1.0)
+        self.assertEqual((self.g1.writes, self.g2.writes), ([], []))
+
+    def test_an_unreadable_gate_does_not_pass_a_refused_target(self):
+        self.lab()
+        self.g2.noise = [float("nan")] * 5
+        results = self.move(30.0, 1.0)
+        self.assertEqual([result.channel for result in results if result.refused], ["g1_V"])
+        self.assertEqual((self.g1.writes, self.g2.writes), ([], []))
 
     def test_a_refused_target_moves_neither(self):
         self.lab()
@@ -358,7 +442,7 @@ class CompensatedTargetTests(GateCase):
     """A compensated target ramps with its correction added."""
 
     def setUp(self):
-        lab = self.lab()
+        lab = self.lab(gates=("g1", "g2", "g3"))
         self.logic = lab.channels.compensation
 
         def add():
@@ -385,6 +469,17 @@ class CompensatedTargetTests(GateCase):
         self.assertTrue(results[0].written)
         self.assertAlmostEqual(self.g2.level, 1.0 + (self.g1.level + 20.0) * 0.1)  # from the first point
         self.assertAlmostEqual(steps[-1]["compensated_target_g2_V"], 1.0)
+
+    def test_the_correction_is_added_on_its_own_ramp_too(self):
+        self.g1.level = 5.0
+        self.g2.noise = [float("nan")]
+        service, g3 = self.lab_.service, self.lab_.drivers["g3"]
+        results = service.ramp_together({"compensated_target_g2_V": 1.0, "g3_V": 0.5})
+        self.assertTrue(all(result.written for result in results))
+        self.assertAlmostEqual(self.g2.level, 1.0 + (self.g1.level + 20.0) * 0.1)
+        self.assertEqual(g3.level, 0.5)
+        self.assertEqual(service.record.latest_write("compensated_target_g2_V").value, 1.0)
+        self.assertAlmostEqual(service.record.latest_write("g2_V").value, self.g2.level)
 
 
 if __name__ == "__main__":

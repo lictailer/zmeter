@@ -641,9 +641,13 @@ class ArtificialChannelPair:
         return {"skipped": False, "applied": True, "state": dict(self.state)}
 
     def _show_step(self, originals: dict[str, float]) -> None:
-        """One step of ``ramp_together`` is done."""
-        values = tuple(originals[name] for name in self.original_channels)
-        self.state = self._make_state(*self._original_to_artificial_coordinate(*values), *values)
+        """One step of ``ramp_together`` is done. An output that could not be
+        read has no value."""
+        values = tuple(originals.get(name, "Unknown") for name in self.original_channels)
+        artificial = ("Unknown", "Unknown")
+        if "Unknown" not in values:
+            artificial = self._original_to_artificial_coordinate(*values)
+        self.state = self._make_state(*artificial, *values)
         self.events.publish(ArtificialStateChanged(self.state))
 
     def set_channel_value(
