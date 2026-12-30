@@ -230,7 +230,7 @@ class FacadeRunnerTests(QtCase):
 class LifecycleMethodTests(QtCase):
     def test_stop_and_start_scan_from_a_worker_thread(self):
         widget = self.connected_widget()
-        set_button = widget.findChild(QtWidgets.QPushButton, "bias_set")
+        connect_button = widget.findChild(QtWidgets.QPushButton, "connect")
         box = {}
         worker = threading.Thread(target=lambda: box.setdefault("stop", widget.stop_scan()))
         worker.start()
@@ -240,14 +240,14 @@ class LifecycleMethodTests(QtCase):
         self.assertTrue(widget.runner.polling_paused)
         self.assertTrue(widget.stop_scan())  # idempotent
         # The panel follows through the Runner's event on the GUI thread.
-        self.wait_until(lambda: not set_button.isEnabled())
+        self.wait_until(lambda: not connect_button.isEnabled())
         worker = threading.Thread(target=lambda: box.setdefault("start", widget.start_scan()))
         worker.start()
         worker.join(WAIT_S)
         self.assertTrue(box["start"])
         self.assertTrue(widget.start_scan())
         self.assertFalse(widget.runner.in_scan)
-        self.wait_until(lambda: set_button.isEnabled())
+        self.wait_until(lambda: connect_button.isEnabled())
 
     def test_stop_scan_fails_when_a_panel_call_does_not_end(self):
         widget = self.connected_widget()

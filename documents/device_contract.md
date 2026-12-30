@@ -129,8 +129,9 @@ none of the following:
   next successful read. Nothing is retried automatically;
 - parameters with `poll` are read at the lowest priority and polling pauses
   while a scan holds the device;
-- during a scan, panel writes and actions are refused and `reset()` and
-  `self_test()` are refused from every source.
+- during a scan, settings and actions of the panel keep working and take
+  turns with the scan; connect and disconnect from the panel are refused, and
+  `reset()` and `self_test()` are refused from every source.
 
 The safety consequences are in [hardware_safety.md](hardware_safety.md), the
 threads in [architecture.md](architecture.md#thread-boundaries), and the exact
@@ -142,8 +143,9 @@ The panel is generated from the declaration (`zui/auto_panel.py`): one row per
 declaration (parameters declared `hidden=True` are left out), the address
 field, Connect and Disconnect, a state line, and the device log. It needs no
 `.ui` file and no hand-written widget. A value is written only by an explicit Set or Ramp
-button, never on edit. While a scan holds the device, write controls and
-actions are disabled; Read and Stop stay enabled.
+button, never on edit. While a scan holds the device, the panel says "Live
+readings paused during scan" and only the connection row, Reset and Self-test
+are disabled.
 
 A device that needs a custom display (a waveform or a camera view) subclasses
 `zui.bridge.widget.BridgeWidget` (an `AutoPanel`) and adds only that part. The
@@ -295,6 +297,8 @@ The mock device's `spectrum` and `frame` getters are the reference implementatio
 - Widget mutation occurs on the Qt UI thread through signals/slots.
 - Device I/O, ramps, polling, waits, and reconnect attempts must not block the UI thread.
 - Serialize access to transports that cannot safely accept concurrent UI, monitor, scan, or router operations.
+- Settings on the panel work while a scan uses the device; live readings pause, and connect and disconnect are refused. So one exchange with the instrument (a command and its answer) must be one step under a lock of the driver, because the scan and the panel call it from different threads. A driver may refuse a setting that the running scan cannot survive, such as the read mode of a camera, which sets the size of the recorded arrays.
+- The panel has a `panel_changed = pyqtSignal(str)` signal, emitted on the GUI thread after a setting was changed from it. A running scan writes the text to its log with the point number. Old-style panels use `zui/panel_changes.py`: the logic emits `sig_panel_job(name, value)` when a panel job finished without an error, and the panel calls `forward_panel_jobs(self)` once. `add_paused_label(self)` adds the line "Live readings paused during scan".
 - A long operation must have a bounded stop path and publish the actual completed state, especially after a partial ramp.
 - Exceptions must preserve context and reach the UI/scan controller; do not silently convert an uncertain hardware state into success.
 - A registered `is_busy(instance)` probe must be fast, side-effect-free and

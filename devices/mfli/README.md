@@ -156,8 +156,9 @@ Integrated hardware and ramp timing acceptance remain user-executed below.
    above. Open `mfli_0`, connect manually, and compare settings with LabOne.
 2. Start monitoring. Run a small reviewed amplitude/phase/DC scan, selecting the
    desired demodulator getters and suitable settling delay/global limits.
-3. Confirm monitoring pauses and panel writes/connection changes are disabled
-   during the scan, then resumes only when it was previously running.
+3. Confirm monitoring pauses, connection changes are disabled, and an amplitude,
+   phase or offset set on the panel works during the scan and appears in the
+   scan log, then resumes only when it was previously running.
 4. Exercise abort, pause, panel hide/reopen, and disconnect/reconnect. Check failure
    messages for a disabled demodulator, then restore its LabOne setup.
 5. Close ZMeter while monitoring. Confirm client cleanup and that output settings

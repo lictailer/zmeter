@@ -40,7 +40,7 @@ The driver uses SCPI commands. A 2450 must be configured for its SCPI command se
 - system: a compatible VISA backend and the correct interface driver;
 - configuration: exact model, VISA address, source mode, sense mode, compliance, ramp rate, update rate, and safe output range.
 
-Connection selects voltage source/current sense and enables output. `terminate_dev` requests ramp stop, waits up to two seconds, and closes the hardware; hardware close turns output off and clears status. The widget has no `start_scan`/`stop_scan` hooks.
+Connection selects voltage source/current sense and enables output. `terminate_dev` requests ramp stop, waits up to two seconds, and closes the hardware; hardware close turns output off and clears status. The widget has no `start_scan`/`stop_scan` hooks: the panel works during a scan. The panel and the scan take turns: a sense function and its reading are one step, one ramp runs at a time, and a stop ends the ramp in progress and the ones waiting for it.
 
 Agents must not enumerate VISA resources, connect, enable output, source, ramp, read, reset, or disconnect the SMU. See [hardware_safety.md](../../documents/hardware_safety.md). Hardware validation is a **User-executed hardware test** only.
 

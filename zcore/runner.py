@@ -821,10 +821,11 @@ class Runner:
     # --- scan admission and shutdown ---
 
     def begin_scan(self, timeout_s: float = DEFAULT_QUIESCE_S) -> bool:
-        """A scan takes the device: refuse panel writes and actions, cancel the
-        queued ones, and wait up to ``timeout_s`` for a panel call already in
-        progress. Returns False if that call did not finish in time (the scan
-        must not start). Panel reads stay allowed. Calling it again is
+        """A scan takes the device: polling pauses, connect, disconnect,
+        ``reset()`` and ``self_test()`` are refused, and a panel call already
+        in progress gets up to ``timeout_s`` to finish. Returns False if it
+        did not (the scan must not start). Other panel calls keep working
+        during the scan and take turns with it. Calling it again is
         harmless."""
         _check_timeout(timeout_s)
         until = time.monotonic() + timeout_s
@@ -849,9 +850,9 @@ class Runner:
         return quiesced
 
     def end_scan(self) -> None:
-        """The scan has released the device; panel writes are accepted again
-        and polling resumes (unless paused otherwise). Calling it again is
-        harmless."""
+        """The scan has released the device; every panel call is accepted
+        again and polling resumes (unless paused otherwise). Calling it again
+        is harmless."""
         with self._lock:
             self._halted = False
             if self._in_scan:
@@ -1125,7 +1126,7 @@ class Runner:
             return None
         if operation.kind is Kind.CALL and operation.name in ("reset", "self_test"):
             return f"refused: {operation.name}() is not allowed during a scan"
-        if operation.source is Source.PANEL and operation.kind not in (Kind.GET, Kind.ARRAY_INFO):
+        if operation.source is Source.PANEL and operation.kind in (Kind.CONNECT, Kind.DISCONNECT):
             return "refused: a scan is using the device"
         return None
 
@@ -1250,6 +1251,11 @@ class Runner:
         with self._lock:
             if not job.inline and self._running is job:
                 self._running = None
+                if self._in_scan and job.operation.source is Source.PANEL:
+                    now = time.monotonic()
+                    for _priority, _seq, waiting in self._queue:
+                        if waiting.state == _QUEUED:
+                            self._postpone_locked(waiting, now)
             late = job.state == _DONE
             if late:
                 # The watchdog already answered the caller with a timeout.
@@ -1365,12 +1371,26 @@ class Runner:
             job.deadline = time.monotonic() + job.timeout_s
             heapq.heappush(self._deadlines, (job.deadline, job.seq, job))
 
+    def _postpone_locked(self, job, now):
+        """A queued operation gets its full timeout again."""
+        job.deadline = now + job.timeout_s
+        heapq.heappush(self._deadlines, (job.deadline, job.seq, job))
+
     def _expire_locked(self, now):
         resolved = []
+        running = self._running
+        # The time a scan's call spends behind a panel call (a ramp may take
+        # minutes) does not count: the panel call has a deadline of its own.
+        behind_panel = (
+            self._in_scan and running is not None and running.operation.source is Source.PANEL
+        )
         while self._deadlines and self._deadlines[0][0] <= now:
             deadline, _seq, job = heapq.heappop(self._deadlines)
             if deadline != job.deadline:
                 continue  # superseded by _touch()
+            if job.state == _QUEUED and behind_panel:
+                self._postpone_locked(job, now)
+                continue
             if job.state == _QUEUED:
                 job.state = _DONE
                 self._pending -= 1

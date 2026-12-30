@@ -50,6 +50,8 @@ class SR860_Logic(QtCore.QThread):
     )
 
     # ---------- value update signals ----------
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_frequency = QtCore.pyqtSignal(object)
     sig_amplitude = QtCore.pyqtSignal(object)
     sig_time_constant = QtCore.pyqtSignal(object)
@@ -1004,9 +1006,10 @@ class SR860_Logic(QtCore.QThread):
 
     # -------------- thread main ------------------------
     def run(self):
+        # During a scan the panel only changes settings; its readings pause.
         if (
             self.reject_signal
-            or self.scan_admission_closed
+            or (self.scan_admission_closed and not self.job.startswith("set_"))
             or not self.connected
             or self.hardware is None
         ):
@@ -1017,8 +1020,10 @@ class SR860_Logic(QtCore.QThread):
         if self.job:
             fn = getattr(self, self.job, None)
             if callable(fn):
+                job = self.job
                 try:
                     fn()
+                    self.sig_panel_job.emit(job, getattr(self, "setpoint_" + job.partition("_")[2], None))
                 except SR860RampAbortedError:
                     pass
                 except Exception as exc:
@@ -1031,9 +1036,6 @@ class SR860_Logic(QtCore.QThread):
 
     # -------------- stop helper ------------------------
     def stop(self):
-        if self.scan_admission_closed:
-            self.job = ""
-            return
         self.reject_signal = True
         self.quit()
         self.wait()
@@ -1041,8 +1043,6 @@ class SR860_Logic(QtCore.QThread):
 
     def prepare_scan(self, timeout_ms: int) -> bool:
         self.scan_admission_closed = True
-        self.reject_signal = True
-        self.job = ""
         quiesced = not self.isRunning() or self.wait(timeout_ms)
         if not quiesced or self._ramp_lock.locked() or self._ramp_active:
             return False

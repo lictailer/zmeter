@@ -1,13 +1,18 @@
 # from distutils.command.build_scripts import first_line_re
 from pathlib import Path
 
-from PyQt6 import QtWidgets, uic
+from PyQt6 import QtCore, QtWidgets, uic
 import sys
 from datetime import datetime
+from zui.panel_changes import forward_panel_jobs
+
 from .opticool_logic import OptiCool_Logic
 
 
 class OptiCool(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self):
         super(OptiCool, self).__init__()
         uic.loadUi(str(Path(__file__).with_name("opticool.ui")), self)
@@ -30,6 +35,7 @@ class OptiCool(QtWidgets.QWidget):
         self.logic.sig_setting_field.connect(self.update_setting_field)
         self.logic.sig_setting_temperature.connect(self.update_setting_temperature)
         self.logic.sig_status.connect(self._append_log)
+        forward_panel_jobs(self)
         self.logic.sig_is_connected.connect(self._update_connection_status)
 
     def _start_logic_job(self, job):

@@ -2,15 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6 import QtWidgets, uic
+from PyQt6 import QtCore, QtWidgets, uic
 
 from core.shared_runtime.kinesis import KinesisRuntime
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import forward_panel_jobs
 
 from .BBD30X_logic import BBD30X_Logic
 
 
 class BBD30X(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self, hardware=None, kinesis_runtime: KinesisRuntime | None = None):
         super().__init__()
         uic.loadUi(str(Path(__file__).with_name("bbd30x.ui")), self)
@@ -51,6 +55,7 @@ class BBD30X(QtWidgets.QWidget):
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(self._update_error)
         self.logic.sig_log.connect(self._handle_logic_log)
+        forward_panel_jobs(self)
 
     def _configure_log(self) -> None:
         configure_device_log(self.log_textEdit)

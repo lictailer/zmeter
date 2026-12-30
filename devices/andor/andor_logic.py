@@ -17,7 +17,7 @@ against ``documents/device_contract.md``.  What changed and why:
 * a snap's timeout comes from the camera's acquisition timings and is never
   retried; ``abort_exposure`` (force stop) only aborts the exposure and keeps
   the camera connected;
-* panel jobs are refused while a scan owns the device.
+* during a scan the panel only changes settings (not the read mode).
 """
 
 from __future__ import annotations
@@ -121,6 +121,8 @@ class AndorCameraLogic(QtCore.QThread):
 
     sig_connected = QtCore.pyqtSignal(object)
     sig_spectrometer_connected = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     # (level, message) for the device log.
     sig_log = QtCore.pyqtSignal(str, str)
 
@@ -725,15 +727,30 @@ class AndorCameraLogic(QtCore.QThread):
         }
     )
 
+    # Panel jobs that change a setting: job -> (name, attribute with the value,
+    # unit). They also run during a scan, except the read mode, which sets the
+    # size of the arrays the scan records.
+    SETTING_JOBS = {
+        "apply_temperature_setpoint": ("set_temperature", "setpoint_temperature", " C"),
+        "setup_cooler": ("set_cooler", "setpoint_cooler", ""),
+        "setup_exposure_time": ("set_exposure_time", "setpoint_exposure_time", " s"),
+        "setup_acquisition_mode": ("set_acquisition_mode", "setpoint_acquisition_mode", ""),
+        "setup_accumulation_mode": ("set_accumulated_frames", "setpoint_accum_num_frames", ""),
+    }
+
     def run(self):
         current_job = self.job
         try:
-            if self.scan_admission_closed or not current_job:
+            if not current_job or (self.scan_admission_closed and current_job not in self.SETTING_JOBS):
                 return
             if current_job not in self.PANEL_JOBS:
                 self._log("ERROR", f"Unknown Andor job {current_job!r}")
                 return
             getattr(self, current_job)()
+            if current_job in self.SETTING_JOBS:
+                name, attribute, unit = self.SETTING_JOBS[current_job]
+                value = getattr(self, attribute)
+                self.sig_panel_job.emit(name, value if isinstance(value, bool) else f"{value}{unit}")
         except Exception as exc:  # noqa: BLE001
             self._log("ERROR", f"{current_job} failed: {exc}")
         finally:

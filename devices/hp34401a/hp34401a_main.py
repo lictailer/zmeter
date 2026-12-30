@@ -9,6 +9,8 @@ import pyqtgraph as pg
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
 
+from zui.panel_changes import add_paused_label, forward_panel_jobs
+
 from .hp34401a_logic import HP34401A_Logic
 
 
@@ -20,6 +22,8 @@ class HP34401A(QtWidgets.QWidget):
     and voltage level) are exposed to demonstrate the pattern.
     """
 
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
     stop_signal = QtCore.pyqtSignal()
     start_signal = QtCore.pyqtSignal()
     SCAN_QUIESCE_TIMEOUT_MS = 6_000
@@ -64,6 +68,8 @@ class HP34401A(QtWidgets.QWidget):
         self.logic.sig_dc_voltage.connect(self._update_dc_voltage)
         self.logic.sig_is_changing.connect(self._update_status)
         self.logic.sig_connected.connect(self._update_status)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self)
 
         
 
@@ -108,6 +114,7 @@ class HP34401A(QtWidgets.QWidget):
             return
         self._scan_monitor_was_active = self.timer.isActive()
         self._scan_active = True
+        self.scan_label.show()
         self.logic.scan_admission_closed = True
         self.stop_timer()
 
@@ -127,6 +134,7 @@ class HP34401A(QtWidgets.QWidget):
         if not self._scan_active:
             return
         self._scan_active = False
+        self.scan_label.hide()
         if self._scan_monitor_was_active:
             self.start_timer()
         self._scan_monitor_was_active = False

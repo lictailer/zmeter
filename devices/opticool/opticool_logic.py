@@ -28,6 +28,8 @@ class OptiCool_Logic(QtCore.QThread):
     sig_setting_temperature = QtCore.pyqtSignal(object)
     sig_setting_field = QtCore.pyqtSignal(object)
     sig_status = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_is_connected = QtCore.pyqtSignal(object)
 
     def __init__(self):
@@ -244,6 +246,11 @@ class OptiCool_Logic(QtCore.QThread):
 
             elif self.job == "get_field":
                 self.get_field()
+
+            if self.job.startswith("set_temperature"):
+                self.sig_panel_job.emit("set_temperature", f"{self.setpoint_temperature:g} K")
+            elif self.job.startswith("set_field"):
+                self.sig_panel_job.emit("set_field", f"{self.setpoint_tesla:g} T")
         except Exception as exc:
             self.sig_status.emit(f"OptiCool error: {exc}")
         finally:

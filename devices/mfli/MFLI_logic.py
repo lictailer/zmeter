@@ -16,6 +16,11 @@ else:
     from MFLI_hardware import MFLIHardware, TransportError
 
 
+# Panel requests that change a setting; they also run during a scan, in turn
+# with the calls of the scan.
+SETTING_ACTIONS = frozenset({"amplitude", "phase", "offset"})
+
+
 @dataclass(frozen=True)
 class Job:
     action: str
@@ -106,8 +111,10 @@ class _Worker(QtCore.QThread):
             if not self._accepting:
                 raise RuntimeError("MFLI is disconnecting or closing.")
             lifecycle = action in {"prepare_scan", "resume", "disconnect", "shutdown"}
-            if self.scan_active and origin == "panel" and action not in {"prepare_scan", "resume", "shutdown"}:
-                raise RuntimeError("MFLI panel operations are suspended during the scan.")
+            if self.scan_active and origin == "panel" and action not in (
+                SETTING_ACTIONS | {"prepare_scan", "resume", "shutdown"}
+            ):
+                raise RuntimeError("Not possible while a scan uses the MFLI.")
             if not lifecycle and self.stopped:
                 raise RuntimeError("MFLI is stopped; finish scan cleanup or reconnect first.")
             if action == "connect" and (self._active or self._jobs or self.ready or self.client_present):

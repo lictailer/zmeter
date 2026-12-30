@@ -5,10 +5,15 @@ from typing import Any
 
 from PyQt6 import QtWidgets, QtCore, uic  # type: ignore
 
+from zui.panel_changes import forward_panel_jobs
+
 from .montana2_logic import Montana2Logic
 
 
 class Montana2(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
 
     stop_signal = QtCore.pyqtSignal()
     start_signal = QtCore.pyqtSignal()
@@ -29,6 +34,7 @@ class Montana2(QtWidgets.QWidget):
         self.logic.sig_platform_target_temperature.connect(self._update_platform_target_temperature)
         self.logic.sig_platform_temperature_stable_bool.connect(self._update_platform_temperature_stable)
         self.logic.sig_status.connect(self._update_status)
+        forward_panel_jobs(self)
         self.logic.sig_is_connected.connect(self._update_status)
         # self.logic.sig_is_changing.connect(self._update_status)
 

@@ -28,6 +28,8 @@ class BBD30X_Logic(QtCore.QThread):
     sig_t0_changed = QtCore.pyqtSignal(object)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_log = QtCore.pyqtSignal(object)
 
     def __init__(self, hardware=None):
@@ -252,6 +254,7 @@ class BBD30X_Logic(QtCore.QThread):
         operation, args = job
         try:
             operation(*args)
+            self.sig_panel_job.emit(operation.__name__, args)
         except Exception as exc:
             operation_name = operation.__name__.replace("_", " ").capitalize()
             if operation.__name__ == "connect" and args:

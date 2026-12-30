@@ -78,6 +78,7 @@ from zcore.runner import Kind, Operation, Source
 
 from .device_log import append_device_log, configure_device_log
 from .event_bridge import QtEventBridge
+from .panel_changes import PAUSED_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +164,8 @@ class _Row:
     group: str
     field: QtWidgets.QWidget
     values: dict = field(default_factory=dict)  # readable name -> (QLabel, formatter)
-    writes: list = field(default_factory=list)  # widgets disabled during a scan
+    writes: list = field(default_factory=list)  # widgets disabled while the action runs
+    scan_locked: bool = False  # the Runner refuses it during a scan (reset, self-test)
     fill: Callable | None = None  # fills the editor from a read by the Runner itself
     progress: QtWidgets.QProgressBar | None = None  # ramp progress
     plot: Callable | None = None  # array preview update
@@ -175,7 +177,7 @@ class _Row:
 class _Finished:
     """A panel call's future completed; handed to the GUI thread by the bridge."""
 
-    description: str
+    operation: Operation
     result: Any
     on_done: Callable | None
 
@@ -193,6 +195,9 @@ class AutoPanel(QtWidgets.QWidget):
     ``submit(operation)``, ``cancel(reason)`` and ``force_stop()``.
     """
 
+    # A setting was changed from this panel (see ``zui.panel_changes``).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self, runner, parent=None):
         super().__init__(parent)
         self.runner = runner
@@ -206,7 +211,6 @@ class AutoPanel(QtWidgets.QWidget):
         self._value_index: dict[str, _Row] = {}  # readable name -> its row
         self._groups: dict[str, tuple[QtWidgets.QGroupBox, QtWidgets.QFormLayout]] = {}
         self._connection_writes: list[QtWidgets.QWidget] = []
-        self._extra_writes: list[QtWidgets.QWidget] = []
         self._in_scan = False
         self._force_stopping = False
         self._recent_log = deque(maxlen=50)  # Runner log lines, to avoid logging a reason twice
@@ -274,21 +278,19 @@ class AutoPanel(QtWidgets.QWidget):
                 self._place(self._display_row())
             else:
                 operation = Operation.call(name, source=Source.PANEL)
-                self._place(self._action_row(name, STANDARD_ACTION_LABELS[name], False, operation))
+                row = self._action_row(name, STANDARD_ACTION_LABELS[name], False, operation)
+                row.scan_locked = True
+                self._place(row)
 
         self._build_log()
 
-    def add(self, widget: QtWidgets.QWidget, group: str | None = None, *, writes: bool = False):
+    def add(self, widget: QtWidgets.QWidget, group: str | None = None):
         """Add ``widget`` as a full-width row of ``group`` (created if needed;
-        ``None`` is the default group). With ``writes=True`` the widget is
-        disabled while a scan holds the device. Returns the widget."""
+        ``None`` is the default group). Returns the widget."""
         box, form = self._group(group or DEFAULT_GROUP)
         form.addRow(widget)
         box.show()
         self._fit_width()
-        if writes:
-            self._extra_writes.append(widget)
-            widget.setEnabled(not self._in_scan)
         return widget
 
     def hide(self, name: str | None = None) -> None:
@@ -347,8 +349,8 @@ class AutoPanel(QtWidgets.QWidget):
         self.state_label = QtWidgets.QLabel()
         self.state_label.setObjectName("state")
         self.state_label.setWordWrap(True)
-        self.scan_label = QtWidgets.QLabel("Scan in progress: write controls are locked")
-        self.scan_label.setObjectName("scan_lock")
+        self.scan_label = QtWidgets.QLabel(PAUSED_TEXT)
+        self.scan_label.setObjectName("scan_paused")
         self.scan_label.setVisible(False)
         for widget in (self.address_edit, self.connect_button, self.disconnect_button):
             layout.addWidget(widget)
@@ -585,7 +587,7 @@ class AutoPanel(QtWidgets.QWidget):
                 on_done(None)
             return None
         post = self._bridge.post
-        future.add_done_callback(lambda done: post(_Finished(description, done.result(), on_done)))
+        future.add_done_callback(lambda done: post(_Finished(operation, done.result(), on_done)))
         return future
 
     def _read(self, name):
@@ -672,11 +674,28 @@ class AutoPanel(QtWidgets.QWidget):
             item.on_done(item.result)
         result = item.result
         if result.is_ok:
+            text = self._change_text(item.operation)
+            if text:
+                self.panel_changed.emit(text)
             return
         reason = result.reason
         if reason and any(reason in message for message in self._recent_log):
             return  # the Runner has logged it already
-        self.append_log(WARNING, f"{item.description}: {result.status.value}" + (f": {reason}" if reason else ""))
+        self.append_log(
+            WARNING, f"{item.operation.describe()}: {result.status.value}" + (f": {reason}" if reason else "")
+        )
+
+    def _change_text(self, operation):
+        """The change a finished panel call made, or an empty text (a read)."""
+        name = operation.name
+        if operation.kind is Kind.SET and name in self.spec.parameters:
+            parameter = self.spec.parameters[name]
+            choice = parameter.dtype if isinstance(parameter.dtype, Choice) else None
+            value = _formatter(parameter.unit, choice)(operation.value)
+            return f"{name.replace('_', ' ')} changed to {value}"
+        if operation.kind in (Kind.SET, Kind.CALL):  # a trigger or an action
+            return " ".join([name.replace("_", " "), *map(str, operation.args)])
+        return ""
 
     def _on_value(self, name, value, source):
         row = self._value_index.get(name)
@@ -729,11 +748,11 @@ class AutoPanel(QtWidgets.QWidget):
 
     def _apply_enabled(self):
         free = not self._in_scan
-        for widget in self._connection_writes + self._extra_writes:
+        for widget in self._connection_writes:
             widget.setEnabled(free)
         for row in self._rows.values():
             for widget in row.writes:
-                widget.setEnabled(free and not row.running)
+                widget.setEnabled(not row.running and (free or not row.scan_locked))
 
 
 def _force_stop_worker(runner, post):

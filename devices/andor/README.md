@@ -43,7 +43,7 @@ Do not change the read mode, binning or ROI during a scan: the shape is fixed wh
 
 ## Panel
 
-The window shows the device log, connection state, cooler, exposure, acquisition and read modes, accumulation settings, and a live image/spectrum. Panel actions run as whitelisted jobs on the device thread; a new job is refused (not queued) while another runs, and all panel jobs are refused while a scan owns the device. The 5 s monitor poll pauses during a scan and resumes after it; a failing poll is logged once, not every 5 s.
+The window shows the device log, connection state, cooler, exposure, acquisition and read modes, accumulation settings, and a live image/spectrum. Panel actions run as whitelisted jobs on the device thread; a new job is refused (not queued) while another runs, and while a scan owns the device only settings run: temperature, cooler, exposure time, acquisition mode and accumulation (not the read mode, which sets the size of the recorded arrays, and no acquisition, connect or disconnect). The 5 s monitor poll pauses during a scan and resumes after it; a failing poll is logged once, not every 5 s.
 
 ## Changes from the Mfork version
 
@@ -64,7 +64,7 @@ The diagnostic scripts in the Mfork (`simple_minimal.py`, `zumeng_script.py`) st
 
 ## Tests
 
-`tests/test_andor_device.py` runs offscreen against a fake pylablib: address parsing, lazy import, getters and shapes, nm conversion and calibration caching, setter validation, snap timeout, abort, panel-job refusal during a scan, lifecycle and registration. No SDK or camera is used.
+`tests/test_andor_device.py` runs offscreen against a fake pylablib: address parsing, lazy import, getters and shapes, nm conversion and calibration caching, setter validation, snap timeout, abort, the panel jobs refused during a scan, lifecycle and registration. No SDK or camera is used.
 
 ## User-executed hardware test
 

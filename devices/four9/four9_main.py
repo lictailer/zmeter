@@ -8,6 +8,7 @@ from pathlib import Path
 from PyQt6 import QtCore, QtWidgets, uic
 
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import forward_panel_jobs
 
 from .four9_hardware import MAX_TEMPERATURE_K, MIN_TEMPERATURE_K
 from .four9_logic import Four9Logic
@@ -15,6 +16,9 @@ from .four9_logic import Four9Logic
 
 class Four9(QtWidgets.QWidget):
     """Montana-style manual controls and status display for Four9."""
+
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     def __init__(self, logic: Four9Logic | None = None) -> None:
         super().__init__()
@@ -31,6 +35,7 @@ class Four9(QtWidgets.QWidget):
         self.logic.sig_target_temperature.connect(self._update_target_temperature)
         self.logic.sig_temperature_stable.connect(self._update_stability)
         self.logic.sig_log.connect(self._handle_logic_log)
+        forward_panel_jobs(self)
         self.logic.sig_is_connected.connect(self._update_connection_status)
         self.logic.started.connect(self._on_logic_started)
         self.logic.finished.connect(self._on_logic_finished)

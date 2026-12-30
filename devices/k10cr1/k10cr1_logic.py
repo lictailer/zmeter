@@ -1,5 +1,6 @@
 from collections import deque
 from ctypes import byref, c_char_p, c_int
+import threading
 from time import sleep
 
 from PyQt6 import QtCore
@@ -21,6 +22,8 @@ class K10CR1Logic(QtCore.QThread):
 
     sig_last_pos = QtCore.pyqtSignal(object)
     sig_log = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_connect = QtCore.pyqtSignal(object)
 
     def __init__(self, kinesis_runtime: KinesisRuntime | None = None):
@@ -31,6 +34,9 @@ class K10CR1Logic(QtCore.QThread):
         self.target = 0
         self.last_deg = 0
         self.job = ""
+        # One motion at a time: a move of the scan and one from the panel run
+        # on different threads. A stop does not take it.
+        self._motion_lock = threading.RLock()
 
     def assign_serial(self, serial):
         self.serial_no = c_char_p(bytes(serial, "utf-8"))
@@ -146,91 +152,93 @@ class K10CR1Logic(QtCore.QThread):
         return ism.ISC_ResetStageToDefaults(self.serial_no)
 
     def home(self):
-        milliseconds = c_int(50)
-        self._emit_log("K10CR1 home requested.", "WARNING")
+        with self._motion_lock:
+            milliseconds = c_int(50)
+            self._emit_log("K10CR1 home requested.", "WARNING")
 
-        ism.ISC_StartPolling(self.serial_no, milliseconds)
-        ism.ISC_ClearMessageQueue(self.serial_no)
-        sleep(0.2)
+            ism.ISC_StartPolling(self.serial_no, milliseconds)
+            ism.ISC_ClearMessageQueue(self.serial_no)
+            sleep(0.2)
 
-        homing_inf = ism.MOT_HomingParameters()
-        ism.ISC_SetHomingVelocity(self.serial_no, ism.c_uint(73300335))
-        ism.ISC_RequestHomingParams(self.serial_no)
-        err = int(ism.ISC_GetHomingParamsBlock(self.serial_no, byref(homing_inf)))
+            homing_inf = ism.MOT_HomingParameters()
+            ism.ISC_SetHomingVelocity(self.serial_no, ism.c_uint(73300335))
+            ism.ISC_RequestHomingParams(self.serial_no)
+            err = int(ism.ISC_GetHomingParamsBlock(self.serial_no, byref(homing_inf)))
 
-        if err != 0:
-            self._emit_log(
-                f"K10CR1 could not read homing information (code {err}).",
-                "ERROR",
-            )
-            return False
+            if err != 0:
+                self._emit_log(
+                    f"K10CR1 could not read homing information (code {err}).",
+                    "ERROR",
+                )
+                return False
 
-        ism.ISC_Home(self.serial_no)
-        sleep(0.2)
-        pos = int(ism.ISC_GetPosition(self.serial_no))
-        sleep(0.2)
-        while pos != 0:
-            sleep(0.05)
+            ism.ISC_Home(self.serial_no)
+            sleep(0.2)
             pos = int(ism.ISC_GetPosition(self.serial_no))
-            self.last_deg = pos / 49152000 * 360
-            self.sig_last_pos.emit(pos)
+            sleep(0.2)
+            while pos != 0:
+                sleep(0.05)
+                pos = int(ism.ISC_GetPosition(self.serial_no))
+                self.last_deg = pos / 49152000 * 360
+                self.sig_last_pos.emit(pos)
 
-        ism.ISC_StopPolling(self.serial_no)
-        self._emit_log("K10CR1 home completed.")
-        return True
+            ism.ISC_StopPolling(self.serial_no)
+            self._emit_log("K10CR1 home completed.")
+            return True
 
     def assign_target(self, target):
         self.target = target
 
     def set_angle(self, angle):
-        milliseconds = c_int(50)
-        ism.ISC_StartPolling(self.serial_no, milliseconds)
-        ism.ISC_ClearMessageQueue(self.serial_no)
-        sleep(0.2)
-        move_to = int(angle / 360 * 49152000)
-        ism.ISC_SetMoveAbsolutePosition(self.serial_no, c_int(move_to))
-        sleep(0.2)
+        with self._motion_lock:
+            milliseconds = c_int(50)
+            ism.ISC_StartPolling(self.serial_no, milliseconds)
+            ism.ISC_ClearMessageQueue(self.serial_no)
+            sleep(0.2)
+            move_to = int(angle / 360 * 49152000)
+            ism.ISC_SetMoveAbsolutePosition(self.serial_no, c_int(move_to))
+            sleep(0.2)
 
-        ism.ISC_MoveAbsolute(self.serial_no)
-        sleep(0.2)
-        pos = int(ism.ISC_GetPosition(self.serial_no))
-        sleep(0.2)
-        n = 0
-        m = 0
-
-        last5 = deque(maxlen=5)
-
-        while True:
-            sleep(0.1)
+            ism.ISC_MoveAbsolute(self.serial_no)
+            sleep(0.2)
             pos = int(ism.ISC_GetPosition(self.serial_no))
-            last5.append(pos)
+            sleep(0.2)
+            n = 0
+            m = 0
 
-            self.last_deg = pos / 49152000 * 360
-            self.sig_last_pos.emit(pos)
+            last5 = deque(maxlen=5)
 
-            if min((pos - move_to) % 49152000, (move_to - pos) % 49152000) < 10:
-                m += 1
-                if m > 3:
+            while True:
+                sleep(0.1)
+                pos = int(ism.ISC_GetPosition(self.serial_no))
+                last5.append(pos)
+
+                self.last_deg = pos / 49152000 * 360
+                self.sig_last_pos.emit(pos)
+
+                if min((pos - move_to) % 49152000, (move_to - pos) % 49152000) < 10:
+                    m += 1
+                    if m > 3:
+                        break
+
+                if len(last5) == last5.maxlen and len(set(last5)) == 1:
+                    self._emit_log(
+                        f"K10CR1 position was unchanged for {last5.maxlen} reads "
+                        f"at {pos}; stopping the move loop.",
+                        "WARNING",
+                    )
                     break
 
-            if len(last5) == last5.maxlen and len(set(last5)) == 1:
-                self._emit_log(
-                    f"K10CR1 position was unchanged for {last5.maxlen} reads "
-                    f"at {pos}; stopping the move loop.",
-                    "WARNING",
-                )
-                break
+                n += 1
+                if n > 1000:
+                    self._emit_log(
+                        "K10CR1 move iteration limit was exceeded; "
+                        "stopping the move loop.",
+                        "WARNING",
+                    )
+                    break
 
-            n += 1
-            if n > 1000:
-                self._emit_log(
-                    "K10CR1 move iteration limit was exceeded; "
-                    "stopping the move loop.",
-                    "WARNING",
-                )
-                break
-
-        ism.ISC_StopPolling(self.serial_no)
+            ism.ISC_StopPolling(self.serial_no)
 
     def get_angle(self):
         pos = int(ism.ISC_GetPosition(self.serial_no))
@@ -252,8 +260,10 @@ class K10CR1Logic(QtCore.QThread):
                 self.stop()
             elif job == "set_angle":
                 self.set_angle(self.target)
+                self.sig_panel_job.emit(job, f"{self.target:g} deg")
             elif job == "home":
-                self.home()
+                if self.home():
+                    self.sig_panel_job.emit(job, None)
         except Exception as exc:
             self._emit_log(
                 f"K10CR1 {job or 'job'} failed: {type(exc).__name__}: {exc}",

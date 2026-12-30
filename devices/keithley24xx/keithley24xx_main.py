@@ -9,9 +9,13 @@ import time
 
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
+from zui.panel_changes import change_text, forward_panel_jobs
 
 
 class Keithley24xx(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self, visa_runtime: VisaRuntime | None = None):
         super(Keithley24xx, self).__init__()
         uic.loadUi(str(Path(__file__).with_name("keithley24xx.ui")), self)
@@ -52,11 +56,10 @@ class Keithley24xx(QtWidgets.QWidget):
         self.logic.sig_on_off.connect(self.on_off_label)
         self.logic.sig_nplc.connect(self.update_nplc)
         self.logic.sig_error.connect(self.report_error)
+        forward_panel_jobs(self)
 
     def force_stop(self):
-        # Stop request is only meaningful while a voltage ramp is active.
-        if getattr(self.logic, "_ramp_active", False):
-            self.logic.force_stop = True
+        self.logic.request_force_stop()
 
     def reset(self):
         self.logic.do_reset = True
@@ -69,6 +72,7 @@ class Keithley24xx(QtWidgets.QWidget):
         self.logic.ramp_rate = val
         # Maintain backward-compatibility for any code that still reads volt_ramp_step
         self.logic.volt_ramp_step = val / self.logic.points_per_sec
+        self.panel_changed.emit(change_text("set_ramp_rate", f"{val:g} V/s"))
 
     def set_nplc_from_ui(self):
         self.request_measurement_nplc(float(self.nplc_spinBox.value()))
@@ -110,6 +114,7 @@ class Keithley24xx(QtWidgets.QWidget):
             self.logic.sour_func_to_volt()
         if t == "curr":
             self.logic.sour_func_to_curr()
+        self.panel_changed.emit(change_text("set_source_function", t))
 
     def update_sens_func(self, t):
         if t == "volt":

@@ -25,6 +25,8 @@ class PEM100Logic(QtCore.QThread):
     sig_connected = QtCore.pyqtSignal(bool)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self, hardware: PEM100Hardware | None = None) -> None:
         super().__init__()
@@ -87,13 +89,14 @@ class PEM100Logic(QtCore.QThread):
 
     def submit_ui_job(self, operation: Callable[..., Any], *args: Any) -> bool:
         with self._job_lock:
-            if self._scan_mode:
-                self.sig_error.emit("PEM100 UI commands are disabled during a scan")
+            if self._scan_mode and not operation.__name__.startswith("set_"):
+                self.sig_error.emit("PEM100 readings pause during a scan")
                 return False
             if self.isRunning() or self._job is not None:
                 self.sig_error.emit("PEM100 is busy")
                 return False
-            self._cancel_event.clear()
+            if not self._scan_mode:  # a stop of the scan stays in force
+                self._cancel_event.clear()
             self._job = (operation, args)
             self.start()
             return True
@@ -139,6 +142,7 @@ class PEM100Logic(QtCore.QThread):
         try:
             operation, args = job
             operation(*args)
+            self.sig_panel_job.emit(operation.__name__, args)
         except Exception as exc:
             self.sig_error.emit(str(exc))
         finally:

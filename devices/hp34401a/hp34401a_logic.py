@@ -16,6 +16,8 @@ class HP34401A_Logic(QtCore.QThread):
 
     # ----------- value update signals ---------------
     #signals are used to update the UI with the current value of the parameter
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_NPLC = QtCore.pyqtSignal(object)
     sig_dc_voltage = QtCore.pyqtSignal(object)
 
@@ -180,9 +182,10 @@ class HP34401A_Logic(QtCore.QThread):
 
     # -------------- thread main ---------------------
     def run(self):
+        # During a scan the panel only changes settings; its readings pause.
         if (
             self.reject_signal
-            or self.scan_admission_closed
+            or (self.scan_admission_closed and not self.job.startswith("write_"))
             or not self._connected
             or self._hardware is None
         ):
@@ -193,8 +196,10 @@ class HP34401A_Logic(QtCore.QThread):
         if self.job:
             fn = getattr(self, self.job, None)
             if callable(fn):
+                job = self.job
                 try:
                     fn()
+                    self.sig_panel_job.emit(job, getattr(self, "setpoint_" + job.partition("_")[2], None))
                 except Exception as exc:
                     print(f"[WARN] HP34401A_Logic job '{self.job}' error:", exc)
             else:
@@ -206,9 +211,6 @@ class HP34401A_Logic(QtCore.QThread):
     # -------------- stop helper ---------------------
     def stop(self):
         """Stop the thread and reject new signals."""
-        if self.scan_admission_closed:
-            self.job = ""
-            return
         self._logger.info("Stopping HP34401A logic thread")
         self.reject_signal = True
         self.quit()
@@ -217,8 +219,6 @@ class HP34401A_Logic(QtCore.QThread):
 
     def prepare_scan(self, timeout_ms: int) -> bool:
         self.scan_admission_closed = True
-        self.reject_signal = True
-        self.job = ""
         return not self.isRunning() or self.wait(timeout_ms)
 
     def resume_scan(self) -> bool:

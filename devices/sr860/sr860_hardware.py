@@ -1,5 +1,6 @@
 import logging
 import math
+import threading
 import time
 
 from core.shared_runtime.visa import VisaResourceLease, VisaRuntime
@@ -22,6 +23,9 @@ class SR860_Hardware:
         address : VISA resource string, e.g. 'GPIB0::12::INSTR'
         """
         self._address = address
+        # One exchange with the instrument at a time: the scan and the panel
+        # use it from different threads.
+        self._io_lock = threading.RLock()
         self.visa_runtime = visa_runtime or VisaRuntime()
         self._visa_owner = f"SR860:{id(self):x}"
         self._visa_lease: VisaResourceLease | None = None
@@ -40,7 +44,8 @@ class SR860_Hardware:
     # -------------- low-level helpers ---------------
     def _write(self, cmd: str):
         logging.debug(f"→ {cmd}")
-        self._vi.write(cmd)
+        with self._io_lock:
+            self._vi.write(cmd)
 
     def _query(self, cmd: str) -> str:
         logging.debug(f"? {cmd}")
@@ -48,7 +53,8 @@ class SR860_Hardware:
         count = 0
         while count < 3:
             try:
-                return self._vi.query(cmd).strip()
+                with self._io_lock:
+                    return self._vi.query(cmd).strip()
             except Exception as exc:
                 last_error = exc
                 count += 1
@@ -60,14 +66,15 @@ class SR860_Hardware:
     def _query_once(self, cmd: str, *, timeout_ms: int) -> str:
         """Run one bounded query without risking a duplicate set command."""
         logging.debug(f"? {cmd}")
-        previous_timeout = self._vi.timeout
-        self._vi.timeout = int(timeout_ms)
-        try:
-            return self._vi.query(cmd).strip()
-        except Exception as exc:
-            raise RuntimeError(f"Error querying '{cmd}': {exc}") from exc
-        finally:
-            self._vi.timeout = previous_timeout
+        with self._io_lock:
+            previous_timeout = self._vi.timeout
+            self._vi.timeout = int(timeout_ms)
+            try:
+                return self._vi.query(cmd).strip()
+            except Exception as exc:
+                raise RuntimeError(f"Error querying '{cmd}': {exc}") from exc
+            finally:
+                self._vi.timeout = previous_timeout
 
     @staticmethod
     def _validate_output_value(name, value, low, high) -> float:

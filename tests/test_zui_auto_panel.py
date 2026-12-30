@@ -653,38 +653,59 @@ class EventTests(PanelTestCase):
 
 
 class ScanLockTests(PanelTestCase):
-    WRITES = (
+    LOCKED = ("reset_button", "self_test_button", "connect", "disconnect")
+    STAY = (
         "bias_set", "amplitude_set", "time_constant_set", "note_set", "ping_button",
-        "sweep_button", "auto_phase_button", "home_button", "reset_button",
-        "self_test_button", "set_display_on", "connect", "disconnect",
+        "sweep_button", "auto_phase_button", "home_button", "set_display_on",
+        "bias_read", "temperature_read", "outputs_read", "spectrum_read", "amplitude_stop", "home_stop",
     )
-    STAY = ("bias_read", "temperature_read", "outputs_read", "spectrum_read", "amplitude_stop", "home_stop")
 
-    def assert_locked(self, panel, locked):
-        for name in self.WRITES:
-            self.assertEqual(self.button(panel, name).isEnabled(), not locked, name)
-        for editor in ("bias_editor", "time_constant_editor", "output_enabled_editor", "address"):
-            self.assertEqual(panel.findChild(QtWidgets.QWidget, editor).isEnabled(), not locked, editor)
+    def assert_in_scan(self, panel, in_scan):
+        for name in self.LOCKED:
+            self.assertEqual(self.button(panel, name).isEnabled(), not in_scan, name)
+        self.assertEqual(panel.findChild(QtWidgets.QWidget, "address").isEnabled(), not in_scan)
         for name in self.STAY:
             self.assertTrue(self.button(panel, name).isEnabled(), name)
+        label = panel.findChild(QtWidgets.QLabel, "scan_paused")
+        self.assertEqual(label.isHidden(), not in_scan)
+        self.assertEqual(label.text(), "Live readings paused during scan")
 
-    def test_scan_admission_disables_writes_and_keeps_reads(self):
+    def test_settings_stay_usable_during_a_scan(self):
         panel = self.make_panel()
-        self.assert_locked(panel, False)
+        self.assert_in_scan(panel, False)
         publish_from_thread(self.runner.bus, ScanAdmission("demo_0", True))
-        self.wait_until(lambda: not self.button(panel, "bias_set").isEnabled())
-        self.assert_locked(panel, True)
-        self.assertFalse(panel.findChild(QtWidgets.QLabel, "scan_lock").isHidden())
+        self.wait_until(lambda: not self.button(panel, "connect").isEnabled())
+        self.assert_in_scan(panel, True)
         publish_from_thread(self.runner.bus, ScanAdmission("other_device", False))
         self.flush()
-        self.assert_locked(panel, True)
+        self.assert_in_scan(panel, True)
         publish_from_thread(self.runner.bus, ScanAdmission("demo_0", False))
-        self.wait_until(lambda: self.button(panel, "bias_set").isEnabled())
-        self.assert_locked(panel, False)
+        self.wait_until(lambda: self.button(panel, "connect").isEnabled())
+        self.assert_in_scan(panel, False)
 
-    def test_panel_built_during_a_scan_starts_locked(self):
-        panel = self.make_panel(FakeRunner(in_scan=True))
-        self.assert_locked(panel, True)
+    def test_panel_built_during_a_scan(self):
+        self.assert_in_scan(self.make_panel(FakeRunner(in_scan=True)), True)
+
+    def test_finished_changes_are_reported_with_the_shown_value(self):
+        panel = self.make_panel()
+        changes = []
+        panel.panel_changed.connect(changes.append)
+        for operation, expected in (
+            (Operation.set("bias", 0.5, source=Source.PANEL), "bias changed to 0.5 V"),
+            (Operation.set("ping", 1, source=Source.PANEL), "ping"),
+            (Operation.call("home", source=Source.PANEL), "home"),
+            (Operation.get("bias", source=Source.PANEL), None),
+        ):
+            changes.clear()
+            count = len(self.runner.submitted)
+            panel._submit(operation)
+            self.runner.complete(count, Result.ok(None))
+            self.flush()
+            self.assertEqual(changes, [expected] if expected else [])
+        panel._submit(Operation.set("bias", 0.5, source=Source.PANEL))
+        self.runner.complete(len(self.runner.submitted) - 1, Result.failed("outside device limit"))
+        self.flush()
+        self.assertEqual(changes, [])
 
     def test_busy_long_action_stays_disabled_after_the_scan(self):
         panel = self.make_panel()
@@ -700,7 +721,6 @@ class CustomPanel(AutoPanel):
     def build(self):
         super().build()
         self.custom_label = self.add(QtWidgets.QLabel("custom view"), "Custom")
-        self.custom_button = self.add(QtWidgets.QPushButton("custom write"), "Custom", writes=True)
         self.hide("note")
 
 
@@ -720,11 +740,6 @@ class CustomizationTests(PanelTestCase):
         self.assertIsNotNone(row.findChild(QtWidgets.QDoubleSpinBox, "bias_editor"))
         self.assertIsNotNone(panel.widget_for("outputs").findChild(QtWidgets.QLabel, "R_value"))
         self.assertIsNotNone(panel.widget_for("home").findChild(QtWidgets.QPushButton, "home_stop"))
-        # A widget added with writes=True follows the scan lock.
-        self.runner.bus.publish(ScanAdmission("demo_0", True))
-        self.flush()
-        self.assertFalse(panel.custom_button.isEnabled())
-        self.assertTrue(panel.custom_label.isEnabled())
 
     def test_hiding_every_row_of_a_group_hides_the_group(self):
         panel = self.make_panel()
@@ -930,16 +945,19 @@ class RealRunnerTests(PanelTestCase):
         self.wait_until(lambda: "Ramp of amplitude stopped at" in self.log_text(panel), message=self.log_text(panel))
         self.assertLess(progress.value(), 1000)
 
-    def test_scan_admission_from_the_real_runner_locks_writes(self):
+    def test_a_setting_changed_during_a_scan_of_the_real_runner(self):
         panel = self.make_real_panel()
         self.connect_real(panel)
-        bias_set = self.button(panel, "bias_set")
-        bias_read = self.button(panel, "bias_read")
+        disconnect = self.button(panel, "disconnect")
+        changes = []
+        panel.panel_changed.connect(changes.append)
         self.assertTrue(self.runner.begin_scan())
-        self.wait_until(lambda: not bias_set.isEnabled())
-        self.assertTrue(bias_read.isEnabled())
+        self.wait_until(lambda: not disconnect.isEnabled())
+        self.part(panel, QtWidgets.QDoubleSpinBox, "bias_editor").setValue(0.25)
+        self.button(panel, "bias_set").click()
+        self.wait_until(lambda: changes == ["bias changed to 0.25 V"], message=self.log_text(panel))
         self.runner.end_scan()
-        self.wait_until(lambda: bias_set.isEnabled())
+        self.wait_until(lambda: disconnect.isEnabled())
 
     def test_long_action_stop_force_stops_the_real_runner(self):
         panel = self.make_real_panel()

@@ -75,8 +75,9 @@ class Progress:
 @dataclass(frozen=True)
 class ScanAdmission:
     """A scan took the device (``in_scan=True``) or released it (``False``).
-    While a scan holds the device, panel writes and actions are refused, so a
-    panel disables its write controls."""
+    While a scan holds the device, polling is paused and connect, disconnect,
+    ``reset()`` and ``self_test()`` are refused; other panel writes and
+    actions keep working."""
 
     device: str
     in_scan: bool

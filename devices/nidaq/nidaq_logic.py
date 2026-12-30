@@ -11,6 +11,8 @@ class NIDAQLogic(QtCore.QThread):
     sig_new_write = QtCore.pyqtSignal(object)
     sig_new_read = QtCore.pyqtSignal(object)
     sig_name = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     AO_CHANNELS = ("AO0", "AO1")
     AI_CHANNELS = ("AI0", "AI1", "AI2", "AI3", "AI4", "AI5", "AI6", "AI7")
     # AO readback: each output is wired back to one analog input.
@@ -35,7 +37,6 @@ class NIDAQLogic(QtCore.QThread):
     def prepare_scan(self, timeout_ms: int) -> bool:
         self.scan_admission_closed = True
         self.receieved_stop = True
-        self.job = ""
         return not self.isRunning() or self.wait(timeout_ms)
 
     def resume_scan(self) -> bool:
@@ -95,6 +96,9 @@ class NIDAQLogic(QtCore.QThread):
     #############      start of AO    ###############
     def setup_AO(self, ch, val):
         self.daq.write_single_AO_task("/" + self.dev_name + "/" + ch, val)
+        # The + and - buttons of the panel step from the last value written,
+        # also when a scan wrote it.
+        self.target_AO[ch] = val
         self.sig_new_write.emit([self.AO_channels.index(ch), val])
 
     def set_AO0(self, val):
@@ -184,7 +188,8 @@ class NIDAQLogic(QtCore.QThread):
 
     #####################################################
     def run(self):
-        if self.scan_admission_closed:
+        # During a scan the panel only writes outputs; its readings pause.
+        if self.scan_admission_closed and self.job != "write_AO":
             self.job = ""
             return
         if self.job == "read_AI":
@@ -194,8 +199,10 @@ class NIDAQLogic(QtCore.QThread):
             self.get_sample_count()
 
         elif self.job == "write_AO":
-            self.setup_AO(self.next_channel, self.target_AO[self.next_channel])
-            self.read_AO(self.next_channel)
+            channel, value = self.next_channel, self.target_AO[self.next_channel]
+            self.setup_AO(channel, value)
+            self.sig_panel_job.emit(f"set_{channel}", f"{value:.6g} V")
+            self.read_AO(channel)
 
         elif self.job == "read_AO":
             self.read_AO(self.next_channel)

@@ -10,6 +10,8 @@ class Nema11Logic(QtCore.QThread):
     sig_position = QtCore.pyqtSignal(object)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self, hardware=None):
         super().__init__()
@@ -91,6 +93,7 @@ class Nema11Logic(QtCore.QThread):
         try:
             operation, args = self._job
             operation(*args)
+            self.sig_panel_job.emit(operation.__name__, args)
         except MotorStopped as exc:
             self.sig_status.emit(str(exc))
         except Exception as exc:

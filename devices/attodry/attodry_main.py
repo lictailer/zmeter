@@ -3,12 +3,16 @@ from __future__ import annotations
 from PyQt6 import QtCore, QtWidgets
 
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import forward_panel_jobs
 
 from .attodry_logic import AttoDryLogic, StabilitySettings
 
 
 class AttoDry(QtWidgets.QWidget):
     """Operator panel for sample temperature and Z-field control."""
+
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     TERMINATION_TIMEOUT_MS = 15_000
     LIVE_INTERVAL_MS = 1_000
@@ -214,6 +218,7 @@ class AttoDry(QtWidgets.QWidget):
         self.logic.sig_field_state.connect(self.field_state_label.setText)
         self.logic.sig_status.connect(lambda message: self._log("info", message))
         self.logic.sig_error.connect(lambda message: self._log("error", message))
+        forward_panel_jobs(self)
         self.logic.sig_waiting.connect(self._set_waiting)
 
     def _start_job(self, job_name: str, value: object = None) -> bool:

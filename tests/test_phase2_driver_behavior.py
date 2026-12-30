@@ -262,7 +262,7 @@ class TlpmLifecycleTests(unittest.TestCase):
             start=mock.Mock(),
             do_connect=False,
         )
-        widget = SimpleNamespace(logic=logic, update_info=mock.Mock())
+        widget = SimpleNamespace(logic=logic, update_info=mock.Mock(), _scan_active=False)
 
         result = TLPM._start_logic_job(widget, "do_connect")
 

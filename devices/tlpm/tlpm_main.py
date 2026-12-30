@@ -2,6 +2,7 @@ from pathlib import Path
 
 from PyQt6 import QtWidgets, uic, QtCore
 import sys
+from zui.panel_changes import PAUSED_TEXT, add_paused_label, forward_panel_jobs
 from .tlpm_logic import TLPMLogic
 import numpy as np
 import pyqtgraph as pg
@@ -10,6 +11,8 @@ import pyqtgraph as pg
 class TLPM(QtWidgets.QWidget):
     TERMINATION_TIMEOUT_MS = 10_000
     SCAN_QUIESCE_TIMEOUT_MS = 10_000
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     def __init__(self):
         super(TLPM, self).__init__()
@@ -31,6 +34,8 @@ class TLPM(QtWidgets.QWidget):
         self.logic.sig_power.connect(self.update_power)
         self.logic.sig_info.connect(self.update_info)
         self.logic.sig_connect.connect(self.update_on_off)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self)
 
     def update_on_off(self, status):
         if status:
@@ -65,8 +70,8 @@ class TLPM(QtWidgets.QWidget):
 
     # actions
     def _start_logic_job(self, flag_name):
-        if getattr(self, "_scan_active", False):
-            self.update_info("TLPM UI jobs are paused while a scan owns the device.")
+        if self._scan_active and flag_name != "do_change_wavelength":
+            self.update_info(PAUSED_TEXT)
             return False
         if self.logic.isRunning():
             self.update_info("TLPM is busy. Try again after the current job finishes.")
@@ -130,6 +135,7 @@ class TLPM(QtWidgets.QWidget):
         )
         self._scan_monitor_frequency = float(self.logic.freq)
         self._scan_active = True
+        self.scan_label.show()
         self.logic.scan_admission_closed = True
         self.logic.request_stop()
 
@@ -152,6 +158,7 @@ class TLPM(QtWidgets.QWidget):
         should_resume = self._scan_monitor_was_active and self.logic.is_connected
         resume_frequency = self._scan_monitor_frequency
         self._scan_active = False
+        self.scan_label.hide()
         self._scan_monitor_was_active = False
         self._scan_monitor_frequency = None
         self._monitor_requested = False

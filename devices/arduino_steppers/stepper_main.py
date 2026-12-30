@@ -2,11 +2,16 @@
 from dataclasses import asdict
 import json
 from PyQt6 import QtCore, QtWidgets
+from zui.panel_changes import forward_panel_jobs
+
 from .stepper_hardware import AXES, LOCKED_MESSAGE, MotorLimits
 from .stepper_logic import StepperLogic
 
 
 class ArduinoSteppers(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     route_commands_in_background = True
 
     def __init__(self, hardware=None):
@@ -116,6 +121,7 @@ class ArduinoSteppers(QtWidgets.QWidget):
         self.logic.finished.connect(lambda: self._set_busy(False))
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(lambda message: self.status_label.setText("Stepper error: " + message))
+        forward_panel_jobs(self)
         self._update_controls()
 
     def _limits(self):

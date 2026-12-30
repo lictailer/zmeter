@@ -217,11 +217,15 @@ Made precise by the Runner core (phase 1, PR 4, `zcore/runner.py`):
 - A write to a parameter that declares a ramp is never written in one step
   (PR 5 adds the ramp; PR 4 refused such writes).
 - Scan admission is `begin_scan()` and `end_scan()`, both idempotent. While a
-  scan holds the device, panel writes, actions, connect and disconnect are
-  refused (queued ones are cancelled), panel reads stay allowed, and `reset()`
-  and `self_test()` are refused from every source. `begin_scan()` waits with
-  a bound for a panel call in progress and returns False if it does not
-  finish in time.
+  scan holds the device, connect and disconnect from the panel are refused,
+  and `reset()` and `self_test()` are refused from every source. Every other
+  panel call works and takes turns with the scan on the Runner's thread
+  (amended 2026-12-30, owner's rule: settings stay usable during a scan, for
+  example a lock-in's sensitivity; before, panel writes and actions were
+  refused). The time a scan call waits behind a panel call, for example a
+  ramp, does not count against its timeout. `begin_scan()` waits with a bound
+  for a panel call in progress and returns False if it does not finish in
+  time.
 - A connect is bounded by `Connection.timeout_s` plus 2 s, so a driver that
   honours its own timeout fails first. A connect that times out leaves the
   device in "error"; if it succeeds late, the Runner disconnects again so the
@@ -298,7 +302,7 @@ hardware calls.
 | Connect | state connecting; `device.connect(address, timeout)` on its thread; `identify()` inside the same connection timeout; the identity check against `identity_contains` (skipped once, and logged, when the connect is called with the override); reads every readable parameter once so the panel starts filled; logs missing device limits; state idle. If `identify()` fails or the identity is wrong, the driver is disconnected, nothing else is sent, and the state is error with the reason ("wrong instrument" for a wrong identity). The identity is cleared on disconnect (amended by ADR 005) | `connect()` (default builds `driver_class` and calls its connect), `identify()` |
 | Disconnect | drains the queue, cancels ramps, `device.disconnect()`, state disconnected. No safe value is written; the outputs stay where they are (amended 2026-12-23) | `disconnect()` |
 | Reset, self-test | standard actions, refused during a scan; after reset every parameter is read again | optional `reset()`, `self_test()` |
-| Scan prepare and restore | pauses polling and closes panel writes; reopens and resumes afterwards | nothing |
+| Scan prepare and restore | pauses polling and refuses connect, disconnect, reset and self-test; accepts them and resumes afterwards (amended 2026-12-30) | nothing |
 | Force stop | cancel flag, `stop_hardware()` without queueing, safe values (`force_stop()`); scan Stop uses `halt()`: no safe values, scan writes latched | `stop_hardware()` |
 | Timeout or error | state unknown until the next successful read, shown in the panel | nothing |
 | Terminate | disconnect (no safe values, amended 2026-12-23), thread stopped with a bound | nothing |
@@ -312,8 +316,11 @@ hardware calls.
   signals.
 - `zui/auto_panel.py` builds a control panel from the `DeviceSpec`. Panel
   calls are always asynchronous: a button submits to the Runner and returns,
-  and the result arrives as an event. While a scan has the device, write
-  controls and actions are disabled. A device that needs a custom display
+  and the result arrives as an event. While a scan has the device, polling
+  pauses ("Live readings paused during scan") and only the connection row,
+  Reset and Self-test are disabled; a finished change is emitted as
+  `panel_changed(str)` and the scan writes it to its log with the point
+  number (amended 2026-12-30). A device that needs a custom display
   (waveform, camera view) subclasses `AutoPanel` and adds only the special
   part.
 
@@ -354,10 +361,9 @@ Made precise by the Qt layer (phase 1, PR 6, `zui/event_bridge.py`,
   bridge), unless the Runner already logged the same reason.
 - A ramp's Stop calls `runner.cancel(reason)`; a long action's or long
   trigger's Stop calls `runner.force_stop()` on a daemon thread. Stop and Read
-  buttons are never disabled; during a scan the address and Connect /
-  Disconnect are disabled with the other write controls.
-- Customization: `add(widget, group, writes=False)` (`writes=True` follows the
-  scan lock), `hide(name)` removes a row as if it were `hidden=True`
+  buttons are never disabled; during a scan the address, Connect /
+  Disconnect, Reset and Self-test are disabled.
+- Customization: `add(widget, group)`, `hide(name)` removes a row as if it were `hidden=True`
   (`hide()` without a name is `QWidget.hide()`), `widget_for(name)` returns
   the row widget; its parts have object names such as `<name>_set`.
 
@@ -495,7 +501,7 @@ write passes the device limits. Phase 1 builds no virtual channel.
 | Wait until stable | `Stable(tolerance, duration_s, timeout_s)`; `Runner.wait_stable(name)` | "Wait until stable" in the executor (phase 3) |
 | Several values per read | `MultiParameter`; one hardware read per point | none |
 | Long array reads | `ArrayParameter` with its own timeout and cancellation | Block writes in storage (phase 4) |
-| Self-test, reset, display off | Standard actions `self_test()`, `reset()`, `set_display(on)`; AutoPanel buttons, disabled during scans | One-click display off and dark theme (phase 2) |
+| Self-test, reset, display off | Standard actions `self_test()`, `reset()`, `set_display(on)`; AutoPanel buttons; reset and self-test disabled during scans | One-click display off and dark theme (phase 2) |
 | Grouped writes (nidaq AOs) | Optional `Device.write_many`; `Runner.set_many` | `ChannelService.write_many` (phase 2) |
 | Serial text protocols | Not in phase 1 | A helper shaped by the first serial device migrated (phase 5, batch 3) |
 | Virtual channels | Type reuse only (decision 8) | `VirtualChannel` in phase 2 |
@@ -607,7 +613,7 @@ Added for the first real declarative instrument (Keithley 2450):
   out races; `tests/test_layering.py` enforces the import rules for `zcore`,
   `zui`, and declarative devices.
 - Offscreen GUI: AutoPanel widgets per declaration type, GUI-thread updates,
-  controls disabled during scans.
+  settings usable and connection controls disabled during scans.
 - Integration (simulation): the bridge is tested through the real `MainWindow`
   discovery, `DeviceManager`, and setup capture, not fakes of them. The same
   scans on `mock_device` and `sim_device` produce identical data.

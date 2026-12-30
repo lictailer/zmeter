@@ -4,11 +4,16 @@ from pathlib import Path
 
 from PyQt6 import QtCore, QtWidgets, uic
 
+from zui.panel_changes import forward_panel_jobs
+
 from .mock_device_logic import MockDeviceLogic
 
 
 class MockDevice(QtWidgets.QWidget):
     """Qt widget exposing the fully simulated instrument."""
+
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     def __init__(self, logic: MockDeviceLogic | None = None):
         super().__init__()
@@ -101,6 +106,7 @@ class MockDevice(QtWidgets.QWidget):
         self.logic.sig_connected.connect(self._update_connected)
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(self.status_label.setText)
+        forward_panel_jobs(self)
         self.logic.sig_last_set_A.connect(
             lambda value: self._set_value_label(self.last_set_A_label, value)
         )

@@ -83,8 +83,10 @@ cell opens it.
   headers and saved in the configuration file. Channel names do not change.
 - **Saved configurations:** New, Duplicate, Rename, Delete, a matrix editor,
   **Switch to this config**, and Load / Save / Save as for the file.
-- While a scan runs, Apply, Float all, config switching from the panel, and
-  Load / Save are locked. The scan's own channel writes still run.
+- While a scan runs, Apply, Float all (after its confirmation) and switching
+  the configuration work and take turns with the scan's own channel writes;
+  the scan writes each change to its log. Load / Save, connect and disconnect
+  are locked, because the scan's `config` channel uses the loaded file.
 - Device log: connect, disconnect, Apply, config switches, float-all and errors.
 - After a missing or unexpected reply, or firmware error E5, the box is locked:
   a red line above the status line says so and every command is refused with

@@ -7,11 +7,15 @@ from PyQt6 import QtCore, QtWidgets, uic
 
 from core.shared_runtime.kinesis import KinesisRuntime
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import forward_panel_jobs
 
 from .k10cr1_logic import K10CR1Logic
 
 
 class K10CR1(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self, kinesis_runtime: KinesisRuntime | None = None):
         super(K10CR1, self).__init__()
         uic.loadUi(str(Path(__file__).with_name("k10cr1.ui")), self)
@@ -24,6 +28,7 @@ class K10CR1(QtWidgets.QWidget):
         self.stop_button.clicked.connect(self.force_stop)
         self.logic.sig_last_pos.connect(self.update_pos)
         self.logic.sig_log.connect(self._handle_logic_log)
+        forward_panel_jobs(self)
         self.logic.sig_connect.connect(self.set_on_off)
         configure_device_log(self.log_textEdit)
 

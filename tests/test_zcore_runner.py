@@ -723,16 +723,14 @@ class LifecycleTests(RunnerTestCase):
 
 
 class ScanAdmissionTests(RunnerTestCase):
-    def test_scan_closes_panel_writes_and_actions(self):
+    def test_panel_settings_work_during_a_scan(self):
         self.connect()
         self.assertTrue(self.runner.begin_scan())
         self.assertTrue(self.runner.in_scan)
         refused = [
-            Operation.set("bias", 1.0, source=Source.PANEL),
-            Operation.set_many({"bias": 1.0}, source=Source.PANEL),
-            Operation.call("home", source=Source.PANEL),
+            Operation.connect("addr", source=Source.PANEL),
             Operation.disconnect(source=Source.PANEL),
-            Operation.call("reset", source=Source.SCAN),
+            Operation.call("reset", source=Source.PANEL),
             Operation.call("self_test", source=Source.TEST),
         ]
         for operation in refused:
@@ -740,29 +738,43 @@ class ScanAdmissionTests(RunnerTestCase):
                 result = self.runner.submit(operation).result(WAIT_S)
                 self.assertIs(result.status, Status.FAILED)
                 self.assertTrue(result.reason.startswith("refused"), result.reason)
-        self.assertTrue(self.runner.get("bias", source=Source.PANEL).is_ok)  # reads stay allowed
-        self.assertTrue(self.runner.set("bias", 2.0, source=Source.SCAN).is_ok)
-        self.assertEqual(self.driver.calls, [("get_bias",), ("set_bias", 2.0)])
+        for operation in (
+            Operation.set("bias", 1.0, source=Source.PANEL),
+            Operation.get("bias", source=Source.PANEL),
+            Operation.call("home", source=Source.PANEL),
+            Operation.set("bias", 2.0, source=Source.SCAN),
+        ):
+            with self.subTest(operation=operation.describe(), source=operation.source):
+                self.assertTrue(self.runner.submit(operation).result(WAIT_S).is_ok)
+        self.assertEqual(self.driver_calls("set_bias"), [("set_bias", 1.0), ("set_bias", 2.0)])
 
         self.assertTrue(self.runner.begin_scan())  # idempotent
         self.runner.end_scan()
         self.runner.end_scan()
         self.assertFalse(self.runner.in_scan)
-        self.assertTrue(self.runner.set("bias", 1.0, source=Source.PANEL).is_ok)
 
-    def test_begin_scan_cancels_queued_panel_writes(self):
+    def test_begin_scan_waits_for_the_panel_call_in_progress(self):
         self.connect()
         gate = self.block_worker()
         panel_write = self.runner.submit(Operation.set("bias", 1.0, source=Source.PANEL))
-        panel_read = self.runner.submit(Operation.get("bias", source=Source.PANEL))
-        # The gate read in progress is a panel call, so the scan cannot start yet.
         self.assertFalse(self.runner.begin_scan(timeout_s=0.1))
-        self.assertIs(panel_write.result(WAIT_S).status, Status.CANCELLED)
         self.driver.gate_release.set()
         gate.result(WAIT_S)
-        self.assertTrue(panel_read.result(WAIT_S).is_ok)
+        self.assertTrue(panel_write.result(WAIT_S).is_ok)
         self.assertTrue(self.runner.begin_scan(timeout_s=WAIT_S))
-        self.assertEqual(self.driver_calls("set_bias"), [])
+
+    def test_time_behind_a_panel_call_does_not_count_for_the_scan(self):
+        self.connect()
+        self.assertTrue(self.runner.begin_scan())
+        gate = self.block_worker()  # a panel call
+        scan_read = self.runner.submit(
+            Operation.get("bias", source=Source.SCAN, timeout=0.1), Priority.SCAN
+        )
+        time.sleep(0.3)
+        self.assertFalse(scan_read.done())
+        self.driver.gate_release.set()
+        gate.result(WAIT_S)
+        self.assertTrue(scan_read.result(WAIT_S).is_ok)
 
 
 class SetManyTests(RunnerTestCase):
