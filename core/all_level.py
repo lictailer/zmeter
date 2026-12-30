@@ -9,6 +9,7 @@ from .widget_helpers import clearLayout
 from .individual_setter import IndividualSetter
 from .nested_menu import NestedMenu
 from .array_getters import EMPTY_CATALOG
+from .getter_popup import GetterChoice, GetterGroup, GetterPopup
 from .array_levels import (
     FIXED_AXIS_KEY,
     fixed_level_count,
@@ -48,15 +49,14 @@ class IndividualLevel(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
     # One plain sentence when a click or a typed value was not taken over.
     sig_message = QtCore.pyqtSignal(str)
+    sig_choose_getters = QtCore.pyqtSignal(object)  # this level
 
-    def __init__(self, individual_level_info=None,setter_equipment_info=None,getter_equipment_info=None):
+    def __init__(self, individual_level_info=None,setter_equipment_info=None):
         super(IndividualLevel, self).__init__()
         uic.loadUi("core/ui/individual_level.ui", self)
         self.setter_equipment_info = setter_equipment_info
-        self.getter_equipment_info = getter_equipment_info
-        self.set_record_equipment_info()
+        self.getter_names = frozenset()  # what this level can record now
         self.set_manual_set_channel_menu()
-        self.horizontalLayout.insertWidget(0, self.getter_nested_menu)
         if hasattr(self, "label_3"):
             self.label_3.hide()
         self.manual_set_channel_layout.insertWidget(0, self.manual_set_menu)
@@ -71,7 +71,7 @@ class IndividualLevel(QtWidgets.QWidget):
 
         self.master_add_one_pb.clicked.connect(self.when_add_clicked)
         self.master_delete_one_pb.clicked.connect(self.delete_master)
-        self.record_clean_pb.clicked.connect(self.when_clean_clicked)
+        self.getters_pb.clicked.connect(lambda: self.sig_choose_getters.emit(self))
         self.manual_set_before_add_pb.clicked.connect(self.when_add_manual_set_before_clicked)
         self.manual_set_after_add_pb.clicked.connect(self.when_add_manual_set_after_clicked)
         self.manual_set_before_remove_last_pb.clicked.connect(self.when_remove_last_manual_set_before_clicked)
@@ -82,8 +82,8 @@ class IndividualLevel(QtWidgets.QWidget):
         self.setting_method_le.textChanged.connect(self.store_setting_method)
         self.enable_setting_method_checkBox.toggled.connect(self.store_setting_method)
 
-    # Controls that stay usable on a fixed (array axis) level: the getter
-    # menu (to remove an array getter) and the clean button.
+    # On a fixed (array axis) level the Getters button stays usable, to
+    # remove an array getter.
     _FIXED_LOCKED_WIDGETS = (
         "master_add_one_pb",
         "master_delete_one_pb",
@@ -125,7 +125,7 @@ class IndividualLevel(QtWidgets.QWidget):
             channel = self.individual_level_info.get(FIXED_AXIS_KEY, {}).get('channel', 'an array getter')
             widget.setToolTip(
                 f"Locked: this level is an axis of the array getter {channel}. "
-                "To edit it, remove that getter with the menu next to Record or with Clean."
+                "To edit it, untick that getter with the Getters button of the first unlocked level."
             )
         elif widget in previous:
             widget.setToolTip(previous.pop(widget))
@@ -137,12 +137,6 @@ class IndividualLevel(QtWidgets.QWidget):
             f"level: {level_index} (fixed: {marker.get('name', 'axis')} axis of "
             f"{marker.get('channel', '?')}, {points} points)"
         )
-
-    def set_record_equipment_info(self):
-        self.getter_nested_menu = NestedMenu()
-        self.getter_nested_menu.label.hide()
-        self.getter_nested_menu.set_choices(self.getter_equipment_info or {})
-        self.getter_nested_menu.sig_self_changed.connect(self.when_combobox_changed)
 
     def set_manual_set_channel_menu(self):
         self.manual_set_menu = NestedMenu()
@@ -171,9 +165,9 @@ class IndividualLevel(QtWidgets.QWidget):
             if type(item) == IndividualSetter:
                 item.set_setter_equipment_info(setter_equipment_info)
 
-    def set_getter_equipment_info(self, getter_equipment_info):
-        self.getter_equipment_info = getter_equipment_info
-        self.getter_nested_menu.set_choices(self.getter_equipment_info or {})
+    def set_getter_names(self, names):
+        """The getters this level can record; the Record line marks others."""
+        self.getter_names = frozenset(names)
         if hasattr(self, "individual_level_info"):
             self._show_record_label()
     
@@ -218,7 +212,7 @@ class IndividualLevel(QtWidgets.QWidget):
         if len(getters) == 0:
             self.record_label.setText('Record: (none)')
             return
-        choices = self.getter_nested_menu.choice_names
+        choices = self.getter_names
         self.record_label.setText(
             'Record: ' + ', '.join(mark_unresolved(g, choices) for g in getters)
         )
@@ -353,25 +347,6 @@ class IndividualLevel(QtWidgets.QWidget):
         self.individual_level_info['setters'].pop(f'setter{n-1}')
         # self.setting_method_changed()
 
-    def when_combobox_changed(self, widget):
-        channel = widget.name
-        if channel == 'void':
-            return
-        getters = [g for g in self.individual_level_info['getters'] if g != 'none']
-        if channel in getters:
-            getters.remove(channel)
-        else:
-            getters.append(channel)
-        self.individual_level_info['getters'] = getters
-        self._refresh_record_label()
-        self.sig_info_changed.emit([self, self.individual_level_info])
-
-    def when_clean_clicked(self):
-        self.individual_level_info['getters'] = ['none']
-        self._refresh_record_label()
-        # self.getter_nested_menu.setCurrentIndex(0)
-        self.sig_info_changed.emit([self, self.individual_level_info])
-
     def when_settle_time_changed(self, value):
         self.individual_level_info['settle_time'] = float(value)
         self.sig_info_changed.emit([self, self.individual_level_info])
@@ -412,6 +387,10 @@ class AllLevelSetting(QtWidgets.QWidget):
         self.setter_equipment_info = setter_equipment_info or {}
         self.array_catalog = array_catalog or EMPTY_CATALOG
         self.last_sync_mapping = {}
+        self.getter_popup = GetterPopup(self)
+        self.getter_popup.sig_ticked.connect(self._on_getter_ticked)
+        self.getter_popup.sig_clear_all.connect(self._on_clear_getters)
+        self._popup_level = None  # the level the popup is open for
         self.all_level_info = {}
         if all_level_info:
             self.set_info(all_level_info)
@@ -419,7 +398,7 @@ class AllLevelSetting(QtWidgets.QWidget):
     def set_array_catalog(self, array_catalog):
         """Use ``array_catalog`` from now on; the levels are not touched here."""
         self.array_catalog = array_catalog or EMPTY_CATALOG
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
 
     def _apply_fixed_level_sync(self, refresh=False):
         """Run the fixed-level sync on the model; widgets are not rebuilt."""
@@ -430,6 +409,7 @@ class AllLevelSetting(QtWidgets.QWidget):
             self.all_level_info = result.levels
             if result.renumbered:
                 self.last_sync_mapping = dict(result.mapping)
+                self._popup_level = result.mapping.get(self._popup_level)
                 self.sig_levels_renumbered.emit(dict(result.mapping))
         return result
 
@@ -457,7 +437,7 @@ class AllLevelSetting(QtWidgets.QWidget):
 
     def set_getter_equipment_info(self, getter_equipment_info):
         self.getter_equipment_info = getter_equipment_info or {}
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         self._cleanup_stale_average_getters()
         self._refresh_record_labels()
         self.sig_info_changed.emit(self.all_level_info)
@@ -477,7 +457,7 @@ class AllLevelSetting(QtWidgets.QWidget):
         self.getter_equipment_info = getter_equipment_info or {}
         for _level_index, level_widget in self._iter_level_widgets():
             level_widget.set_setter_equipment_info(self.setter_equipment_info)
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         
     def _iter_level_widgets(self):
         for i in range(self.verticalLayout.count()):
@@ -498,64 +478,117 @@ class AllLevelSetting(QtWidgets.QWidget):
                 output.append(getter)
         return output
 
-    def _without_array_getters(self, choices):
-        catalog = self.array_catalog
-        if isinstance(choices, dict):
-            output = {}
-            for device, channels in choices.items():
-                if isinstance(channels, list):
-                    output[device] = [
-                        channel
-                        for channel in channels
-                        if not (
-                            isinstance(channel, str)
-                            and catalog.is_array(f"{device}_{channel}")
-                        )
-                    ]
-                else:
-                    output[device] = channels
-            return output
-        if isinstance(choices, list):
-            return [self._without_array_getters(item) for item in choices]
-        return choices
+    # --- getters: the popup and what each level can record ---------------
 
-    def _build_getter_menu_for_level(self, level_index):
-        level_info = self.all_level_info.get(f"level{level_index}", {})
-        if is_fixed_level(level_info):
-            # Only the array getters already here, so choosing one removes it.
-            return [
-                getter for getter in level_info.get("getters", []) if getter != "none"
-            ]
-        base_choices = copy.deepcopy(self.getter_equipment_info or {})
-        innermost_user = self.fixed_level_count()
-        if level_index != innermost_user:
-            base_choices = self._without_array_getters(base_choices)
+    def open_getter_popup(self, level_widget):
+        self._popup_level = next(
+            index for index, widget in self._iter_level_widgets() if widget is level_widget
+        )
+        self._show_getter_popup()
+        self.getter_popup.open_below(level_widget.getters_pb)
 
-        if isinstance(base_choices, dict):
-            output_choices = base_choices
-            for source_level in range(level_index):
-                source_getters = self._get_direct_getters_for_level(source_level)
-                if len(source_getters) == 0:
+    def _show_getter_popup(self):
+        level = self._popup_level
+        if level is None:  # its fixed level is gone
+            self.getter_popup.close()
+            return
+        self.getter_popup.show_groups(f"Getters of level {level}", self.getter_groups(level))
+
+    def _on_getter_ticked(self, token, on):
+        self.set_getter(self._popup_level, token, on)
+
+    def _on_clear_getters(self):
+        self.clear_getters(self._popup_level)
+
+    def _level_getters(self, level_index):
+        getters = self.all_level_info.get(f"level{level_index}", {}).get("getters", [])
+        return [getter for getter in getters if getter != "none"]
+
+    def _getter_levels(self, level_index):
+        """The levels whose getters the popup of ``level_index`` shows. Array
+        getters ticked on the innermost user level are recorded on the fixed
+        level below it."""
+        fixed = self.fixed_level_count()
+        return (level_index, 0) if fixed and level_index == fixed else (level_index,)
+
+    def set_getter(self, level_index, token, on):
+        """Record ``token`` on a level after its other getters, or stop
+        recording it."""
+        for index in self._getter_levels(level_index):
+            if token in self._level_getters(index):
+                if on:
+                    return
+                left = [getter for getter in self._level_getters(index) if getter != token]
+                self.all_level_info[f"level{index}"]["getters"] = left or ["none"]
+        if on:
+            level_info = self.all_level_info[f"level{level_index}"]
+            level_info["getters"] = [*self._level_getters(level_index), token]
+        self._levels_edited()
+
+    def clear_getters(self, level_index):
+        for index in self._getter_levels(level_index):
+            self.all_level_info[f"level{index}"]["getters"] = ["none"]
+        self._levels_edited()
+
+    def _why_no_array(self, level_index, channel, shown):
+        """Why the level cannot record the array getter ``channel``, or ""."""
+        if level_index != self.fixed_level_count():
+            return "an array getter needs the innermost level"
+        reference = next((info for info in map(self.array_catalog.info, shown) if info is not None), None)
+        info = self.array_catalog.info(channel)
+        if reference is None or info is None:
+            return ""
+        if (info.axes, info.shape) == (reference.axes, reference.shape):
+            return ""
+        return f"its size differs from {reference.label()}, and all array getters need the same"
+
+    def getter_groups(self, level_index):
+        """What the popup of a level shows: the devices, the averages of the
+        lower levels, and recorded channels that no longer exist."""
+        recorded = [g for index in self._getter_levels(level_index) for g in self._level_getters(index)]
+        fixed_level = level_index < self.fixed_level_count()
+        arrays = self._level_getters(0) if self.fixed_level_count() else []
+        entries = {}  # group name -> choices
+        known = set()
+        for device, channels in self.getter_equipment_info.items():
+            for channel in channels:
+                token = f"{device}_{channel}"
+                known.add(token)
+                on = token in recorded
+                if fixed_level and not on:
                     continue
-                output_choices[f"level{source_level}_average"] = source_getters
-            return output_choices
+                blocked = ""
+                if not on and self.array_catalog.is_array(token):
+                    blocked = self._why_no_array(level_index, token, arrays)
+                entries.setdefault(device, []).append(GetterChoice(token, channel, on, blocked=blocked))
+        for source in () if fixed_level else range(level_index):
+            for getter in self._get_direct_getters_for_level(source):
+                token = f"level{source}_average_{getter}"
+                known.add(token)
+                entries.setdefault(f"Average of level {source}", []).append(
+                    GetterChoice(token, getter, token in recorded)
+                )
+        for token in recorded:
+            if token in known:
+                continue
+            devices = [name for name in self.getter_equipment_info if token.startswith(f"{name}_")]
+            device = max(devices, key=len, default="Not available")
+            text = token.removeprefix(f"{device}_")
+            entries.setdefault(device, []).append(GetterChoice(token, text, True, missing=True))
+        return [GetterGroup(name, tuple(choices)) for name, choices in entries.items()]
 
-        if isinstance(base_choices, list):
-            output_choices = base_choices
-            for source_level in range(level_index):
-                source_getters = self._get_direct_getters_for_level(source_level)
-                if len(source_getters) == 0:
-                    continue
-                output_choices.append({f"level{source_level}_average": source_getters})
-            return output_choices
-
-        return base_choices
-
-    def _refresh_getter_menus(self):
+    def _refresh_getter_choices(self):
+        """The channels, or the getters of a level, changed."""
+        channels = {f"{device}_{name}" for device, names in self.getter_equipment_info.items() for name in names}
+        averages = set()
         for level_index, level_widget in self._iter_level_widgets():
-            level_widget.set_getter_equipment_info(
-                self._build_getter_menu_for_level(level_index)
-            )
+            level_widget.set_getter_names(channels | averages)
+            averages |= {
+                f"level{level_index}_average_{getter}"
+                for getter in self._get_direct_getters_for_level(level_index)
+            }
+        if self.getter_popup.isVisible():
+            self._show_getter_popup()
 
     def _refresh_record_labels(self):
         for level_index, level_widget in self._iter_level_widgets():
@@ -634,7 +667,6 @@ class AllLevelSetting(QtWidgets.QWidget):
             w = IndividualLevel(
                 individual_level_info=self.all_level_info[level_key],
                 setter_equipment_info=self.setter_equipment_info,
-                getter_equipment_info={},
             )
             self.verticalLayout.addWidget(w)
             if w.is_fixed:
@@ -644,25 +676,26 @@ class AllLevelSetting(QtWidgets.QWidget):
             w.apply_fixed_lock()
             w.sig_info_changed.connect(self.update_info)
             w.sig_message.connect(self.sig_warning)
+            w.sig_choose_getters.connect(self.open_getter_popup)
 
         self._cleanup_stale_average_getters()
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         self._refresh_record_labels()
         self.sig_info_changed.emit(self.all_level_info)
 
     def add_level(self):
         w = IndividualLevel(
             setter_equipment_info=self.setter_equipment_info,
-            getter_equipment_info={},
         )
         # w.set_setter_equipment_info(self.equipment_info)
         self.verticalLayout.addWidget(w)
         w.groupBox.setTitle(f"level: {self.verticalLayout.count()-1}")
         w.sig_info_changed.connect(self.update_info)
         w.sig_message.connect(self.sig_warning)
+        w.sig_choose_getters.connect(self.open_getter_popup)
         self.all_level_info[f"level{self.verticalLayout.count()-1}"] = w.individual_level_info
         self._cleanup_stale_average_getters()
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         self._refresh_record_labels()
         self.sig_info_changed.emit(self.all_level_info)
 
@@ -683,8 +716,10 @@ class AllLevelSetting(QtWidgets.QWidget):
         self.verticalLayout.removeWidget(w)
         w.deleteLater()
         self.all_level_info.pop(f'level{n-1}')
+        if self._popup_level == n - 1:
+            self._popup_level = None
         self._cleanup_stale_average_getters()
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         self._refresh_record_labels()
         self.sig_info_changed.emit(self.all_level_info)
 
@@ -697,11 +732,15 @@ class AllLevelSetting(QtWidgets.QWidget):
                 n = i
                 break
         self.all_level_info[f'level{n}'] = info
+        self._levels_edited()
+
+    def _levels_edited(self):
+        """Bring the editor in step after the levels changed."""
         if self._apply_fixed_level_sync().changed:
             self._rebuild_widgets()
             return
         self._cleanup_stale_average_getters()
-        self._refresh_getter_menus()
+        self._refresh_getter_choices()
         self._refresh_record_labels()
         self.sig_info_changed.emit(self.all_level_info)
         # print("all level info emitted")

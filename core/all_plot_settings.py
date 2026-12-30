@@ -8,6 +8,27 @@ from .array_levels import remap_plot_token
 import re
 
 
+_GETTER_TOKEN = re.compile(r"^(L\d+G)\d+_(.*)$")
+
+
+def select_or_default(combo_box, values, preferred_value):
+    """Select ``preferred_value``, else the first of ``values``. The number of
+    a getter in ``L0G2_name`` moves when an earlier getter of its level is
+    removed, so a getter is also found by its level and name."""
+    if len(values) == 0:
+        combo_box.setCurrentText("")
+        return ""
+    if preferred_value not in values:
+        wanted = _GETTER_TOKEN.match(preferred_value or "")
+        found = (_GETTER_TOKEN.match(value) for value in values)
+        preferred_value = next(
+            (match.string for match in found if wanted and match and match.groups() == wanted.groups()),
+            values[0],
+        )
+    combo_box.setCurrentText(preferred_value)
+    return preferred_value
+
+
 class IndividualImagePlotSetting(QtWidgets.QWidget):
     sig_info_changed = QtCore.pyqtSignal(object)
     
@@ -67,16 +88,6 @@ class IndividualImagePlotSetting(QtWidgets.QWidget):
                     z_values.append(f'L{li}G{gi}_{getter}')
         return x_values,y_values, z_values
 
-    def _select_or_default(self, combo_box, values, preferred_value):
-        if len(values) == 0:
-            combo_box.setCurrentText("")
-            return ""
-        if preferred_value in values:
-            combo_box.setCurrentText(preferred_value)
-            return preferred_value
-        combo_box.setCurrentIndex(0)
-        return combo_box.currentText()
-
     def update_choices(self):
         self.is_setting_info=True
         x_values, y_values,  z_values = self.calculate_choices()
@@ -90,9 +101,9 @@ class IndividualImagePlotSetting(QtWidgets.QWidget):
         self.comboBox_y.addItems(y_values)
         self.comboBox_z.addItems(z_values)
         self.comboBox_x.addItems(x_values)
-        self.info["x"] = self._select_or_default(self.comboBox_x, x_values, previous_x)
-        self.info["y"] = self._select_or_default(self.comboBox_y, y_values, previous_y)
-        self.info["z"] = self._select_or_default(self.comboBox_z, z_values, previous_z)
+        self.info["x"] = select_or_default(self.comboBox_x, x_values, previous_x)
+        self.info["y"] = select_or_default(self.comboBox_y, y_values, previous_y)
+        self.info["z"] = select_or_default(self.comboBox_z, z_values, previous_z)
         self.is_setting_info=False
     def emit_signal(self):
         self.sig_info_changed.emit([self, self.info])
@@ -148,9 +159,9 @@ class IndividualImagePlotSetting(QtWidgets.QWidget):
         self.info = info
         self.is_setting_info = True
         x_values, y_values, z_values = self.calculate_choices()
-        self.info["x"] = self._select_or_default(self.comboBox_x, x_values, self.info.get("x", ""))
-        self.info["y"] = self._select_or_default(self.comboBox_y, y_values, self.info.get("y", ""))
-        self.info["z"] = self._select_or_default(self.comboBox_z, z_values, self.info.get("z", ""))
+        self.info["x"] = select_or_default(self.comboBox_x, x_values, self.info.get("x", ""))
+        self.info["y"] = select_or_default(self.comboBox_y, y_values, self.info.get("y", ""))
+        self.info["z"] = select_or_default(self.comboBox_z, z_values, self.info.get("z", ""))
         self.is_setting_info = False
         self.emit_signal()
 
@@ -202,16 +213,6 @@ class IndividualLinePlotSetting(QtWidgets.QWidget):
                     y_values.append(f'L{li}G{gi}_{getter}')
         return x_values, y_values
 
-    def _select_or_default(self, combo_box, values, preferred_value):
-        if len(values) == 0:
-            combo_box.setCurrentText("")
-            return ""
-        if preferred_value in values:
-            combo_box.setCurrentText(preferred_value)
-            return preferred_value
-        combo_box.setCurrentIndex(0)
-        return combo_box.currentText()
-
     def update_choices(self):
         self.is_setting_choice = True
         x_values, y_values = self.calculate_choices()
@@ -221,8 +222,8 @@ class IndividualLinePlotSetting(QtWidgets.QWidget):
         self.comboBox_y.clear()
         self.comboBox_y.addItems(y_values)
         self.comboBox_x.addItems(x_values)
-        self.info["x"] = self._select_or_default(self.comboBox_x, x_values, previous_x)
-        self.info["y"] = self._select_or_default(self.comboBox_y, y_values, previous_y)
+        self.info["x"] = select_or_default(self.comboBox_x, x_values, previous_x)
+        self.info["y"] = select_or_default(self.comboBox_y, y_values, previous_y)
         self.is_setting_choice =False
         
 
@@ -270,8 +271,8 @@ class IndividualLinePlotSetting(QtWidgets.QWidget):
         self.info = info
         self.is_setting_choice = True
         x_values, y_values = self.calculate_choices()
-        self.info["x"] = self._select_or_default(self.comboBox_x, x_values, info.get("x", ""))
-        self.info["y"] = self._select_or_default(self.comboBox_y, y_values, info.get("y", ""))
+        self.info["x"] = select_or_default(self.comboBox_x, x_values, info.get("x", ""))
+        self.info["y"] = select_or_default(self.comboBox_y, y_values, info.get("y", ""))
         self.is_setting_choice = False
         self.emit_signal()
 
