@@ -43,10 +43,10 @@ and 2.
   Load..., Save as..., Enter ZMeter and Quit. There is no Save button: the
   list is saved automatically on Enter ZMeter and on Quit (amended after the
   phase 2 call 2 review). Remove takes the row away without a question.
-  Names can be edited in the table until Enter ZMeter; a name that is not
-  valid or that is already used is marked red while it is typed and is
-  refused, and a loaded row whose name is not valid or repeats another row's
-  name is marked red.
+  Names are edited in the table until Enter ZMeter (see "Made precise in
+  phase 2 U1"); a name that is not valid or that is already used is marked
+  red while it is typed and is refused, and a loaded row whose name is not
+  valid or repeats another row's name is marked red.
 - Every valid entry is built (panel and logic constructed) when it is loaded or
   added. Building opens no connection. Nothing connects by itself.
 - Connect all connects every built, disconnected device in list order without
@@ -435,6 +435,22 @@ Made precise in phase 2 PR 7 (user decisions of 2026-12-09):
   then uses its default range). Closing the popup (Cancel, Esc or the close
   button) with changes that are not applied asks Apply / Discard / Keep
   editing (amended after the phase 2 call 2 review).
+
+Made precise in phase 2 U1 (channel and window update, block 1):
+
+- **Size.** The window opens maximized. Its normal size is about 1700 x 870,
+  smaller on a small screen. Name, Driver, Address and Identity share the
+  width that Status and Actions leave, until the operator drags a column.
+- **Order.** Move up and Move down move the selected row, also while its
+  device is connected; nothing is sent to the device (`Session.move`). The
+  order is saved with the list. `freeze()` hands it to the device manager, so
+  the main window's device buttons and channel menus follow it. Devices added
+  after Enter ZMeter come last, and the two buttons are hidden then.
+- **Name box.** The name is a text box that is always visible, on one line.
+  Enter or leaving it applies the name, Esc restores it. An empty, invalid or
+  used name turns red with the reason and is not applied; the old name
+  returns when the box is left. The box is read-only while the device is
+  connected and after Enter ZMeter.
 
 ## Relation to earlier ADRs
 

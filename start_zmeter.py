@@ -197,7 +197,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
 
         manager_window.entered.connect(enter)
         manager_window.quit_requested.connect(app.quit)
-        manager_window.show()
+        manager_window.showMaximized()
         if not start.has_working_file:
             manager_window.offer_first_start(workbook_path)
         if manager_window.isVisible():
