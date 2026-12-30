@@ -1727,7 +1727,11 @@ class Runner:
         (``RampGroup.attach``)."""
         operation = job.operation
         group, index = operation.args
-        refusal = self._not_connected(operation) or self._admission(operation)
+        refusal = self._not_connected(operation)
+        if refusal:
+            group.cannot_read(index)
+            return refusal
+        refusal = self._admission(operation)
         if refusal:
             return refusal
         targets = {}
@@ -1743,8 +1747,13 @@ class Runner:
             legs = {}
             for name, target in targets.items():
                 parameter = self._settable[name]
+                try:
+                    start = self._ramp_start(parameter)
+                except Exception:
+                    group.cannot_read(index)
+                    raise
                 legs[name] = Leg(
-                    self._ramp_start(parameter),
+                    start,
                     target,
                     self._ramp_rate(parameter),
                     parameter.ramp.interval,

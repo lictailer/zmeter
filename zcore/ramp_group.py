@@ -17,7 +17,9 @@ the shared plan and holds the Runners in step:
 * ``should_stop()`` ends the move after a step that every member has written,
   so the outputs stay on the line. A member that ends early (its device was
   stopped, refused, failed or timed out) stops the others before their next
-  write.
+  write;
+* ``unread`` holds the members whose start value could not be read. No output
+  has moved then, and the caller can move each output on its own.
 
 Qt-free; no driver call is made here.
 """
@@ -85,6 +87,7 @@ class RampGroup:
         self._period = 0.0
         self.abort_reason = ""
         self.stop_requested = False  # ``should_stop()`` ended the move
+        self.unread: set[int] = set()  # members without a start value
 
     # --- the caller -------------------------------------------------------
 
@@ -93,6 +96,13 @@ class RampGroup:
         future.add_done_callback(lambda done: self._ended(index, done.result()))
 
     # --- the members (Runner threads) -------------------------------------
+
+    def cannot_read(self, index: int) -> None:
+        """The start values of member ``index`` cannot be read; ignored once
+        it has them."""
+        with self._cv:
+            if self._written[index] < 0:
+                self.unread.add(index)
 
     def join(self, index: int, legs: dict) -> None:
         """Member ``index`` is ready to move its outputs, ``{key: Leg}`` with
