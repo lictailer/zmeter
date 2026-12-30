@@ -5,7 +5,6 @@ from functools import partial
 import json
 import re
 import time
-import traceback
 import sys
 
 import numpy as np
@@ -24,6 +23,7 @@ from .scan_recipe import unpack_recipe
 import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
+from .shared_runtime.job_thread import JobThread
 from zcore import watchdog
 from zcore.channels.skip_count import count_skipped_points
 from .scan_hooks import ScanFinished
@@ -126,27 +126,6 @@ class _ScanJSONEncoder(json.JSONEncoder):
         if isinstance(obj, float) and np.isnan(obj):
             return "NaN"
         return super().default(obj)
-
-
-class _BoundaryWorker(QtCore.QObject):
-    done = QtCore.pyqtSignal()
-
-    def __init__(self, operation):
-        super().__init__()
-        self._operation = operation
-        self.outcome = None
-
-    @QtCore.pyqtSlot()
-    def run(self):
-        try:
-            self.outcome = _BoundaryOutcome(value=self._operation())
-        except Exception as exc:
-            self.outcome = _BoundaryOutcome(
-                error=exc,
-                traceback_text=traceback.format_exc(),
-            )
-        finally:
-            self.done.emit()
 
 
 def _write_json_payload(path, payload):
@@ -566,7 +545,6 @@ class Scan(QtWidgets.QWidget):
         self._scan_state = "idle"
         self._last_start_error = None
         self._boundary_thread = None
-        self._boundary_worker = None
         self._boundary_completion = None
         self._runtime_activity_reservation = None
         self._participating_device_ids = ()
@@ -690,33 +668,26 @@ class Scan(QtWidgets.QWidget):
         if active is not None and active.isRunning():
             raise RuntimeError("scan boundary worker is already running")
 
-        thread = QtCore.QThread(self)
-        worker = _BoundaryWorker(operation)
-        worker.moveToThread(thread)
+        thread = JobThread(operation, self)
         self._boundary_thread = thread
-        self._boundary_worker = worker
         self._boundary_completion = completion
-        thread.started.connect(worker.run)
-        worker.done.connect(thread.quit)
-        worker.done.connect(worker.deleteLater)
         thread.finished.connect(self._boundary_job_finished)
         thread.start()
 
     @QtCore.pyqtSlot()
     def _boundary_job_finished(self):
-        worker = self._boundary_worker
-        outcome = None if worker is None else worker.outcome
-        completion = self._boundary_completion
         thread = self._boundary_thread
-        self._boundary_worker = None
+        completion = self._boundary_completion
         self._boundary_thread = None
         self._boundary_completion = None
-        if thread is not None:
-            thread.deleteLater()
-        if outcome is None:
+        if thread is not None and thread.done:
+            outcome = _BoundaryOutcome(thread.value, thread.error, thread.traceback_text)
+        else:
             outcome = _BoundaryOutcome(
                 error=RuntimeError("scan boundary worker returned no outcome")
             )
+        if thread is not None:
+            thread.deleteLater()
         if completion is not None:
             completion(outcome)
 
