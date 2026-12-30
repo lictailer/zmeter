@@ -351,21 +351,23 @@ class ChannelService:
         except KeyError:
             return None
 
-    def history(self, channel: ChannelId | str):
+    def history(self, channel: ChannelId | str, *, fresh: bool = False):
         """The last value set on ``channel`` since its device connected, from
-        a scan, the queue, a panel or a stopped ramp. Raises
+        a scan, the queue, a panel or a stopped ramp; with ``fresh`` the
+        instrument is asked, if it can answer. Raises
         ``HistoryUnknownError`` when there is none."""
         full = _full(channel)
         if not self.has_history(channel):
             raise HistoryUnknownError(f"{full} has no History")
         device, name = self._split(self._history_channel(channel))
-        return self._provider_for(device).history(device, name)
+        return self._provider_for(device).history(device, name, fresh=fresh)
 
-    def readback(self, output: ChannelId | str, source: str):
+    def readback(self, output: ChannelId | str, source: str, *, fresh: bool = False):
         """The present value of control channel ``output`` from its readback
         ``source``: ``HISTORY`` or a readout channel. For a compensated target
-        the correction is taken off, so it is the value a write would need."""
-        value = self.history(output) if source == HISTORY else self.read(source)
+        the correction is taken off, so it is the value a write would need.
+        ``fresh``: also ``HISTORY`` asks the instrument."""
+        value = self.history(output, fresh=fresh) if source == HISTORY else self.read(source)
         full = _full(output)
         device, name = self._split(output)
         provider = self._provider_for(device)
