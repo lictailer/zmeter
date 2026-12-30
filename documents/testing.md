@@ -260,7 +260,7 @@ python -B -m unittest -v tests.test_scanlist_drag
 
 ```powershell
 python -B -m unittest tests.test_queue_model -v
-python -B -m unittest -v tests.test_manual_set_item tests.test_scan_queue_configuration_lock tests.test_scanlist_live_queue tests.test_scan_regression tests.test_scanlist_shutdown tests.test_scan_catalog_consumers tests.test_mainwindow_shutdown
+python -B -m unittest -v tests.test_manual_set_item tests.test_scan_queue_configuration_lock tests.test_changes_during_scan tests.test_scanlist_live_queue tests.test_scan_regression tests.test_scanlist_shutdown tests.test_scan_catalog_consumers tests.test_mainwindow_shutdown
 python -B -m unittest -v tests.test_queue_experience tests.test_zcore_channel_artificial_write
 ```
 
@@ -271,6 +271,11 @@ preserved pending work after Stop, per-item manual-set thread affinity and GUI
 responsiveness, sequential completion, and the single outer queue activity
 lease. They must not import OptiCool or another vendor runtime, invent a device
 timeout, or hard-terminate a `QThread`.
+
+`tests.test_changes_during_scan` proves that plots added, changed or removed
+during a scan show the points measured so far and the points that follow, that
+plots, plots per page and Save setting are not locked, and that each Resume
+(not a Stop) reads the device settings once and logs what changed.
 
 They also cover the queue rules of the experience update: "Stop on failure"
 (on by default, the value at the moment of the failure counts, later items stay

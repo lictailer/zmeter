@@ -91,7 +91,7 @@ A getter declared in a device's `ARRAY_GETTERS` (see [device_contract.md](device
 
 A full channel name is split with the device list (the longest matching device name), not at a fixed underscore count. Reads and writes of a point go to the channel service's `write_many` / `read_many`, which run one task per device on one thread pool per session (phase 2 PR 13; before, a new pool per point). This permits different devices to operate concurrently but deliberately keeps commands for one device sequential. A failure is raised for the first failing device in submission order after every device of that phase has finished.
 
-Do not assume a vendor transport is thread-safe. If a device can also be used by monitoring or UI jobs, its registered lifecycle must prevent contention. Before the scan worker starts, `Scan` seals executable settings while leaving the scan name and comments editable, then captures the physical devices referenced by executable setters, getters, averaged-getter sources, and manual before/after writes. Completion snapshots use the latest name and comments entered by the operator. The bounded scan-boundary worker calls `stop_scan()` for that immutable participating set and initializes NumPy result arrays from a copied level model. Each driver owns its monitor-intent snapshot and marshals only Qt timer/widget changes to the owner thread; core does not perform a second generic `stop_monitor()` pass. An explicit `False` preparation result is failure. Only successful preparation returns to the GUI thread for plot setup and `ScanLogic.start()`; a failure calls idempotent `start_scan()` for the same captured set before releasing the runtime reservation. Plot-only and default channels do not participate; an artificial or compensated channel, written or read, expands to the physical devices of its original channels and readbacks.
+Do not assume a vendor transport is thread-safe. If a device can also be used by monitoring or UI jobs, its registered lifecycle must prevent contention. Before the scan worker starts, `Scan` seals executable settings (levels, sweep, readouts and Load) while leaving the scan name, the comments, the plots, the plots per page and Save setting usable, then captures the physical devices referenced by executable setters, getters, averaged-getter sources, and manual before/after writes. Completion snapshots use the latest name and comments entered by the operator. The bounded scan-boundary worker calls `stop_scan()` for that immutable participating set and initializes NumPy result arrays from a copied level model. Each driver owns its monitor-intent snapshot and marshals only Qt timer/widget changes to the owner thread; core does not perform a second generic `stop_monitor()` pass. An explicit `False` preparation result is failure. Only successful preparation returns to the GUI thread for plot setup and `ScanLogic.start()`; a failure calls idempotent `start_scan()` for the same captured set before releasing the runtime reservation. Plot-only and default channels do not participate; an artificial or compensated channel, written or read, expands to the physical devices of its original channels and readbacks.
 
 ## Limits and skipped points
 
@@ -105,10 +105,14 @@ What the operator sees:
 
 Changing rejection or artificial-pair behavior requires focused tests for writes not performed, recursion choice, retained target/current state, `NaN` placement, force-stop propagation, and next-point recovery.
 
+## Plots during a scan
+
+Plots of recorded readouts can be added, changed and removed while the scan runs, and so can the plots per page. The plots are then built again and filled with the points measured so far, as they are with **Update Plots**. The changed plots are saved in the scan file. A plot never changes what is measured.
+
 ## Pause, stop, restart, and cleanup
 
 - Pause blocks the scan worker only at explicit safe checkpoints; it does not undo completed hardware operations.
-- Resume releases the wait condition.
+- Resume releases the wait condition. The scan first reads the settings of the devices again (up to 15 s, like at the start), because they may have been changed during the pause. The reading is kept with its point number in `setup.snapshots_resume`, and the scan log names what changed since the start.
 - Stop sets the worker stop flag, releases pause, sets the scan stop marker, and calls `force_stop()` only for the captured participating devices.
 - Pressing Scan during an active run requests stop, finalizes/saves that run, then starts a fresh run.
 - The worker always resets control flags and emits one terminal result, including after error or stop. It does not call device widgets. `Scan` then enters `finalizing` and restores the same captured participating devices on the scan-boundary worker; equipment restart remains an idempotent no-op after application-shutdown intent is reserved.

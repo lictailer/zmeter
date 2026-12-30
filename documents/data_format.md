@@ -172,6 +172,8 @@ Current compatibility is therefore limited: old files missing `comments`, `scan_
 
 `explicit` is written as `true` or `false`. When a file without data is read, of any version, ZMeter puts these values back (`core/scan_recipe.py`), so the points are identical to those before saving. In a file edited by hand the values of a linear sweep can disagree (`step`, `mid`, `span` or the list of points, compared to about one part in a million): start, end and points are used, and the message line and the log of the scan window name the setter and the values that did not fit. A saved queue reports the same in the log of the scan list.
 
+In a data file, `setup` holds the device settings read at the start and at the end of the run (`snapshot_start`, `snapshot_end`), the names of those that differ (`changed_during_scan`) and, when the run was paused, one reading per Resume in `snapshots_resume`, each with the number of points done (`point`).
+
 The previous run's `setup` snapshots are left out, and questionnaire answers are dropped; `questionnaire` is kept only as `{"enabled": true, "record": null}` when the questionnaire is switched on. The in-memory scan is not changed.
 
 The save dialog opens in the data folder with `scan_setting_<scan-name>.json` as the default name. There is no serial, so setting files never affect serial discovery. The write is atomic (temporary file, then replace); overwriting an existing setting file is confirmed by the dialog. No backup copy, recovery JSON, or `.setup.json` sidecar is written, and a canceled dialog writes nothing.

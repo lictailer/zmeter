@@ -455,6 +455,11 @@ class Scan(QtWidgets.QWidget):
         self._live_redraw_timer = QtCore.QTimer(self)
         self._live_redraw_timer.setInterval(LIVE_REDRAW_INTERVAL_MS)
         self._live_redraw_timer.timeout.connect(self._on_live_redraw_timer)
+        # Several changes of the plot settings in one step rebuild once.
+        self._live_rebuild_timer = QtCore.QTimer(self)
+        self._live_rebuild_timer.setSingleShot(True)
+        self._live_rebuild_timer.timeout.connect(self._rebuild_live_plots)
+        self._live_point = None  # the last (data, indices) of the running scan
         self.logic.sig_new_data.connect(self.new_data)
         self.logic.sig_update_remaining_time.connect(self.update_remaining_time_label)
         self.logic.sig_update_remaining_points.connect(self.update_remaining_points_label)
@@ -575,6 +580,7 @@ class Scan(QtWidgets.QWidget):
         self.all_plot_setting.sig_info_changed.connect(self.when_all_plot_setting_infochanged)
         self.all_level_setting.sig_info_changed.connect(self.all_plot_setting.set_level_info_slot)
         self.lineEdit.textChanged.connect(self.when_name_changed)
+        self.PlotsPerPage.currentTextChanged.connect(self._on_plots_changed)
         self.all_level_setting.sig_info_changed.emit(self.all_level_setting.all_level_info)
         # When Scan is instantiated from an existing info dict (e.g. drag-copy
         # across scan-list areas), rehydrate persisted UI choices.
@@ -732,13 +738,8 @@ class Scan(QtWidgets.QWidget):
         # The scan name and comments are completion metadata, not executable
         # configuration.  Keep them editable so finalization can capture the
         # operator's latest text, matching the legacy scan workflow.
-        widgets = [
-            self.PlotsPerPage,
-            self.all_level_setting,
-            self.all_plot_setting,
-            self.load_button,
-            self.save_setting_button,
-        ]
+        # The plots and Save setting do not change the run either.
+        widgets = [self.all_level_setting, self.load_button]
         if include_scan_buttons:
             widgets.extend(
                 (
@@ -1607,9 +1608,29 @@ class Scan(QtWidgets.QWidget):
         for gp in self.graphing_plots:
             gp.receive_plot_info(plot_setting_info)
         self.sig_info_changed.emit(self.info)
+        self._on_plots_changed()
+
+    def _on_plots_changed(self, *_args):
+        """The plots or their number per page changed. A running scan shows
+        them at once; without a run they follow at the next start or with
+        Update Plots."""
+        if self._scan_state == "running":
+            self._live_rebuild_timer.start(0)
         hidden = self._hidden_plots_notice()
         if hidden:
             self._show_message(hidden, "WARNING")
+
+    def _rebuild_live_plots(self):
+        """Build the plots of the running scan again, with the points measured
+        so far."""
+        for gp in self.graphing_plots:
+            gp.update_plots()
+            if self._live_point is not None:
+                data, indices = self._live_point
+                for w in gp.plot_widgets():
+                    w.show_recorded(data, indices, self.logic.fixed_level_count)
+                    w.needs_redraw = True
+        self._schedule_live_redraw()
 
     def set_main_window(self, mainwindow):
         self.main_window = mainwindow
@@ -1650,6 +1671,7 @@ class Scan(QtWidgets.QWidget):
         self._acquire_runtime_activity_reservation()
         try:
             self._last_start_error = None
+            self._live_point = None
             self._start_cancel_requested = False
             # Re-read array getter shapes and axes (read mode or centre
             # wavelength may have changed since the levels were edited).
@@ -2131,15 +2153,13 @@ class Scan(QtWidgets.QWidget):
 
     def when_update_plots_clicked(self):
         """Update Plots button: rebuild the plots and say what that hides."""
-        self.update_all_plots()
+        if self.logic.isRunning():
+            self._rebuild_live_plots()
+        else:
+            self.update_all_plots()
         hidden = self._hidden_plots_notice()
         if hidden:
             self._show_message(hidden, "WARNING")
-        elif self.logic.isRunning():
-            self._show_message(
-                "Plots rebuilt: points measured before this click are not drawn "
-                "again, but they stay in the data."
-            )
 
     def new_data(self,info):
         """Record a new point in the live plots; the redraw timer draws it."""
@@ -2150,6 +2170,7 @@ class Scan(QtWidgets.QWidget):
             new_data, current_target_index = info
 
         self.info['data']=new_data
+        self._live_point = (new_data, current_target_index)
 
         source_level = None
         changed_getter_indices = None
@@ -2798,7 +2819,10 @@ class Scan(QtWidgets.QWidget):
     @QtCore.pyqtSlot(str, object)
     def _on_setup_snapshot(self, kind, snapshot):
         setup = self.info.setdefault("setup", {})
-        setup[f"snapshot_{kind}"] = snapshot
+        if kind == "resume":
+            setup.setdefault("snapshots_resume", []).append(snapshot)
+        else:
+            setup[f"snapshot_{kind}"] = snapshot
         devices = (snapshot or {}).get("devices", {}) or {}
         fields = sum(len(entry.get("fields", {}) or {}) for entry in devices.values())
         skipped = sum(1 for entry in devices.values() if entry.get("skipped"))
@@ -2808,6 +2832,14 @@ class Scan(QtWidgets.QWidget):
         if snapshot and snapshot.get("error"):
             summary += f", error: {snapshot['error']}"
         self._log_info(summary + ".")
+        if kind == "resume":
+            changed = setup_changed_fields(setup.get("snapshot_start"), snapshot)
+            if changed:
+                self._log_warning(
+                    f"Resumed at point {snapshot.get('point')}. Settings changed since the scan "
+                    "started: " + ", ".join(changed[:20])
+                )
+            return
         if kind == "end":
             changed = setup_changed_fields(setup.get("snapshot_start"), snapshot)
             setup["changed_during_scan"] = changed

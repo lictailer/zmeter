@@ -214,6 +214,19 @@ class LinePlot(QtWidgets.QWidget):
         self.y_coordinates = block.copy()
         self.needs_redraw = True
 
+    def show_recorded(self, data, current_target_index, fixed_levels):
+        """Show the points of the current sweep that are measured already
+        (a plot made or changed while the scan runs)."""
+        if self.getter_level_number < fixed_levels:
+            self.update_block(data, current_target_index, fixed_levels)
+            return
+        level = self.setter_level_number
+        outer = _outer_block_index(current_target_index, level + 1)
+        row = np.array(data[level][self.getter_number][outer], dtype=float)
+        if row.shape == (self.setting_info_length,):
+            self.y_coordinates = row
+            self.needs_redraw = True
+
     def redraw(self):
         self.needs_redraw = False
         self._show_line()
@@ -568,6 +581,12 @@ class ImagePlot(pg.GraphicsLayoutWidget):
                 return
             self.data[current_target_index[self.y_level_number], :] = block
         self.needs_redraw = True
+
+    def show_recorded(self, data, current_target_index, fixed_levels):
+        """Show the part of the current image that is measured already (a plot
+        made or changed while the scan runs)."""
+        self.load_image(data, current_target_index)
+        self.outer_context_key = tuple(current_target_index[self.y_level_number + 1:])
 
     def load_image(self, data, target_index):
         temp = data[self.x_level_number][self.getter_number]

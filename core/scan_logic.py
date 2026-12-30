@@ -411,18 +411,27 @@ class ScanLogic(QtCore.QThread):
 
     def _pause_gate(self) -> bool:
         """
-        Block here while paused.
+        Block here while paused. After Resume the settings of the devices are
+        read again, because the operator may have changed them meanwhile.
         Returns True if a stop was requested (caller should exit).
         """
+        while self._wait_while_paused():
+            ScanLogic.take_setup_snapshot(self, "resume")
+        return self.received_stop
+
+    def _wait_while_paused(self) -> bool:
+        """True when the scan was paused and goes on."""
+        waited = False
         self._pause_mutex.lock()
         try:
             while self.received_pause and not self.received_stop:
+                waited = True
                 # A paused scan is waiting on purpose, not stalled.
                 watchdog.scan_progress(id(self))
                 # Wait with a timeout so the thread can still react quickly
                 # even if a wake is missed (rare but safe).
                 self._pause_cond.wait(self._pause_mutex, 200)  # ms
-            return self.received_stop
+            return waited and not self.received_stop
         finally:
             self._pause_mutex.unlock()
 
@@ -1022,6 +1031,8 @@ class ScanLogic(QtCore.QThread):
             snapshot = run.take()
         except Exception as exc:
             snapshot = {"devices": {}, "error": f"{type(exc).__name__}: {exc}"}
+        if kind == "resume":
+            snapshot = {**snapshot, "point": int(self.completed_points)}
         record = getattr(getattr(self, "channels", None), "record", None)
         if record is not None:
             try:
