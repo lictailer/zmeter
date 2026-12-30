@@ -16,14 +16,11 @@ also closes the shutter when turning the diode off.
 
 ## Configuration and scan channels
 
-The tracked `device_config.xlsx` has a `spectraphysicsx3_laser` row with
-`enabled=FALSE`, `connect_on_start=FALSE`, address `COM4`, and two
-setter scan channels: `wavelength_stable` and `shutter`. The getter scan
+The scan setters are `wavelength_stable` and `shutter`. The getter scan
 channels are `wavelength_stable`, `shutter`, and read-only `output_power_w`.
 Older saved scan definitions that refer to `wavelength` or the earlier
 misspelling `wavelenght_stable` must be changed to `wavelength_stable`. Review
-that port on the lab PC;
-it is a placeholder based on the operator's test. Open ZMeter's X3 panel and
+the COM port on the lab PC. Open ZMeter's X3 panel and
 connect manually. Do not connect automatically until the hardware procedure
 has been reviewed. The same Windows COM port cannot be opened by Python while
 the manufacturer GUI owns it. A separate RS-232 host path may exist, but

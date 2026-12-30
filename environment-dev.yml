@@ -27,7 +27,6 @@ dependencies:
   - numpy >=2.4,<3
   - scipy >=1.16,<2
   - matplotlib >=3.10,<4
-  - openpyxl >=3.1,<4        # device_config.xlsx
   - pyvisa >=1.16,<2
   - pyserial >=3.5,<4
   - requests >=2.32,<3

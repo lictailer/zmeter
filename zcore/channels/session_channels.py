@@ -3,8 +3,7 @@
 ``SessionChannels`` holds the ``ChannelService`` with its ``SafetyGate``, the
 virtual channels (the artificial channels and Shift Compensation), the
 scan ranges and the channel catalog. ``zcore.session.Session`` owns it after
-Enter ZMeter; the old workbook start, which has no Session, gives the main
-window one of its own until phase 2 call 5.
+Enter ZMeter.
 
 The catalog is one immutable snapshot (``catalog.py``). It is replaced as a
 whole when the artificial channel names, a Shift Compensation mapping, the
@@ -65,8 +64,7 @@ class ChannelHost(Protocol):
     """What the channels need from the devices."""
 
     def snapshot(self) -> Any:
-        """The current devices: ``profile_name``, ``equipment`` (``{name:
-        device}``), ``setter_filters`` and ``getter_filters`` (``{name: ticked
+        """The current devices: ``equipment`` (``{name: device}``), ``setter_filters`` and ``getter_filters`` (``{name: ticked
         channels or None}``) and ``records`` (``device_id``, ``generation``)."""
 
     def discover(self, device: object) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
@@ -143,7 +141,7 @@ class SessionChannels:
         self._replacing = False
         self._scan_range_limits: Limits = {}
         self._devices = host.snapshot()
-        self._catalog = _empty_catalog(self._devices)
+        self._catalog = DeviceCatalogSnapshot({}, {}, {}, {}, {}, {}, {}, {}, {})
 
         self.gate = SafetyGate(lambda: self._catalog.active_scan_range_limits)
         self.service = ChannelService(
@@ -568,7 +566,6 @@ class SessionChannels:
         setter_channels = {device: tuple(channels) for device, channels in setters.items()} | virtual
         getter_channels = {device: tuple(channels) for device, channels in getters.items()} | virtual
         return DeviceCatalogSnapshot(
-            profile_name=devices.profile_name,
             equipment=equipment,
             setter_filters=devices.setter_filters,
             getter_filters=devices.getter_filters,
@@ -601,7 +598,3 @@ class SessionChannels:
 
 def _generations(devices) -> dict[str, int]:
     return {str(record.device_id): int(record.generation) for record in devices.records}
-
-
-def _empty_catalog(devices) -> DeviceCatalogSnapshot:
-    return DeviceCatalogSnapshot(devices.profile_name, {}, {}, {}, {}, {}, {}, {}, {}, {})

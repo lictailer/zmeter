@@ -11,20 +11,19 @@ from unittest import mock
 
 from core.device_management.manager import (
     DeviceManager,
-    StartupDeviceStatus,
 )
 from core.device_management.models import (
     ChannelFilters,
     DeviceConfig,
-    ProfileConfig,
-    ProfilePaths,
 )
 from core.device_management.registry import (
     DriverAdapter,
+    DriverConstructionError,
     DriverRegistry,
     UnknownDriverError,
     build_default_registry,
 )
+from tests.manager_fixture import build_devices
 from tests.registry_expectations import PHASE1_DRIVER_IDS, PHASE2_DRIVER_IDS
 
 
@@ -131,8 +130,6 @@ print("phase2 registry remained lazy")
         config = DeviceConfig(
             id="four9_1",
             driver="four9",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "four9.invalid:5051"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -169,8 +166,6 @@ print("phase2 registry remained lazy")
         config = DeviceConfig(
             id="four9_1",
             driver="four9",
-            enabled=True,
-            connect_on_start=False,
             connection={"address": "four9.invalid:5050"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -215,8 +210,6 @@ print("phase2 registry remained lazy")
             DeviceConfig(
                 id="montana2",
                 driver="montana2",
-                enabled=True,
-                connect_on_start=True,
                 connection={"address": "192.0.2.10"},
                 scan_channels=ChannelFilters(setters=None, getters=None),
             ),
@@ -243,8 +236,6 @@ print("phase2 registry remained lazy")
                     DeviceConfig(
                         id=driver_id,
                         driver=driver_id,
-                        enabled=True,
-                        connect_on_start=True,
                         connection={"address": ""},
                         scan_channels=ChannelFilters(
                             setters=None, getters=None
@@ -264,8 +255,6 @@ print("phase2 registry remained lazy")
             DeviceConfig(
                 id="opticool_busy",
                 driver="opticool",
-                enabled=True,
-                connect_on_start=True,
                 connection={"address": ""},
                 scan_channels=ChannelFilters(setters=None, getters=None),
             ),
@@ -305,28 +294,13 @@ print("phase2 registry remained lazy")
         config = DeviceConfig(
             id="four9_1",
             driver="four9",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "four9.invalid:5050"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
-        profile = ProfileConfig(
-            schema_version=1,
-            profile="phase2",
-            paths=ProfilePaths(save=Path("data"), backup=None),
-            devices=(config,),
-            source_path=Path("device_config.xlsx"),
-            repository_root=Path.cwd(),
-        )
-
-        snapshot = manager.load_profile(profile)
-        report = manager.request_startup_connections()
+        snapshot = build_devices(manager, config)
+        self.assertIsNone(manager.connect_device("four9_1"))  # accepted, in progress
 
         self.assertEqual(tuple(snapshot.equipment), ("four9_1",))
-        self.assertIs(
-            report.results[0].status,
-            StartupDeviceStatus.PENDING,
-        )
         self.assertEqual(events, ["job:connect"])
 
         shutdown = manager.teardown_all()
@@ -361,39 +335,21 @@ print("phase2 registry remained lazy")
             DeviceConfig(
                 id="opticool",
                 driver="opticool",
-                enabled=True,
-                connect_on_start=False,
                 connection={"address": ""},
                 scan_channels=ChannelFilters(setters=None, getters=None),
             ),
             DeviceConfig(
                 id="tlpm",
                 driver="tlpm",
-                enabled=True,
-                connect_on_start=False,
                 connection={"address": ""},
                 scan_channels=ChannelFilters(setters=None, getters=None),
             ),
         )
-        profile = ProfileConfig(
-            schema_version=1,
-            profile="phase2_best_effort",
-            paths=ProfilePaths(save=Path("data"), backup=None),
-            devices=devices,
-            source_path=Path("device_config.xlsx"),
-            repository_root=Path.cwd(),
-        )
+        with self.assertRaisesRegex(DriverConstructionError, "optional environment"):
+            manager.build_device(devices[0])
+        manager.build_device(devices[1])
 
-        snapshot = manager.load_profile(profile)
-
-        self.assertEqual(tuple(snapshot.equipment), ("tlpm",))
-        self.assertEqual(
-            tuple(result.status for result in manager.startup_report.results),
-            (
-                StartupDeviceStatus.CONSTRUCTION_SKIPPED,
-                StartupDeviceStatus.READY,
-            ),
-        )
+        self.assertEqual(tuple(manager.snapshot().equipment), ("tlpm",))
         self.assertTrue(manager.teardown_all().succeeded)
         self.assertEqual(events, ["force_stop", "terminate", "close"])
 

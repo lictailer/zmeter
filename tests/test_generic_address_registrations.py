@@ -1,26 +1,25 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core.device_management.manager import DeviceManager, StartupDeviceStatus
+from core.device_management.manager import DeviceManager
 from core.device_management.models import (
     ChannelFilters,
     ConnectionFieldSpec,
     DeviceConfig,
     DriverConfigSpec,
-    ProfileConfig,
-    ProfilePaths,
 )
 from core.device_management.registry import (
     DriverAdapter,
+    DriverConfigurationError,
     DriverRegistration,
     DriverRegistry,
     UnknownDriverError,
     build_default_registry,
 )
+from tests.manager_fixture import build_devices
 
 
 def _config(
@@ -28,28 +27,13 @@ def _config(
     address: str = "",
     *,
     device_id: str | None = None,
-    connect_on_start: bool = True,
     connection: dict[str, object] | None = None,
 ) -> DeviceConfig:
     return DeviceConfig(
         id=device_id or driver,
         driver=driver,
-        enabled=True,
-        connect_on_start=connect_on_start,
         connection={"address": address} if connection is None else connection,
         scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-
-
-def _profile(*devices: DeviceConfig) -> ProfileConfig:
-    root = Path.cwd()
-    return ProfileConfig(
-        schema_version=1,
-        profile="generic-address",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=devices,
-        source_path=root / "device_config.xlsx",
-        repository_root=root,
     )
 
 
@@ -259,26 +243,11 @@ class GenericAddressManagerTests(unittest.TestCase):
         )
         manager = DeviceManager(DriverRegistry((registration,)), SimpleNamespace())
 
-        snapshot = manager.load_profile(
-            _profile(
-                _config(
-                    "driver",
-                    device_id="bad",
-                    connect_on_start=False,
-                    connection={"old_port": 5050},
-                ),
-                _config("driver", "usable", device_id="good", connect_on_start=False),
-            )
-        )
+        with self.assertRaises(DriverConfigurationError):
+            manager.build_device(_config("driver", device_id="bad", connection={"old_port": 5050}))
+        manager.build_device(_config("driver", "usable", device_id="good"))
 
-        self.assertEqual(tuple(snapshot.equipment), ("good",))
-        self.assertEqual(
-            tuple(result.status for result in manager.startup_report.results),
-            (
-                StartupDeviceStatus.CONSTRUCTION_SKIPPED,
-                StartupDeviceStatus.READY,
-            ),
-        )
+        self.assertEqual(tuple(manager.snapshot().equipment), ("good",))
         self.assertTrue(manager.teardown_all().succeeded)
 
     def test_connection_failure_keeps_panel_and_unknown_driver_is_fatal(self):
@@ -295,15 +264,12 @@ class GenericAddressManagerTests(unittest.TestCase):
             terminate=lambda _instance: None,
         )
         manager = DeviceManager(DriverRegistry((registration,)), SimpleNamespace())
-        snapshot = manager.load_profile(_profile(_config("driver", "bad address")))
+        snapshot = build_devices(manager, _config("driver", "bad address"))
 
-        report = manager.request_startup_connections()
+        with self.assertRaisesRegex(RuntimeError, "bad address"):
+            manager.connect_device("driver")
 
         self.assertIs(snapshot.equipment["driver"], instance)
-        self.assertIs(
-            report.results[0].status,
-            StartupDeviceStatus.CONNECTION_FAILED,
-        )
         self.assertEqual(tuple(manager.snapshot().equipment), ("driver",))
         self.assertTrue(manager.teardown_all().succeeded)
 
@@ -311,7 +277,7 @@ class GenericAddressManagerTests(unittest.TestCase):
             DriverRegistry((registration,)), SimpleNamespace()
         )
         with self.assertRaises(UnknownDriverError):
-            unknown_manager.load_profile(_profile(_config("unknown", "")))
+            unknown_manager.build_device(_config("unknown", ""))
 
 
 if __name__ == "__main__":

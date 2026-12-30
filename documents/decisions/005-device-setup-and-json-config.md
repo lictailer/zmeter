@@ -70,9 +70,8 @@ and 2.
 - The Device Manager is the default start since phase 2 PR 8
   (`python start_zmeter.py`, or `--profile <file>.json` for another working
   file). Before PR 8 it was reached with a `--device-manager` launch flag,
-  which PR 8 removed. `--profile <file>.xlsx` runs the old workbook start for
-  one stable tag (ADR 003 transition interface) and logs that it will be
-  removed.
+  which PR 8 removed. The old workbook start (`--profile <file>.xlsx`) was
+  removed in phase 2 PR 19; naming a workbook now prints how to convert it.
 
 ### 2. JSON device config, schema version 1
 
@@ -150,12 +149,11 @@ replaces both `device_config.xlsx` and `scan_range_limits.json`.
   the working file. Load... replaces the current list with the list in a chosen
   file and only reads that file; it asks Save / Discard / Cancel if there are
   unsaved changes, tears the current devices down and builds the loaded list,
-  connecting nothing. Load... also accepts a `device_config.xlsx` and opens the
-  import list (decision 5).
+  connecting nothing.
 - The installer puts every release in a new folder, so a working file inside the
   previous folder does not follow. A first start without a working file offers
-  **Load from a previous ZMeter folder** next to the Excel import (phase 2
-  decision 3). Both only read the old files.
+  **Load from a previous ZMeter folder** (phase 2 decision 3). It only reads
+  the old file.
 - Data, PPT and backup paths stay as today (editable in the main window).
 
 ### 4. Addresses and the instrument search
@@ -233,19 +231,12 @@ NI devices are now listed too, filtered by type, and known entries may be
 patterns. The identity texts for `identity_contains` come from what Connect
 shows for each device, not from a search log.
 
-### 5. Import from Excel
+### 5. Import from Excel (removed)
 
-- When there is no working file and `device_config.xlsx` exists, the Device
-  Manager offers a one-time import. The workbook is read with today's loader;
-  every row is listed, rows enabled in the workbook are pre-ticked, and the
-  `enabled` and `connect_on_start` columns are dropped. Names stay unchanged.
-- `scan_range_limits.json` is merged into each entry's `scan_ranges` by device
-  name. Entries that match no device are listed for the operator to fix by hand
-  (today `ni6423_0`, while the workbook row is `ni6423`). The import writes the
-  JSON file and changes neither source file.
-- The workbook start (`--profile <file>.xlsx`, the Excel loader and the
-  `scan_range_limits.json` reader) keeps working for one stable tag after the
-  default switch (phase 2 decision 5) and is then deleted (phase 2 call 5).
+A one-time import of `device_config.xlsx` and `scan_range_limits.json` and the
+old workbook start existed from phase 2 PR 8 until phase 2 PR 19. The last
+commit with both is `42c31a6`: start it once to convert a workbook, then copy
+its `config/device_config.json` into the current ZMeter folder.
 
 ### 6. Verified connections and the connect sequence
 
@@ -315,8 +306,8 @@ Made precise in phase 2 PR 5:
   earlier connect or disconnect of the same device. Host reports from a
   Runner thread are queued to the GUI thread, so a Runner never waits on the
   Session.
-- The Runner of a declarative device is named after the device id in the
-  workbook start too, not after the driver id.
+- The Runner of a declarative device is named after the device id, not after
+  the driver id.
 - Setup capture keeps reading the manager's record states until the main
   window holds the Session (phase 2 call 2). From phase 2 PR 6 a Device
   Manager start passes the Session to the main window, and setup capture
@@ -330,8 +321,8 @@ Made precise in phase 2 PR 6:
   A device without a probe keeps the Session's status. An old-style device
   connected from its panel counts as attempted, so the next Session connect
   before Enter ZMeter rebuilds it first.
-- Load from a file other than the working file, and the Excel import, leave
-  the list marked unsaved: the working file still holds the old list.
+- Load from a file other than the working file leaves the list
+  marked unsaved: the working file still holds the old list.
 - A working file that cannot be used (not JSON, newer schema) stops the start
   with a message and is not changed; the operator fixes or moves it.
 
@@ -390,7 +381,7 @@ Made precise in phase 2 PR 17 (experience update plan, item 4.3):
 | Manager API | In phase 2 |
 | --- | --- |
 | `snapshot`, `reserve_activity`, `begin_scan_activity`, `session_call`, `stop_for_scan`, `start_after_scan`, `force_stop_all`, `force_stop_for_scan`, `begin_shutdown`, `teardown_all`, `teardown_all_async` | Kept unchanged |
-| `load_profile` (one bulk load), `request_startup_connections` (once per session) | Kept for the workbook start until phase 2 call 5; the Device Manager start uses the per-device calls |
+| `load_profile` (one bulk load), `request_startup_connections` (once per session) | Deleted with the workbook start in phase 2 PR 19 |
 | New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5. After Enter ZMeter: connect and disconnect always; `build_device` and `set_scan_filters` only while the manager is idle; `terminate_device` only to undo a build whose channels could not be published (PR 17) |
 | `add_device`, `remove_device`, runtime `disconnect_device`, `set_runtime_hooks`, catalog proposals, quarantine, reconciliation, per-record generations | Deleted in phase 2 PR 4. The final teardown keeps the three hooks it used, as `set_shutdown_hooks(blockers, seal, unseal)`, and every record shares the one catalog generation |
 
@@ -454,8 +445,8 @@ Made precise in phase 2 U1 (channel and window update, block 1):
 
 ## Relation to earlier ADRs
 
-- ADR 002's profile-driven device management stays the mechanism of the
-  workbook start until it is deleted. The source of the device list moves from
+- ADR 002's profile-driven device management was the mechanism of
+  the workbook start, which phase 2 PR 19 deleted. The source of the device list moves from
   the workbook to the JSON device config, and runtime mutation (ADR 002's
   session-only mutation) is removed.
 - ADR 003 decision 4 names `config/device_config.json` as the home of scan
@@ -465,8 +456,8 @@ Made precise in phase 2 U1 (channel and window update, block 1):
 
 ## Consequences
 
-- The lab no longer edits Excel. A new driver needs no workbook row (the
-  workbook tests are frozen since phase 2 call 0).
+- The lab no longer edits Excel. A new driver needs no list entry
+  besides its registration.
 - A wrong address is visible at connect time for declarative devices, and for
   every device after its phase 5 migration.
 - The session cannot gain or lose devices after Enter ZMeter. Adding an
@@ -500,7 +491,7 @@ Made precise in phase 2 U1 (channel and window update, block 1):
 ## Validation implications
 
 - Qt-free tests for the config (load, save, round trip, unknown keys kept, each
-  kind of bad entry, default names, atomic save, open bounds), the Excel import,
+  kind of bad entry, default names, atomic save, open bounds),
   the Session (every status change, connect all order, freeze) and `identify()`
   in the Runner (every outcome, no read before the identity is accepted, the
   override logged).

@@ -314,7 +314,7 @@ class Session:
         """Load: tear down every device, then build ``config``'s list.
         Connects nothing. Afterwards the Session is clean, or ``dirty`` when
         the list did not come from the working file (Load from another file,
-        an Excel import). ``progress(index, count, name)`` is called before
+        a previous folder). ``progress(index, count, name)`` is called before
         each build (the start's progress bar)."""
         with self._operation():
             self._require_editable("load a device list")

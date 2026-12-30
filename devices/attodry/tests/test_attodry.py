@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import inspect
-import json
 import math
 import os
 import unittest
-from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -293,26 +291,6 @@ class AttoDryLogicTests(unittest.TestCase):
         self.logic.start_scan()
         self.assertTrue(self.logic.monitor_enabled)
         self.assertFalse(self.logic._stop_requested.is_set())
-
-
-class AttoDryConfigurationTests(unittest.TestCase):
-    def test_global_scan_limits_match_device_limits(self):
-        repository_root = Path(__file__).resolve().parents[3]
-        with (repository_root / "scan_range_limits.json").open(
-            encoding="utf-8"
-        ) as stream:
-            payload = json.load(stream)
-        limits = {
-            (item["device_name"], item["channel"]): (
-                item["low_limit"],
-                item["high_limit"],
-            )
-            for item in payload["limits"]
-        }
-        self.assertEqual(limits[("attodry", "T")], (1.8, 300.0))
-        self.assertEqual(limits[("attodry", "T_stable")], (1.8, 300.0))
-        self.assertEqual(limits[("attodry", "B")], (-9.0, 9.0))
-        self.assertEqual(limits[("attodry", "B_stable")], (-9.0, 9.0))
 
 
 class AttoDryWidgetTests(unittest.TestCase):

@@ -9,7 +9,7 @@ widget/logic/hardware protocol behavior, identity checking, logging, and monitor
 coordination. Shared-session lifecycle and offscreen construction have fake
 coverage; bench validation remains pending.
 
-The registration requires connection field `address`. Keep `connect_on_start=false` for first commissioning and use explicit numeric scan filters.
+The registration requires connection field `address`. Use explicit numeric scan filters.
 
 The widget lists nothing by itself: the address dropdown shows the address set for the device, and the VISA list is filled only when the operator clicks **Refresh VISA** (changed 2026-12-23). The listing runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session; a failed or timed-out listing shows one sentence under the button. Disconnect closes only its session lease.
 

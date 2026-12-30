@@ -1,7 +1,7 @@
 # Configurable autofocus
 
 Driver ID: `auto_focus`. This coordinator uses registered devices through the
-shared router. It owns no serial port or actuator connection. Its workbook
+shared router. It owns no serial port or actuator connection. Its
 address must be blank. Connect actuators in their own panels first.
 
 ## First use and default experiment

@@ -557,19 +557,12 @@ class ScanAbortTests(unittest.TestCase):
 
 class ForceStopFlagTests(unittest.TestCase):
     def test_force_stop_stays_set_until_equipment_restart(self):
-        class Equipment:
-            def force_stop(self):
-                pass
-
-            def stop_scan(self):
-                pass
-
-            def start_scan(self):
-                pass
-
         main_window = SimpleNamespace(
             channels=SimpleNamespace(stop_requested=False),
-            equips={"device": Equipment()},
+            device_manager=mock.Mock(shutdown_started=False),
+            shutting_down=False,
+            _report_lifecycle_failures=lambda _report: None,
+            _raise_lifecycle_failures=lambda _report: None,
         )
 
         MainWindow.force_stop_equipments(main_window)
@@ -592,11 +585,8 @@ class ForceStopFlagTests(unittest.TestCase):
         manager = Manager()
         main_window = SimpleNamespace(
             channels=SimpleNamespace(stop_requested=True),
-            _session_shutdown_in_progress=True,
-            _shutdown_retry_required=False,
-            _session_shutdown_complete=False,
+            shutting_down=True,
             device_manager=manager,
-            equips={},
         )
 
         self.assertIsNone(MainWindow.start_equipments(main_window))

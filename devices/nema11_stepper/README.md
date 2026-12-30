@@ -44,7 +44,7 @@ Z limits. Make sure those match your mechanics.
 
 ## Panel
 
-- COM port, Connect, Disconnect. The workbook address prefills the port.
+- COM port, Connect, Disconnect. The configured address prefills the port.
 - Z angle: absolute target, Set, Get and the live commanded angle, updated about
   5 times per second while moving. Get never overwrites the target.
 - Command timeout (default 120 s), long enough for the longest move:
@@ -152,12 +152,10 @@ autofocus Z limits are the only travel limits for focus runs: set them from your
 mechanics. The previous coarse+fine Gaussian
 search corresponds to the autofocus **Full Z sweep → Gaussian fit** method.
 
-## Workbook
+## Configuration
 
-`device_config.xlsx` → Devices row 31 has id `nema11_stepper`, address `COM7`,
-scan channels `z_angle`. It ships disabled and manual-connect like the other new
-rows: tick **enabled** (a checkbox) to load it, and change the address if your
-Nano uses another port. The Guide sheet lists `nema11_stepper` as a known driver.
+Add `nema11_stepper` in the Device Manager with the COM port of your Nano; its
+scan channel is `z_angle`.
 
 ## Validation
 

@@ -22,10 +22,10 @@ Code and tests remain authoritative for what the current application does.
 | (new term) | readout parameter / control parameter | A parameter with `get` only / with `set`. Exposed as a readout channel / control channel when `scan=True` |
 | (new term) | action | A panel-only device operation declared with `@action`; a `Trigger` is a control channel that runs one call |
 | `scanlist` / `ScanList` | `queue_window` / `QueueWindow` | Scan queue window |
-| profile, `device_config.xlsx` | device config | The device list of one machine with each device's scan ranges, `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)) |
-| device id (workbook `id` column) | device name | The name of one device in the device config, the prefix of its channel ids |
+| profile, workbook | device config | The device list of one machine with each device's scan ranges, `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)) |
+| device id | device name | The name of one device in the device config, the prefix of its channel ids |
 | device limit | maximum range (operator's word) | What the instrument or sample can ever accept; declared in the device code, read-only in the UI |
-| scan limit, `scan_range_limits.json` entry | scan range (operator's word) | The range allowed for this setup, inside the maximum range; `scan_ranges` in the device config |
+| scan limit | scan range (operator's word) | The range allowed for this setup, inside the maximum range; `scan_ranges` in the device config |
 | channel name string, `"<label>_<channel>"` | channel id, `ChannelId(device, name)` | One channel of one device; `.full` is the old string. Parsed against the device list, longest device name first ([ADR 006](decisions/006-channel-layer-and-safety-gate.md)) |
 | (new term) | channel spec, `ChannelSpec` | What a channel is: scalar or array, readable or writable, unit, device limit, origin |
 | `write_info` return value, skip flags | write result, `WriteResult` | Outcome of one write: written, skipped (NaN), refused (with a reason), incomplete or aborted |

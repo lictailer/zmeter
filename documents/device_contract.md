@@ -162,8 +162,7 @@ phase 5.
   returns the complete registry entry. Add a function that calls it to
   `core/device_management/registrations.py` (see `sim_device_registration`)
   and list it in `build_default_registry()`. The device module is imported only
-  when the device is built (a Device Manager entry, or an enabled row of the
-  old start's workbook). `address_type` must match the
+  when the device is built. `address_type` must match the
   device's `Connection.address`. Pass `address_kind` and `address_hint` too
   (see "Address kind and hint" below). The entry is built with the device
   name and an `EventBus` (`accepts_context=True`): the Runner is named after
@@ -216,11 +215,10 @@ phase 5.
 5. Add Qt-free tests in `devices/<device>/tests/` with a fake driver behind a
    real `Runner`, following `devices/sim_device/tests/`.
 6. Register the device as above and add its driver ID to
-   `tests/registry_expectations.py`. The workbook is frozen, so a new driver
-   needs no Guide or Devices row; see
-   [testing.md](testing.md#registry-and-workbook-expectations).
-7. Review the `scan_range_limits.json` entries for the device's labels: each
-   scan limit lies inside the declared device limit.
+   `tests/registry_expectations.py`; see
+   [testing.md](testing.md#registry-expectations).
+7. Review the scan ranges of the device's channels: each
+   scan range lies inside the declared device limit.
 8. Write the device README: dependencies, address, declarations with units and
    limits, safe values, stop behavior, and a **User-executed hardware test**
    procedure.
@@ -358,9 +356,8 @@ names the device and says what to do. It ends when the device is connected
 again, from the Device Manager or from its own panel: Disconnect, then Connect.
 The session host's panel watch reports both to the manager, and only a connect
 that follows a moment without connection after the lock counts (old-style
-panels are probed once a second, so the sentence says to wait a moment). The
-old workbook start has no such watch, and a driver without `is_connected`
-cannot be watched: there the sentence says to close ZMeter and start it again.
+panels are probed once a second, so the sentence says to wait a moment). A
+driver without `is_connected` cannot be watched: there the sentence says to close ZMeter and start it again.
 After a failed `stop_scan` the scan never took the device, so the next
 successful `stop_scan` of that device (the next scan start) ends the lock too;
 a failed `start_scan` or `force_stop` needs the reconnect. A device that is
@@ -413,7 +410,7 @@ Router availability does not bypass device validation. A target write goes throu
 4. Make optional imports safe when the device is not enabled.
 5. Register a stable driver ID and constructor with its `address_kind` and `address_hint` (see "Address kind and hint"), then select stable instance labels and exact connection configuration in a local startup profile.
 6. Add channel filters only when that profile needs a subset.
-7. Review `scan_range_limits.json` and device-local limits for matching labels, channels, units, and precedence.
+7. Review the scan ranges and device-local limits for matching labels, channels, units, and precedence.
 8. Use the router for any cross-device operation.
 9. Validate with mocks/unit/offscreen GUI before proposing a user-executed bench procedure.
 10. Update environment, safety, structure, and device documentation where affected.

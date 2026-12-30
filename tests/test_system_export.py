@@ -44,7 +44,7 @@ def fake_main_window(data_folder="C:/data/run"):
     }
     return SimpleNamespace(
         channels=SimpleNamespace(
-            devices=SimpleNamespace(profile_name="device_config.xlsx", records=records),
+            devices=SimpleNamespace(records=records),
             catalog=SimpleNamespace(active_scan_range_limits=limits),
             control_channels=lambda: controls,
             readout_channels=lambda: readouts,
@@ -62,7 +62,6 @@ class SystemExportTests(unittest.TestCase):
         info = system_export.system_info(fake_main_window())
 
         self.assertEqual(info["format"], "zmeter_system")
-        self.assertEqual(info["profile"], "device_config.xlsx")
         self.assertEqual(os.path.normpath("C:/data/run"), info["data_folder"])
         self.assertEqual(
             info["devices"],

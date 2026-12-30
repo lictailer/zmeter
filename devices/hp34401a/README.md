@@ -4,7 +4,7 @@
 
 This package controls an HP 34401A-compatible digital multimeter through the shared `VisaRuntime` and exposes DC-voltage acquisition to ZMeter. The implementation has fake shared-session lifecycle and offscreen widget-construction coverage, but no recorded hardware validation.
 
-It is registered under driver ID `hp34401a` with required connection field `address`. Keep `connect_on_start=false` for first commissioning. Cleanup after a VISA close failure still requires operator verification.
+It is registered under driver ID `hp34401a` with required connection field `address`. Cleanup after a VISA close failure still requires operator verification.
 
 The widget lists nothing by itself: the address dropdown shows the address set for the device, and the VISA list is filled only when the operator clicks **Refresh VISA** (changed 2026-12-23). The listing runs in a worker thread, populates a width-adjusted address dropdown, and never opens an instrument session; a failed or timed-out listing shows one sentence under the button. Connection owns one exclusive session lease; disconnect does not close other devices or the shared manager.
 

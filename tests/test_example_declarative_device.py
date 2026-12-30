@@ -11,51 +11,22 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from PyQt6 import QtWidgets
 
-from core.device_management import (
-    ChannelFilters,
-    DeviceConfig,
-    DeviceManager,
-    DriverRegistry,
-    ProfileConfig,
-    ProfilePaths,
-)
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
+from core.device_management import DriverRegistry
 from core.scan_logic import ScanLogic
 from core.shared_runtime import RuntimeServices
+from tests.device_config_fixture import open_main_window
 from tests.fixtures.example_declarative_device import ExampleDevice
 from zui.auto_panel import AutoPanel
 from zui.bridge.registration import declarative_registration
 
 LABEL = "example_0"
 WAIT_S = 5.0
-
-
-def _profile(directory):
-    root = Path(directory)
-    config = DeviceConfig(
-        id=LABEL,
-        driver="example_device",
-        enabled=True,
-        connect_on_start=False,
-        connection={"address": "EXAMPLE::1"},
-        scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-    return ProfileConfig(
-        schema_version=1,
-        profile="example",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(config,),
-        source_path=root / "example.xlsx",
-        repository_root=Path(__file__).resolve().parents[1],
-    )
 
 
 class ExampleDeviceTests(unittest.TestCase):
@@ -71,13 +42,11 @@ class ExampleDeviceTests(unittest.TestCase):
         registration = declarative_registration(
             "example_device", "tests.fixtures.example_declarative_device", "ExampleDevice"
         )
-        manager = DeviceManager(DriverRegistry((registration,)), services)
-        manager.load_profile(_profile(directory.name))
-        self.window = MainWindow(
-            info=ScanInfo,
-            save_path=directory.name,
-            backup_main_path=None,
-            device_manager=manager,
+        _manager, self.window = open_main_window(
+            services,
+            directory.name,
+            [{"name": LABEL, "driver": "example_device", "address": "EXAMPLE::1"}],
+            registry=DriverRegistry((registration,)),
         )
         self.addCleanup(self._close_window)
         self.panel = self.window.equips[LABEL]

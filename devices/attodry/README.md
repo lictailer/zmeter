@@ -17,7 +17,7 @@ Copy-Item "<USB drive>\Software\API\api_atto-device-python_1.0.12.whl" ".\atto_d
 python -m pip install ".\atto_device-1.12.0-py3-none-any.whl"
 ```
 
-The wheel contains `atto_device` 1.12.0 despite the historical archive filename. Configure only the controller host name or IP address in the workbook `address` column. For the laboratory controller whose browser is `http://192.168.1.1/`, enter only `192.168.1.1`. The vendor API uses TCP port 9090. Do not include `http://`, a path, or a port suffix. Never run network discovery from ZMeter.
+The wheel contains `atto_device` 1.12.0 despite the historical archive filename. Configure only the controller host name or IP address as the address in the Device Manager. For the laboratory controller whose browser is `http://192.168.1.1/`, enter only `192.168.1.1`. The vendor API uses TCP port 9090. Do not include `http://`, a path, or a port suffix. Never run network discovery from ZMeter.
 
 ## Scan channels
 
@@ -36,28 +36,22 @@ Both manual and scan stable calls use these values. A wait atomically snapshots 
 
 `force_stop` and the panel's Stop stable wait button interrupt only ZMeter's wait loop. They deliberately do not call `stopFieldControl`, change persistent mode, or cancel the controller's active temperature/field target. The last confirmed readback is reported. This preserves controller ownership of the superconducting-magnet sequence.
 
-## Startup profile
+## First start
 
-Use a disabled row for first commissioning:
-
-| id | driver | enabled | connect_on_start | address | scan set | scan get |
-| --- | --- | --- | --- | --- | --- | --- |
-| `attodry` | `attodry` | `FALSE` | `FALSE` | controller host/IP | `T, T_stable, B, B_stable` | `T, B` |
-
-For the first run, enter the reviewed controller address, keep `enabled=FALSE`, close Excel, and review the workbook. Then set `enabled=TRUE` while keeping `connect_on_start=FALSE`. Open the panel, compare its disconnected display with the native controller UI, and connect manually.
+Add the device in the Device Manager with the reviewed controller host or IP address and set the scan ranges of `T`, `T_stable`, `B` and `B_stable` to the installation's limits (for a 9 T system 1.8 to 300 K and -9 to 9 T). Open the panel, compare its disconnected display with the native controller UI, and connect manually.
 
 ## User-executed hardware test
 
 Only a trained operator may perform this procedure.
 
-1. Record the exact ZMeter revision, workbook hash, Python environment, `atto_device` version, controller firmware, cryostat state, magnet state, configured ramp tables, quench indication, and approved temperature/field limits.
-2. Keep the workbook row startup-only with `connect_on_start=FALSE`. Start ZMeter, open the attoDRY panel, and confirm that no connection occurs before pressing Connect.
+1. Record the exact ZMeter revision, device config, Python environment, `atto_device` version, controller firmware, cryostat state, magnet state, configured ramp tables, quench indication, and approved temperature/field limits.
+2. Start ZMeter, open the attoDRY panel, and confirm that no connection occurs before pressing Connect.
 3. Connect with the approved controller address. Compare temperature, field, and field-state readbacks with the native attoDRY interface. Do not change a target yet.
 4. Set `T` and `B` equal to their current native-interface setpoints. Confirm that the controller accepts them without an unexpected ramp or mode change.
 5. With lab-approved small changes, test `set_T` and `set_B`, watching the native controller throughout. Confirm units, direction, configured ramp rates, persistent-switch sequence, and final readbacks.
 6. Test `set_T_stable` and `set_B_stable` first with their defaults, then with one lab-approved alternate tolerance/count/interval combination for each. Confirm the logged criteria, consecutive-read behavior, controller-completion requirement for field, and restart reset. Press Stop stable wait during each and confirm that ZMeter exits its wait while the controller retains the commanded target.
 7. Run a two-point temperature-only scan, then a two-point field-only scan inside approved limits. Verify scan data, live-poll suspension, cleanup, and final controller state.
 8. Test an out-of-range target, simulated connection loss if an approved network isolation method exists, Queue Stop during a stable wait, panel disconnect, and full application shutdown. Confirm no unintended setpoint, persistent-mode, quench-reset, or ramp-table change.
-9. Leave the cryostat in the lab's approved final state and record all discrepancies before enabling `connect_on_start`.
+9. Leave the cryostat in the lab's approved final state and record all discrepancies.
 
 Do not perform the magnet portion if the native controller reports a quench, unexpected temperature, unknown persistent-switch state, or a mismatch with the system-specific magnet documentation.

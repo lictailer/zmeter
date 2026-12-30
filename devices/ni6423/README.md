@@ -5,11 +5,8 @@
 `ni6423` is the newer NI-DAQmx integration for a four-output, 32-input NI USB-6423 configuration with gated counter measurement and optional pulse generation. The package separates widget, logic, and hardware and dynamically creates its scan-facing channel methods. It depends on real NI-DAQmx resources and has no hardware-independent simulator in this directory.
 
 It is registered under driver ID `ni6423` with one optional text `address`,
-interpreted as the existing NI device name. The registration is startup-only. For first commissioning keep
-`connect_on_start=false` and confirm the same NI MAX device name in the existing
-panel; a later reviewed `connect_on_start=true` run uses the same synchronous
-public connection path and records failure without preventing the Main Window
-from opening.
+interpreted as the existing NI device name. The registration is startup-only. Confirm the
+NI MAX device name before the first Connect.
 
 ## Scan channels
 
@@ -26,7 +23,7 @@ Because getter and setter channel names share `AO0` through `AO3`, direction det
 
 Analog-input and counter integration times default to 1 ms. Values must be at least 100 microseconds and exact 100-microsecond steps. Counter measurement uses configured counter/timebase/PFI routing; pulse output uses `Ctr3` and its configured PFI terminal. Confirm all terminal names and counter reservations before use.
 
-The hardware defaults to a `[-10, 10]` V AO/AI range unless constructed otherwise. Repository-wide output limits are separate: the checked-in `scan_range_limits.json` names `ni6423_0`, while the commented startup example registers `ni6423`. A production profile must make those labels and channel limits agree.
+The hardware defaults to a `[-10, 10]` V AO/AI range unless constructed otherwise. Set the scan ranges of the outputs in the Device Manager.
 
 ## Setup and lifecycle
 

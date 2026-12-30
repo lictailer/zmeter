@@ -39,8 +39,6 @@ def make_config(device_id: str) -> DeviceConfig:
     return DeviceConfig(
         id=device_id,
         driver="fake_driver",
-        enabled=True,
-        connect_on_start=False,
         connection={},
         scan_channels=ChannelFilters(setters=None, getters=None),
     )

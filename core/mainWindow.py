@@ -1,8 +1,5 @@
-import json
 import os
 import re
-import sys
-from contextlib import nullcontext
 from functools import partial
 
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
@@ -13,31 +10,19 @@ from zcore.channels.catalog import (
     DeviceCatalogError,
     DeviceCatalogRollbackError,
 )
-from zcore.channels.session_channels import SessionChannels
 from zcore.channels.shift_compensation.logic import GROUPS as SHIFT_COMPENSATION_GROUPS
 from zcore.channels.system import SYSTEM_DEVICE
 from zcore.events import LogEntry
 from zcore.session import DeviceListChanged, ScanLimitReport, ScanSettingsChanged
 from zui.device_log import append_device_log, configure_device_log
+from zui.device_manager import ScanRangeListWindow
 from zui.event_bridge import QtEventBridge
 
 from .catalog_view import CatalogView
-from .device_management.channel_host import DeviceChannelHost
-from .device_management.scan_range_limits import (
-    SCAN_RANGE_CONFIG_FILENAME,
-    parse_scan_range_entries,
-)
-from .device_management import (
-    DeviceLifecycleError,
-    DeviceManagerError,
-    DeviceSnapshot,
-    StartupDeviceStatus,
-    StartupReport,
-)
+from .device_management import DeviceLifecycleError, DeviceManagerError
 
 from .plot_config import configure_pyqtgraph
 from .scan_hooks import ScanHooks
-from .scan_info import ScanInfo
 from .scanlist import (
     ScanList,
     ScanListShutdownStopError,
@@ -45,7 +30,6 @@ from .scanlist import (
 )
 from .artificial_channels_window import ArtificialChannelsWindow
 from .device_command_router import DeviceCommandRouter
-from .scan_range_main import ScanRangeWindow
 from .setup_capture.controller import SetupCaptureController
 from .setup_capture.widgets import SetupCaptureDialog
 from .slack_notify.notifier import SlackNotifier
@@ -57,23 +41,10 @@ from .array_getters import ArrayCatalog
 configure_pyqtgraph()
 
 
-class _NullActivityReservation:
-    def release(self):
-        return None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, _error_type, _error, _traceback):
-        self.release()
-        return False
-
-
 #Select Virtual Environment under zmeter_venv\.venv\Scripts\python.exe
 class MainWindow(QtWidgets.QWidget):
     sig_system_message = QtCore.pyqtSignal(str, str)
     sig_scan_range_log = QtCore.pyqtSignal(str, str)
-    SCAN_RANGE_CONFIG_FILENAME = SCAN_RANGE_CONFIG_FILENAME
     SYSTEM_LOG_LEVELS = frozenset({"INFO", "WARNING", "ERROR"})
 
     def __init__(
@@ -81,12 +52,9 @@ class MainWindow(QtWidgets.QWidget):
         info=None,
         save_path=None,
         backup_main_path=None,
-        equips=None,
-        equips_set_channels=None,
-        equips_get_channels=None,
-        device_manager=None,
-        startup_report=None,
-        device_session=None,
+        *,
+        device_manager,
+        device_session,
         device_config_path=None,
         device_manager_window=None,
         write_log_dir=None,
@@ -97,17 +65,13 @@ class MainWindow(QtWidgets.QWidget):
         self.sig_system_message.connect(self._append_system_message)
         self.sig_scan_range_log.connect(self._append_scan_range_log)
         self.info = info
-        self.startup_report = startup_report
-        # The Session of a Device Manager start (ADR 005) and its window; None
-        # for the workbook start. After Enter ZMeter devices are only added.
+        # The Session of the Device Manager (ADR 005) and its window. After
+        # Enter ZMeter devices are only added.
         self.device_session = device_session
         self.device_manager_window = device_manager_window
         # The working file that scan setting changes are saved to.
         self.device_config_path = device_config_path
-        if device_session is None:
-            self._render_startup_report(startup_report)
-        else:
-            self._render_session_start(device_session)
+        self._render_session_start(device_session)
         
         # ------------------------------------------------------------
         # Configuration previously hard-coded here is now supplied via
@@ -139,43 +103,11 @@ class MainWindow(QtWidgets.QWidget):
             )
             self.backup_Path.setPlainText(default_backup_path)
 
-        # The devices normally come from the device manager. Legacy
-        # constructor dictionaries remain available only to standalone tests
-        # and scripts.
         self.device_manager = device_manager
-        if device_manager is not None:
-            if any(
-                value is not None
-                for value in (
-                    equips,
-                    equips_set_channels,
-                    equips_get_channels,
-                )
-            ):
-                raise ValueError(
-                    "device_manager cannot be combined with legacy equipment arguments"
-                )
-            devices = None
-        else:
-            devices = DeviceSnapshot(
-                profile_name="legacy",
-                records=(),
-                equipment=equips if equips is not None else {},
-                setter_filters=(
-                    equips_set_channels if equips_set_channels is not None else {}
-                ),
-                getter_filters=(
-                    equips_get_channels if equips_get_channels is not None else {}
-                ),
-            )
-        # The channel service, the safety gate and the channel catalog
-        # (ADR 006, section 10). The Session owns them; the starts without a
-        # Session get their own here (removed with them in phase 2 call 5).
-        # This window shows the catalog and follows its changes.
-        if device_session is not None:
-            self.channels = device_session.channels
-        else:
-            self.channels = SessionChannels(DeviceChannelHost(device_manager, devices=devices))
+        # The channel service, the safety gate and the channel catalog, owned
+        # by the Session (ADR 006, section 10). This window shows the catalog
+        # and follows its changes.
+        self.channels = device_session.channels
         self.channels.log = self._log_channel_write
         # ``write_log_dir``: folder of the write audit log, None for no such
         # file (tests).
@@ -196,11 +128,6 @@ class MainWindow(QtWidgets.QWidget):
 
         # Array getters (spectra, frames): shape and axes per scan channel.
         self.array_catalog = ArrayCatalog(self.channels.device_logic)
-        self.scan_range_limits_path = (
-            self._default_scan_range_limits_path()
-            if device_session is None
-            else str(device_config_path or "")
-        )
 
         # Called after every finished scan; Slack is the first hook.
         self.scan_hooks = ScanHooks()
@@ -255,25 +182,15 @@ class MainWindow(QtWidgets.QWidget):
         self.scanlist.setWindowTitle("Scan List")
         self.scan_list_button.clicked.connect(self.open_scan_list_window_clicked)
         self.scan_range_button.clicked.connect(self.open_scan_range_window_clicked)
-        if device_session is None:
-            self.scan_range_window = ScanRangeWindow(
-                limits_path=self.scan_range_limits_path,
-                on_reload_clicked=self.reload_scan_range_limits,
-                parent=None,
-            )
-        else:
-            # Device Manager start: scan ranges live in the device config
-            # (ADR 005); the window lists the devices and opens each one's
-            # scan settings popup.
-            from zui.device_manager import ScanRangeListWindow
-
-            self.scan_range_window = ScanRangeListWindow(
-                device_session,
-                channel_info=device_session.host.channel_info,
-                apply=self.apply_session_scan_settings,
-                config_path=self.scan_range_limits_path,
-                parent=None,
-            )
+        # Scan ranges live in the device config (ADR 005); the window lists the
+        # devices and opens each one's scan settings popup.
+        self.scan_range_window = ScanRangeListWindow(
+            device_session,
+            channel_info=device_session.host.channel_info,
+            apply=self.apply_session_scan_settings,
+            config_path=str(device_config_path or ""),
+            parent=None,
+        )
         self.update_serial_counter()              # set it once on start-up
         self.reload_scan_range_limits()
 
@@ -300,10 +217,8 @@ class MainWindow(QtWidgets.QWidget):
         self.command_router.publish_catalog(self.channels.router_catalog())
         self.channels.consumer = catalog_view
         self.channels.bus.subscribe(self._on_catalog_changed, CatalogChanged)
-        self._session_events = None
-        if device_session is not None:
-            self._session_events = QtEventBridge(device_session.bus, parent=self)
-            self._session_events.event.connect(self._on_session_event)
+        self._session_events = QtEventBridge(device_session.bus, parent=self)
+        self._session_events.event.connect(self._on_session_event)
         self._configure_device_manager_shutdown_hooks()
 
     # The channels of the session, as the scan windows read them.
@@ -405,87 +320,13 @@ class MainWindow(QtWidgets.QWidget):
                 f"Not connected at Enter ZMeter: {', '.join(unconnected)}. Connect them from their panels if needed.",
             )
 
-    def _render_startup_report(self, report) -> None:
-        if report is None:
-            self.log_system_message(
-                "INFO",
-                "Application started without a profile startup report.",
-            )
-            return
-        if not isinstance(report, StartupReport):
-            raise TypeError("startup_report must be StartupReport or None")
-
-        labels = {
-            StartupDeviceStatus.READY: (
-                "INFO",
-                "READY",
-                "ready for manual connection",
-            ),
-            StartupDeviceStatus.CONNECTED: (
-                "INFO",
-                "CONNECTED",
-                "connected",
-            ),
-            StartupDeviceStatus.PENDING: (
-                "INFO",
-                "PENDING",
-                "connection request issued; check the device panel",
-            ),
-            StartupDeviceStatus.CONNECTION_FAILED: (
-                "WARNING",
-                "FAILED",
-                "connection failed; manual retry is available",
-            ),
-            StartupDeviceStatus.CONSTRUCTION_SKIPPED: (
-                "ERROR",
-                "SKIPPED",
-                "device construction failed; no panel was created",
-            ),
-        }
-        self.log_system_message(
-            "INFO",
-            f"Profile '{report.profile_name}' loaded.",
-        )
-        for result in report.results:
-            if result.status is StartupDeviceStatus.DISABLED:
-                continue
-            level, label, detail = labels[result.status]
-            self.log_system_message(
-                level,
-                f"Startup [{label}] {result.device_id} "
-                f"({result.driver_id}): {detail}.",
-            )
-
-        disabled = report.count(StartupDeviceStatus.DISABLED)
-        enabled = len(report.results) - disabled
-        self.log_system_message(
-            "INFO",
-            "Startup summary: "
-            f"configured={len(report.results)}, enabled={enabled}, "
-            f"disabled={disabled}, "
-            f"connected={report.count(StartupDeviceStatus.CONNECTED)}, "
-            f"pending={report.count(StartupDeviceStatus.PENDING)}, "
-            f"failed={report.count(StartupDeviceStatus.CONNECTION_FAILED)}, "
-            f"skipped={report.count(StartupDeviceStatus.CONSTRUCTION_SKIPPED)}, "
-            f"manual={report.count(StartupDeviceStatus.READY)}.",
-        )
-
     def _configure_device_manager_shutdown_hooks(self):
-        manager = self.device_manager
-        if manager is None:
-            return
-
-        configure = getattr(manager, "set_shutdown_hooks", None)
-        if callable(configure):
-            configure(
-                blockers=self.manager_operation_blockers,
-                seal=self.begin_manager_operation,
-                unseal=self.finish_manager_operation,
-            )
-
-        signal = getattr(manager, "sig_operation_finished", None)
-        if signal is not None and hasattr(signal, "connect"):
-            signal.connect(self._on_manager_operation_finished)
+        self.device_manager.set_shutdown_hooks(
+            blockers=self.manager_operation_blockers,
+            seal=self.begin_manager_operation,
+            unseal=self.finish_manager_operation,
+        )
+        self.device_manager.sig_operation_finished.connect(self._on_manager_operation_finished)
 
     def begin_manager_operation(self, operation):
         """Synchronously seal every direct UI/device entry point.
@@ -589,7 +430,7 @@ class MainWindow(QtWidgets.QWidget):
         states = self._ui_seal_widget_states
         self._ui_seal_widget_states = ()
         manager_snapshot = getattr(result, "snapshot", None)
-        if manager_snapshot is None and self.device_manager is not None:
+        if manager_snapshot is None:
             manager_snapshot = self.device_manager.snapshot()
         safe_device_labels = set()
         for record in getattr(manager_snapshot, "records", ()):
@@ -637,18 +478,10 @@ class MainWindow(QtWidgets.QWidget):
         return tuple(dict.fromkeys(str(blocker) for blocker in blockers))
 
     def reserve_runtime_activity(self, kind, description=None):
-        manager = self.device_manager
-        reserve = getattr(manager, "reserve_activity", None)
-        if callable(reserve):
-            return reserve(kind, description)
-        return _NullActivityReservation()
+        return self.device_manager.reserve_activity(kind, description)
 
     def device_request_session(self, expected_generation=None):
-        manager = self.device_manager
-        session_call = getattr(manager, "session_call", None)
-        if callable(session_call):
-            return session_call(expected_generation=expected_generation)
-        return nullcontext(self.channels.devices)
+        return self.device_manager.session_call(expected_generation=expected_generation)
 
     def _show_and_focus_window(self, window):
         if window is None:
@@ -855,10 +688,6 @@ class MainWindow(QtWidgets.QWidget):
 
     # scan ranges
 
-    def _default_scan_range_limits_path(self) -> str:
-        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        return os.path.join(root_dir, self.SCAN_RANGE_CONFIG_FILENAME)
-
     def open_scan_range_window_clicked(self):
         self._show_and_focus_window(self.scan_range_window)
 
@@ -924,65 +753,8 @@ class MainWindow(QtWidgets.QWidget):
         self.log_system_message("INFO", message)
 
     def reload_scan_range_limits(self):
-        if self.device_session is not None:
-            self.device_session.update_scan_limits()
-            self._show_session_scan_limits()
-            return True
-        file_path = self.scan_range_limits_path
-
-        try:
-            with open(file_path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-        except FileNotFoundError:
-            message = (
-                f"[ScanRange] Config file not found at '{file_path}'. "
-                "Keeping previous limits."
-            )
-            self._set_scan_range_status(message)
-            self._log_scan_range("ERROR", message)
-            self.log_system_message("ERROR", message)
-            return False
-        except (json.JSONDecodeError, OSError) as exc:
-            message = (
-                f"[ScanRange] Failed to read '{file_path}': {exc}. "
-                "Keeping previous limits."
-            )
-            self._set_scan_range_status(message)
-            self._log_scan_range("ERROR", message)
-            self.log_system_message("ERROR", message)
-            return False
-
-        try:
-            parsed_limits, warnings = parse_scan_range_entries(payload)
-        except Exception as exc:
-            message = (
-                f"[ScanRange] Invalid config format in '{file_path}': {exc}. "
-                "Keeping previous limits."
-            )
-            self._set_scan_range_status(message)
-            self._log_scan_range("ERROR", message)
-            self.log_system_message("ERROR", message)
-            return False
-
-        for warning in warnings:
-            self._log_scan_range("WARNING", warning)
-        if warnings:
-            self.log_system_message(
-                "WARNING",
-                f"[ScanRange] Ignored {len(warnings)} invalid configuration "
-                "entry or entries; see the Scan Range log for details.",
-            )
-
-        self.channels.set_scan_range_limits(parsed_limits)
-        message = (
-            f"[ScanRange] Loaded {len(parsed_limits)} valid limit entries from "
-            f"'{file_path}'; {len(self.channels.catalog.active_scan_range_limits)} active for the "
-            f"current device catalog; {len(warnings)} warning(s)."
-        )
-        self._set_scan_range_status(message)
-        self._log_scan_range("INFO", message)
-        self.log_system_message("INFO", message)
-        return True
+        self.device_session.update_scan_limits()
+        self._show_session_scan_limits()
 
     # shift compensation
 
@@ -1064,68 +836,26 @@ class MainWindow(QtWidgets.QWidget):
         self.scanlist.serial.setValue(max_found + 1 if max_found >= 0 else 0)
 
     def stop_equipments_for_scanning(self, device_ids=None):
-        device_manager = getattr(self, "device_manager", None)
-        if device_manager is not None:
-            report = (
-                device_manager.stop_for_scan()
-                if device_ids is None
-                else device_manager.stop_for_scan(device_ids)
-            )
-            self._raise_lifecycle_failures(report)
-            return report
-        selected_ids = None if device_ids is None else frozenset(device_ids)
-        for name, equipment in self.equips.items():
-            if selected_ids is not None and name not in selected_ids:
-                continue
-            if hasattr(equipment, "stop_scan"):
-                equipment.stop_scan()
+        manager = self.device_manager
+        report = manager.stop_for_scan() if device_ids is None else manager.stop_for_scan(device_ids)
+        self._raise_lifecycle_failures(report)
+        return report
 
     def start_equipments(self, device_ids=None):
-        device_manager = getattr(self, "device_manager", None)
-        shutdown_started = bool(
-            getattr(self, "_session_shutdown_in_progress", False)
-            or getattr(self, "_shutdown_retry_required", False)
-            or getattr(self, "_session_shutdown_complete", False)
-            or (
-                device_manager is not None
-                and getattr(device_manager, "shutdown_started", False) is True
-            )
-        )
-        if shutdown_started:
+        manager = self.device_manager
+        if self.shutting_down or manager.shutdown_started:
             return None
         self.channels.stop_requested = False
-        if device_manager is not None:
-            report = (
-                device_manager.start_after_scan()
-                if device_ids is None
-                else device_manager.start_after_scan(device_ids)
-            )
-            self._raise_lifecycle_failures(report)
-            return report
-        selected_ids = None if device_ids is None else frozenset(device_ids)
-        for name, equipment in self.equips.items():
-            if selected_ids is not None and name not in selected_ids:
-                continue
-            if hasattr(equipment, "start_scan"):
-                equipment.start_scan()
+        report = manager.start_after_scan() if device_ids is None else manager.start_after_scan(device_ids)
+        self._raise_lifecycle_failures(report)
+        return report
 
     def force_stop_equipments(self, device_ids=None):
         self.channels.stop_requested = True
-        device_manager = getattr(self, "device_manager", None)
-        if device_manager is not None:
-            report = (
-                device_manager.force_stop_all()
-                if device_ids is None
-                else device_manager.force_stop_for_scan(device_ids)
-            )
-            self._raise_lifecycle_failures(report)
-            return report
-        selected_ids = None if device_ids is None else frozenset(device_ids)
-        for name, equipment in self.equips.items():
-            if selected_ids is not None and name not in selected_ids:
-                continue
-            if hasattr(equipment, "force_stop"):
-                equipment.force_stop()
+        manager = self.device_manager
+        report = manager.force_stop_all() if device_ids is None else manager.force_stop_for_scan(device_ids)
+        self._raise_lifecycle_failures(report)
+        return report
 
     def _report_lifecycle_failures(self, report):
         if report is None:
@@ -1143,8 +873,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _close_channels(self) -> None:
         self.channels.close()
-        if self._session_events is not None:
-            self._session_events.close()
+        self._session_events.close()
 
     def shutdown_session(self, *, timeout_ms=10000):
         """Quiesce scans and tear down all devices exactly once.
@@ -1170,15 +899,13 @@ class MainWindow(QtWidgets.QWidget):
             getattr(shutdown_guard, "released", False)
         ):
             shutdown_guard = None
-        if manager is not None:
-            begin_shutdown = getattr(manager, "begin_shutdown", None)
-            if shutdown_guard is None and callable(begin_shutdown):
-                # Admission closes before ScanList or either auxiliary window is
-                # touched.  A refusal therefore leaves every UI surface intact.
-                shutdown_guard = begin_shutdown()
-                guard_acquired_here = True
-            elif bool(getattr(manager, "operation_in_progress", False)):
-                raise DeviceCatalogBusyError(("device teardown in progress",))
+        if shutdown_guard is None:
+            # Admission closes before ScanList or either auxiliary window is
+            # touched.  A refusal therefore leaves every UI surface intact.
+            shutdown_guard = manager.begin_shutdown()
+            guard_acquired_here = True
+        elif manager.operation_in_progress:
+            raise DeviceCatalogBusyError(("device teardown in progress",))
 
         ui_presealed = bool(self._ui_seal_widget_states)
         shutdown_side_effects_started = self._shutdown_retry_required
@@ -1207,23 +934,15 @@ class MainWindow(QtWidgets.QWidget):
             if self.device_manager_window is not None:
                 self.device_manager_window.close()
 
-            if manager is not None:
-                self._submitting_manager_teardown = True
-                try:
-                    report = manager.teardown_all()
-                finally:
-                    self._submitting_manager_teardown = False
-                self._report_lifecycle_failures(report)
-                self._session_shutdown_report = report
-                if report.failures:
-                    raise DeviceLifecycleError(report)
-            else:
-                self.force_stop_equipments()
-                self.stop_equipments_for_scanning()
-                for equipment in self.equips.values():
-                    equipment.terminate_dev()
-                    equipment.close()
-                report = None
+            self._submitting_manager_teardown = True
+            try:
+                report = manager.teardown_all()
+            finally:
+                self._submitting_manager_teardown = False
+            self._report_lifecycle_failures(report)
+            self._session_shutdown_report = report
+            if report.failures:
+                raise DeviceLifecycleError(report)
 
             self._session_shutdown_report = report
             self._close_channels()
@@ -1257,14 +976,11 @@ class MainWindow(QtWidgets.QWidget):
 
     def _start_async_shutdown(self, *, timeout_ms=10000):
         manager = self.device_manager
-        begin_teardown = getattr(manager, "teardown_all_async", None)
-        if not callable(begin_teardown):
-            return None
         if self._session_shutdown_complete:
             return self._shutdown_operation
         if self._session_shutdown_in_progress:
             raise DeviceCatalogBusyError(("application shutdown in progress",))
-        if bool(getattr(manager, "operation_in_progress", False)):
+        if manager.operation_in_progress:
             raise DeviceCatalogBusyError(("device teardown in progress",))
         self.log_system_message(
             "INFO",
@@ -1280,13 +996,8 @@ class MainWindow(QtWidgets.QWidget):
         ):
             shutdown_guard = None
         if shutdown_guard is None:
-            begin_shutdown_guard = getattr(manager, "begin_shutdown", None)
-            shutdown_guard = (
-                begin_shutdown_guard()
-                if callable(begin_shutdown_guard)
-                else None
-            )
-            guard_acquired_here = shutdown_guard is not None
+            shutdown_guard = manager.begin_shutdown()
+            guard_acquired_here = True
 
         ui_presealed = bool(self._ui_seal_widget_states)
         shutdown_side_effects_started = self._shutdown_retry_required
@@ -1322,11 +1033,7 @@ class MainWindow(QtWidgets.QWidget):
 
             self._submitting_manager_teardown = True
             try:
-                operation = (
-                    begin_teardown(shutdown_guard)
-                    if shutdown_guard is not None
-                    else begin_teardown()
-                )
+                operation = manager.teardown_all_async(shutdown_guard)
             finally:
                 self._submitting_manager_teardown = False
             self._shutdown_operation = operation
@@ -1426,13 +1133,8 @@ class MainWindow(QtWidgets.QWidget):
 
         if reply == QtWidgets.QMessageBox.StandardButton.Yes:
             try:
-                if callable(
-                    getattr(self.device_manager, "teardown_all_async", None)
-                ):
-                    self._start_async_shutdown()
-                    event.ignore()
-                    return
-                self.shutdown_session()
+                self._start_async_shutdown()
+                event.ignore()
             except (
                 DeviceLifecycleError,
                 DeviceManagerError,
@@ -1452,14 +1154,5 @@ class MainWindow(QtWidgets.QWidget):
                     f"could not be proven: {exc}",
                 )
                 event.ignore()
-                return
-            event.accept()                                   # actually close
         else:
             event.ignore()                                   # stay open
-
-if __name__ == "__main__":
-    app = QtWidgets.QApplication(sys.argv)
-    window = MainWindow(info=ScanInfo)
-    window.show()
-    window.setWindowTitle("Main Window")
-    app.exec()

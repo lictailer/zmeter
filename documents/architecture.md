@@ -25,7 +25,7 @@ start_zmeter.py
                  -> ScanLogic -> ChannelService
 ```
 
-- `start_zmeter.py` is a thin entry point. By default it opens the Device Manager with the JSON device config `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)): the Session builds each device through the reviewed registry on one manager, nothing connects by itself, and Enter ZMeter builds `MainWindow` from the same devices. After that devices are only added, while ZMeter is idle. For `--profile <file>.xlsx` it runs the old workbook start (kept for one stable tag): it selects an Excel workbook, validates it against the reviewed registry, creates one manager, and supplies the fixed initial output paths plus the manager snapshot to `MainWindow`. It contains no device imports, addresses, serials, or channel lists. The checked-in `device_config.xlsx` is the old start's workbook and the first start's import source.
+- `start_zmeter.py` is a thin entry point. It opens the Device Manager with the JSON device config `config/device_config.json` ([ADR 005](decisions/005-device-setup-and-json-config.md)): the Session builds each device through the reviewed registry on one manager, nothing connects by itself, and Enter ZMeter builds `MainWindow` from the same devices. After that devices are only added, while ZMeter is idle. It contains no device imports, addresses, serials, or channel lists.
 - `DeviceManager` is the single owner of enabled device instances and ordered lifecycle records. Profile loading, runtime transaction acknowledgement, and final QWidget close/delete run on its UI-owner thread; slow runtime connect/disconnect/stop/terminate work runs on dedicated lifecycle workers. Startup load is transactional, and final shutdown aggregates failures without releasing shared runtimes under a device that failed to terminate.
 - The startup/profile boundary owns one `RuntimeServices` provider. Enabled
   VISA devices receive `provider.visa`; K10CR1 and BBD30X receive
@@ -38,7 +38,7 @@ start_zmeter.py
   runtime remain retained until the vendor call actually returns. A failed or
   timed-out listing shows one sentence under the button. Kinesis
   validation, `clr`, DLL loading, and device connections remain explicit.
-- `SessionChannels` (`zcore/channels/session_channels.py`, held by the Session; [ADR 006](decisions/006-channel-layer-and-safety-gate.md) section 10) owns the `ChannelService`, the `SafetyGate`, the artificial channels, Shift Compensation, the scan ranges and the channel catalog, one immutable `DeviceCatalogSnapshot`. The catalog is replaced as a whole when the artificial channel names, a Shift Compensation mapping, the "Use in scans" ticks or the device list change, after a side-effect-free idle and reference check. The scan and manual menus, artificial-channel choices, device buttons and router follow through `CatalogView` (`core/catalog_view.py`) as one UI-thread transaction; when one of them fails, all go back to the preceding snapshot. `MainWindow` holds no channel maps of its own. The old workbook start has no Session, so its main window makes its own `SessionChannels`.
+- `SessionChannels` (`zcore/channels/session_channels.py`, held by the Session; [ADR 006](decisions/006-channel-layer-and-safety-gate.md) section 10) owns the `ChannelService`, the `SafetyGate`, the artificial channels, Shift Compensation, the scan ranges and the channel catalog, one immutable `DeviceCatalogSnapshot`. The catalog is replaced as a whole when the artificial channel names, a Shift Compensation mapping, the "Use in scans" ticks or the device list change, after a side-effect-free idle and reference check. The scan and manual menus, artificial-channel choices, device buttons and router follow through `CatalogView` (`core/catalog_view.py`) as one UI-thread transaction; when one of them fails, all go back to the preceding snapshot. `MainWindow` holds no channel maps of its own.
 - Catalog replacement is allowed only while scan and queue work, deferred output finalization, and queue UI completion are idle. References from executable available/queued/manual/current work, the live queue model, artificial-channel mappings, and device-owned state block removal. Active Shift Compensation mappings do not block: a mapping whose raw channel leaves the catalog is deactivated with a note, while queued work that uses its `compensated_*` channel still blocks as a normal reference. Completed Past items and the available template remain diagnostic references but do not block; definitions are never silently rewritten.
 - After Enter ZMeter a device can be added while ZMeter is idle (`Session.add`: build, scan ranges, catalog; a device that cannot be built or published is not kept). There is no runtime remove or rename (ADR 005). Shutdown admission is serialized with scan, queue, whole-router-request, individual device-call, and reviewed device-busy reservations. One outer queue activity lease covers the complete run, including queued manual setters; those setters do not acquire a nested manual lease. Every record shares the one catalog generation, so callables bound before the final teardown are refused after it. The final teardown runs inside the UI seal that `MainWindow` installs with `DeviceManager.set_shutdown_hooks`.
 - `ScanList` owns available, queued, manual, and completed widgets. `LiveQueueModel` is the authoritative stable-ID state for pending/current queue entries; the queue worker consumes it sequentially and exposes stop-now, stop-after-current and stop-on-failure behavior (a failed item closes the run unless "Stop on failure" is unticked; see [scan_engine.md](scan_engine.md#queue)).
@@ -51,9 +51,7 @@ The bottom of the Main Window contains a session-only System Log for concise
 application-level startup, profile, catalog, added devices,
 scan-range-configuration, lifecycle, and shutdown events. Entries use local
 timestamps plus `INFO`, `WARNING`, or `ERROR`, auto-scroll, and retain at most
-500 in-memory lines. Enabled-device startup results are shown in workbook order;
-disabled devices appear only in the startup totals, and connection mappings or
-raw startup exceptions are not exposed.
+500 in-memory lines.
 
 Device connection/operation details remain in device logs. Scan, queue,
 manual-set, save/export, and ordinary artificial-channel activity remain in
@@ -104,9 +102,9 @@ Taking the next entry or atomically closing an empty active run occurs under the
 - `set_<channel>(value)`: exactly one positional argument;
 - variadic signatures are rejected.
 
-The "Use in scans" ticks (or the workbook channel filters) may reduce the exposed channels. Full scan channel names are `<device_label>_<channel>`; a name is matched against the device list and the longest device name wins, so labels may contain underscores.
+The "Use in scans" ticks may reduce the exposed channels. Full scan channel names are `<device_label>_<channel>`; a name is matched against the device list and the longest device name wins, so labels may contain underscores.
 
-Catalog snapshots are detached read-only views. Repeated publication must not retain a removed device's bound callables, duplicate buttons/actions/signals, or mutate an older snapshot. Unknown names in a workbook allowlist continue to be silently skipped, but an already stored unknown channel still counts as a reference to its exact device label when removal is considered.
+Catalog snapshots are detached read-only views. Repeated publication must not retain a removed device's bound callables, duplicate buttons/actions/signals, or mutate an older snapshot. Unknown ticked names are silently skipped, but an already stored unknown channel still counts as a reference to its exact device label when removal is considered.
 
 For cross-device operations, use the injected `DeviceCommandRouter`/`DeviceCommandClient`. The router publishes readable/writable catalogs and routes validated `read`, `write`, and `list_catalog` requests to the channel service. One manager session lease spans catalog lookup, validation, device execution, and response construction, so the final teardown cannot start in the middle of a request. Device modules must not import or reach into one another directly.
 
@@ -175,8 +173,8 @@ ScanLogic, queue manual set, command router, artificial channel window, panels
 
 | Change | Primary area | Required review |
 | --- | --- | --- |
-| Startup devices, labels, addresses, or filters | `config/device_config.json` edited in the Device Manager (or the old start's workbook), plus a reviewed registry entry when needed | README, environment, safety |
-| Launcher behavior (Device Manager start, old workbook start) | `start_zmeter.py`, `core/device_management/device_manager_start.py` | configuration validation and shutdown tests |
+| Startup devices, labels, addresses, or filters | `config/device_config.json` edited in the Device Manager, plus a reviewed registry entry when needed | README, environment, safety |
+| Launcher behavior (Device Manager start) | `start_zmeter.py`, `core/device_management/device_manager_start.py` | configuration validation and shutdown tests |
 | Channels, catalog, limits, virtual channels | `zcore/channels/`, `zcore/safety.py`, `core/catalog_view.py`, `core/device_management/channel_host.py` | ADR 006, safety, recorded write order tests |
 | App windows, routing, shutdown | `core/mainWindow.py`, `core/device_command_router.py` | device contract, safety |
 | Queue behavior | `core/scanlist.py`, `core/queue_model.py` | scan lifecycle and shutdown |

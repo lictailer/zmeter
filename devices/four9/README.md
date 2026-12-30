@@ -53,17 +53,13 @@ The normal defaults are:
 ## ZMeter registration
 
 Four9 is a reviewed startup-only registry driver with stable ID `four9`. Its
-row in `device_config.xlsx` uses the generic text `address` column:
-
-| id | driver | enabled | connect_on_start | address | scan set | scan get |
-| --- | --- | --- | --- | --- | --- | --- |
-| `four9` | `four9` | `TRUE` | `FALSE` | `127.0.0.1:5050` | blank | blank |
+address is a `host:port` text, for example `127.0.0.1:5050`.
 
 The configured `host:port` endpoint is copied into the existing panel without opening a
-socket. A startup connection uses the same asynchronous logic job as the
+socket. Connect in the Device Manager uses the same asynchronous logic job as the
 Connect button, so the System Log reports pending and the panel owns the final
 result and manual retry. Socket timeout remains the driver default rather than
-a workbook setting.
+a device config setting.
 
 The UI performs network work on its `Four9Logic` thread. Scan calls already
 run on ZMeter's scan worker and call the same logic methods directly. The

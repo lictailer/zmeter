@@ -14,9 +14,9 @@ not substitutes for controller limits, physical clearance, or a hardware
 emergency stop.
 
 It is registered under driver ID `bbd30x` with one optional text `address`,
-interpreted as the existing controller serial. For first commissioning keep `connect_on_start=false`; a later
-reviewed startup request queues the existing asynchronous panel connection and
-reports pending without waiting for completion. The panel remains authoritative
+interpreted as the existing controller serial. Connect in the Device Manager
+queues the asynchronous panel connection and reports pending without waiting
+for completion. The panel remains authoritative
 for the final result and manual retry. The adapter injects
 `RuntimeServices.kinesis`.
 
@@ -50,8 +50,7 @@ configuration and verify it before connecting.
         "delay_stage": ["pos_mm", "pos_um", "delay_ps"],
     }
 
-The checked-in workbook keeps this device disabled. Review the text address and
-do not enable it without the intended lab commissioning procedure.
+Review the address and do not connect it without the intended lab commissioning procedure.
 
 ## Connection and motion parameters
 
@@ -119,7 +118,7 @@ motion path.
 | delay_ps | picoseconds | round-trip delay relative to session T0 |
 
 Only the current channel names are supported. Configure scans and
-scan_range_limits.json with pos_mm, pos_um, or delay_ps as appropriate.
+scan ranges with pos_mm, pos_um, or delay_ps as appropriate.
 
 ## Motion, cancellation, and remaining risks
 

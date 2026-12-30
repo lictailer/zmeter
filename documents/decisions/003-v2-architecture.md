@@ -70,8 +70,7 @@ other repository documents and agents must follow.
    sample. From the phase 2 default
    switch the scan limits live in each device's `scan_ranges` in
    `config/device_config.json` ([ADR 005](005-device-setup-and-json-config.md));
-   `scan_range_limits.json` is imported once and read only by the workbook start
-   until that is deleted. The operator's words are "maximum range" for the
+   `scan_range_limits.json` is gone since phase 2 PR 19. The operator's words are "maximum range" for the
    device limit and "scan range" for the scan limit.
 5. **Persisted formats carry `format_version`.** Scan JSON gets
    `format_version` and `software` in phase 0. A missing value is read as 1.
@@ -107,12 +106,15 @@ still forbidden.
 | `zui` bridge adapter (logic facade, `BridgeWidget`, `declarative_registration`; see [ADR 004](004-declarative-device-sdk.md)) and `LegacyProvider` | Let the old core (registry, `DeviceManager`, `MainWindow` discovery, router, setup capture) use declarative devices, and the new channel layer reach devices that are still written in the old style | Removed at the end of phase 5 (all devices migrated) |
 | `scan_engine = legacy \| v2` setting and the legacy scan engine | Roll back the phase 3 switch without a code change | Removed one stable tag after the phase 3 default switch |
 | `mockDevice` imports its simulator from `devices/sim_device/simulator.py` (the simulator moved there in phase 1; rule 5 of `tests/test_layering.py` does not apply to the old-style `mockDevice`) | One simulated instrument for the legacy mock and `sim_device`, so the phase 1 parity tests compare the same readings | Removed with `mockDevice` at the end of phase 5 |
-| `demo_device` unavailable registration | Old workbooks that still contain the `demo_device` row keep loading (an unregistered driver in any row fails the whole profile) | Removed with the Excel loader (phase 2 call 5) |
-| Workbook start: `--profile <file>.xlsx`, the Excel loader (`core/device_management/config.py`), the `scan_range_limits.json` reader and the Excel import into the JSON device config ([ADR 005](005-device-setup-and-json-config.md)) | An old setup can still start, and the lab's workbook can be imported, after the Device Manager becomes the default start | Removed one stable tag after the phase 2 default switch (phase 2 call 5) |
-| `MainWindow` making its own `SessionChannels` when it is built without a Session ([ADR 006](006-channel-layer-and-safety-gate.md) section 10, phase 2 PR 17) | The workbook start and standalone scripts keep the same channel layer although they have no Session | Removed with the workbook start in phase 2 call 5 |
-| `core/channel_value_record.py` re-exporting `zcore/channels/value_record.py` (phase 2 PR 11) | Imports of the value record keep working after the move | Removed in phase 2 call 5 |
 | Qt adapter of the artificial channel (`core/artificial_channel_logic.py` re-emitting the events of `zcore/channels/artificial.py` as Qt signals, phase 2 PR 14) | The 2D artificial channel window keeps its signals | Removed with the phase 3 scan window split |
 | "Connected (not verified)" status from polling an old-style driver's `is_connected` flag, and terminate-and-rebuild for its address change | Show a status for drivers that have no `identify()` yet | Removed at the end of phase 5 (all devices migrated) |
+
+Removed so far: the workbook start with the Excel loader, the
+`scan_range_limits.json` reader and the Excel import, the `demo_device`
+registration, and `MainWindow` making its own `SessionChannels` (phase 2
+PR 19); the re-exports `core/channel_value_record.py` and
+`core/shift_compensation/{fitting,logic,persistence}.py` (phase 2 PR 20). The
+last commit that starts from a workbook or imports it is `42c31a6`.
 
 Adding a transition interface requires amending this ADR with its removal
 condition in the same pull request that introduces it.
@@ -130,7 +132,7 @@ condition in the same pull request that introduces it.
   documents.
 - Version `v2.0-beta` starts when phase 3 makes the new scan engine the default;
   until then the version stays `v1.x`.
-- Lab workbooks and queue files keep working throughout. Channel ids stay
+- Queue files keep working throughout. Channel ids stay
   `<device label>_<channel name>`.
 
 ## Alternatives considered

@@ -12,7 +12,7 @@ owns worker and scan coordination; `MFLI_main.py` owns the panel and standalone
 entry point. There is no separate connection module. Hardware-layer imports
 remain free of instrument access and defer the Zurich API import until connecting.
 
-The existing workbook address cell contains plain text, with no Python evaluation:
+The address is plain text, with no Python evaluation:
 
 | Address | Connection |
 | --- | --- |
@@ -24,9 +24,7 @@ IP address. Brackets, URLs, extra fields, and missing serials are rejected
 before I/O. Invalid addresses appear in the MFLI panel log without blocking other
 devices. The panel's existing serial/host/port fields remain editable.
 
-`device_config.xlsx` includes `mfli_0`, enabled with manual connection
-(`connect_on_start=FALSE`). Blank scan filters expose all 25 channels. The registry
-also supports optional asynchronous startup connection. Driver imports are lazy;
+With every channel ticked it exposes 25 channels. Driver imports are lazy;
 Zurich Core is imported only when connecting.
 
 Use the existing `zmeter-v1.0-beta.1` environment, from the repository root:
@@ -154,7 +152,7 @@ Integrated hardware and ramp timing acceptance remain user-executed below.
 
 ## User-executed hardware acceptance
 
-1. Review enabled workbook rows and output values; launch ZMeter using the command
+1. Review the device list and output values; launch ZMeter using the command
    above. Open `mfli_0`, connect manually, and compare settings with LabOne.
 2. Start monitoring. Run a small reviewed amplitude/phase/DC scan, selecting the
    desired demodulator getters and suitable settling delay/global limits.

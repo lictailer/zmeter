@@ -56,8 +56,6 @@ class NI6423RegistrationTests(unittest.TestCase):
         config = DeviceConfig(
             id="ni6423_test",
             driver="ni6423",
-            enabled=True,
-            connect_on_start=False,
             connection={"address": "DevTest"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )

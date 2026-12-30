@@ -716,25 +716,14 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(events, ["temperature", "focus_start", "focus_done", "position_start", "position_done", "measurement", "measurement"] * 2)
             self.assertTrue(focus.terminate_dev())
 
-    def test_profile_manager_channel_filters_and_construction_never_touch_hardware(self):
-        from core.device_management.config import load_profile
+    def test_the_panel_is_built_without_touching_hardware(self):
         from core.device_management.manager import DeviceManager
         from core.device_management.registry import build_default_registry
-        registry = build_default_registry()
-        root = Path(__file__).resolve().parents[3]
-        profile = load_profile(root / "device_config.xlsx", driver_specs=registry.config_specs, repository_root=root)
-        config = next(row for row in profile.devices if row.driver == "auto_position")
-        self.assertFalse(config.enabled)
-        self.assertFalse(config.connect_on_start)
-        self.assertEqual(config.connection["address"], "")
-        self.assertEqual(config.scan_channels.setters, ("position",))
-        self.assertEqual(config.scan_channels.getters, ("x", "y", "shift_x", "shift_y", "correlation", "run_key"))
-        config = replace(config, enabled=True)  # No physical devices enter this fixture.
+        from tests.manager_fixture import build_devices, device_config
         with mock.patch.object(RouterIO, "write", side_effect=AssertionError("real output forbidden")) as write:
-            manager = DeviceManager(registry, SimpleNamespace())
-            snapshot = manager.load_profile(replace(profile, devices=(config,)))
-            manager.request_startup_connections()
-            self.assertFalse(snapshot.equipment[config.id].logic.connected)
+            manager = DeviceManager(build_default_registry(), SimpleNamespace())
+            snapshot = build_devices(manager, device_config("auto_position", "auto_position", address=""))
+            self.assertFalse(snapshot.equipment["auto_position"].logic.connected)
             self.assertTrue(manager.teardown_all().succeeded)
             write.assert_not_called()
 

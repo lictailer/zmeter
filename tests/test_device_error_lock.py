@@ -34,7 +34,8 @@ from core.device_management.manager import (
     DeviceUnavailableError,
 )
 from core.device_management.registry import DriverRegistry
-from tests.test_device_manager import make_config, make_profile, make_registration
+from tests.manager_fixture import build_devices
+from tests.test_device_manager import make_config, make_registration
 from tests.test_session_host import HostTestCase, OldStyleDriver
 from core.device_management.session_host import runner_of
 from zcore.device_config import DeviceEntry
@@ -93,7 +94,7 @@ class ManagerLockTests(unittest.TestCase):
             DriverRegistry((self.device.registration(),)),
             SimpleNamespace(),
         )
-        self.manager.load_profile(make_profile(make_config("sr860_0")))
+        build_devices(self.manager, make_config("sr860_0"))
         # As in the Device Manager start, where the session host's panel
         # watch reports panel connects and disconnects.
         self.manager.set_panel_watch(True)
@@ -234,7 +235,7 @@ class ManagerLockTests(unittest.TestCase):
         self.assert_refused(f"sr860_0 had an error when it was stopped. {RECONNECT}")
 
     def test_without_a_panel_watch_the_text_says_to_restart(self):
-        # The old workbook start: nothing reports a panel reconnect.
+        # A device without a probe: nothing reports a panel reconnect.
         self.manager.set_panel_watch(False)
         self.fail_step("stop_scan", self.manager.stop_for_scan)
         self.assert_refused(
@@ -248,7 +249,7 @@ class ManagerLockTests(unittest.TestCase):
         device = FakeDevice()
         registration = make_registration(force_stop=device.step("force_stop"))
         manager = DeviceManager(DriverRegistry((registration,)), SimpleNamespace())
-        manager.load_profile(make_profile(make_config("valve")))
+        build_devices(manager, make_config("valve"))
         manager.set_panel_watch(True)
         device.failing = {"force_stop"}
         self.assertFalse(manager.force_stop_all().succeeded)
@@ -344,7 +345,7 @@ class ManagerLockTests(unittest.TestCase):
             is_connected=lambda _instance: True,
         )
         manager = DeviceManager(DriverRegistry((failing,)), SimpleNamespace())
-        manager.load_profile(make_profile(make_config("device")))
+        build_devices(manager, make_config("device"))
         self.assertFalse(manager.teardown_all().succeeded)
         self.assertEqual(manager.snapshot().records[0].state, DeviceState.ERROR)
         self.assertIsNone(manager._records["device"].locked_after)

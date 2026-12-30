@@ -429,8 +429,6 @@ class MC2000BLogicAndRegistrationTests(unittest.TestCase):
         config = DeviceConfig(
             id="chopper",
             driver="mc2000b",
-            enabled=True,
-            connect_on_start=False,
             connection={"address": "COM17"},
             scan_channels=ChannelFilters(
                 setters=("frequency", "phase"),
@@ -462,8 +460,6 @@ class MC2000BLogicAndRegistrationTests(unittest.TestCase):
         config = DeviceConfig(
             id="chopper",
             driver="mc2000b",
-            enabled=True,
-            connect_on_start=False,
             connection={"address": "COM17"},
             scan_channels=ChannelFilters(setters=(), getters=()),
         )
@@ -582,8 +578,6 @@ class MC2000BLogicAndRegistrationTests(unittest.TestCase):
         config = DeviceConfig(
             id="chopper",
             driver="mc2000b",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "COM17"},
             scan_channels=ChannelFilters(
                 setters=("frequency", "phase"),

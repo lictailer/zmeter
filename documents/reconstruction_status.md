@@ -4,20 +4,19 @@
 
 The behavior-preserving reconstruction is implemented. It was merged into
 `release/beta` by commit `574b186` and is present in the maintained beta line.
-The active architecture now uses a validated Excel device configuration, a lazy driver registry,
+The active architecture now uses a JSON device config, a lazy driver registry,
 manager-owned devices and shared runtimes, transactional catalogs, the flat
 `devices/` namespace, and the Main Window System Log. The mock-only runtime
 add, disconnect and remove was removed in v2 phase 2 (ADR 005); since phase 2
 PR 17 a device can be added after Enter ZMeter while ZMeter is idle.
 
-The default start is the Device Manager with `config/device_config.json`
-(phase 2 PR 8, ADR 005). The root `device_config.xlsx` workbook is the old
-start's configuration (`--profile device_config.xlsx`, kept for one stable tag)
-and may contain enabled real-device rows.
+ZMeter starts in the Device Manager with `config/device_config.json`
+(phase 2 PR 8, ADR 005). The Excel workbook start and import were removed in
+phase 2 PR 19.
 
 ## Completed reconstruction work
 
-- Workbook validation, repository-relative path handling, and strict selection
+- Device config validation, repository-relative path handling, and strict selection
   without fallback.
 - Lazy driver registration and best-effort ordered startup construction and
   connection requests.
@@ -35,8 +34,8 @@ and may contain enabled real-device rows.
 
 | Item | Status | Completion evidence required |
 | --- | --- | --- |
-| Interactive mock workflow | User reported successful mock operation | Exact commit, selected workbook, interpreter/environment, operations performed, shutdown result, and limitations were not supplied and must not be inferred |
-| Real-device commissioning | Pending for every real driver | One device at a time, reviewed workbook, exact environment/runtime/model/configuration, observed logs, cleanup, and independently verified final physical state |
+| Interactive mock workflow | User reported successful mock operation | Exact commit, device config, interpreter/environment, operations performed, shutdown result, and limitations were not supplied and must not be inferred |
+| Real-device commissioning | Pending for every real driver | One device at a time, reviewed device config, exact environment/runtime/model/configuration, observed logs, cleanup, and independently verified final physical state |
 | Office/PPT integration | Pending | User-executed disposable presentation/COM validation on the target Windows installation |
 | Stable promotion | Pending | Integrate the reviewed beta line into `release/main`, run the release validation matrix, and publish only through the maintained release workflow |
 

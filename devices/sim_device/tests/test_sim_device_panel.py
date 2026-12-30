@@ -12,55 +12,21 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
-from core.device_management import (
-    ChannelFilters,
-    DeviceConfig,
-    DeviceManager,
-    ProfileConfig,
-    ProfilePaths,
-    build_default_registry,
-)
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
 from core.shared_runtime import RuntimeServices
+from tests.device_config_fixture import open_main_window
 from zui.bridge.widget import BridgeWidget
 
 WAIT_S = 5.0
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 # Channels sim_device adds to the mock's: setpoint readouts of the ramped
 # controls, the amplifier gain (a snapshot value, so also a readout), the
 # amplifier outputs and the cryostat temperature.
 EXTRA_READOUTS = {"ramp_channel_A", "ramp_channel_B", "gain", "X", "Y", "temperature"}
-
-
-def _config(device_id, driver):
-    return DeviceConfig(
-        id=device_id,
-        driver=driver,
-        enabled=True,
-        connect_on_start=False,
-        connection={"address": "SIM::PANEL"},
-        scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-
-
-def _profile(directory):
-    root = Path(directory)
-    return ProfileConfig(
-        schema_version=1,
-        profile="sim",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(_config("mock_device_0", "mock_device"), _config("sim_device_0", "sim_device")),
-        source_path=root / "sim.xlsx",
-        repository_root=REPOSITORY_ROOT,
-    )
 
 
 class SimDevicePanelTests(unittest.TestCase):
@@ -73,14 +39,10 @@ class SimDevicePanelTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         services = RuntimeServices()
         self.addCleanup(services.shutdown)
-        self.manager = DeviceManager(build_default_registry(), services)
-        self.manager.load_profile(_profile(directory.name))
-        self.window = MainWindow(
-            info=ScanInfo,
-            save_path=directory.name,
-            backup_main_path=None,
-            device_manager=self.manager,
-        )
+        self.manager, self.window = open_main_window(services, directory.name, (
+            {"name": "mock_device_0", "driver": "mock_device", "address": "SIM::PANEL"},
+            {"name": "sim_device_0", "driver": "sim_device", "address": "SIM::PANEL"},
+        ))
         self.addCleanup(self._close_window)
         self.widget = self.window.equips["sim_device_0"]
 

@@ -4,7 +4,7 @@
 (the device host underneath), the Session's ``EventBus``, the
 ``ManagerSessionHost`` and the ``Session``. ``create_window`` builds the
 Device Manager window with what it may not import itself (zui imports only
-zcore): the instrument search, a device's panel and the Excel import.
+zcore): the instrument search and a device's panel.
 
 This is the default start (phase 2 PR 8): ``python start_zmeter.py``, or
 ``--profile <file>.json`` for another working file.
@@ -26,7 +26,6 @@ from zcore.events import EventBus
 from zcore.scan_settings import CHANNEL_DEFAULTS_PATH, load_channel_defaults
 from zcore.session import Session
 
-from .excel_import import import_workbook
 from .manager import DeviceManager
 from .registry import DriverRegistry, build_default_registry
 from .session_host import ManagerSessionHost
@@ -49,13 +48,9 @@ class DeviceManagerStart:
         self.working_path = Path(working_path) if working_path else self.repository_root / CONFIG_PATH
         if not self.working_path.is_absolute():
             self.working_path = self.repository_root / self.working_path
-        self.workbook_path = self.repository_root / "device_config.xlsx"
         self.runtime_services = runtime_services
         self.registry = registry or build_default_registry()
         self.drivers = self.registry.device_config_drivers()
-        self.addable_drivers = tuple(
-            driver_id for driver_id, spec in self.registry.config_specs.items() if spec.available
-        )
         self.manager = DeviceManager(self.registry, runtime_services)
         self.bus = EventBus()
         self.host = ManagerSessionHost(self.manager, bus=self.bus)
@@ -105,9 +100,6 @@ class DeviceManagerStart:
         """Build ``config``'s devices (nothing connects)."""
         self.session.replace(config, progress=progress)
 
-    def import_workbook(self, path: Path):
-        return import_workbook(path, registry=self.registry)
-
     def open_panel(self, name: str) -> None:
         widget = self.manager.device_instance(name)
         if not hasattr(widget, "show"):
@@ -122,12 +114,10 @@ class DeviceManagerStart:
         window = DeviceManagerWindow(
             self.session,
             drivers=self.drivers,
-            addable_drivers=self.addable_drivers,
             working_path=self.working_path,
             known=self.known,
             search=self.search,
             open_panel=self.open_panel,
-            import_workbook=self.import_workbook,
             channel_info=self.host.channel_info,
             connect_running=self.host.connect_running,
         )

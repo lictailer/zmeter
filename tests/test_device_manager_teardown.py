@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import threading
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -30,36 +29,19 @@ from core.device_management.models import (
     ChannelFilters,
     DeviceConfig,
     DriverConfigSpec,
-    ProfileConfig,
-    ProfilePaths,
 )
 from core.device_management.registry import DriverRegistration, DriverRegistry
+from tests.manager_fixture import build_devices
 
 
 def make_config(
     device_id: str,
-    *,
-    connect_on_start: bool = False,
 ) -> DeviceConfig:
     return DeviceConfig(
         id=device_id,
         driver="teardown_fake",
-        enabled=True,
-        connect_on_start=connect_on_start,
         connection={},
         scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-
-
-def make_profile(*configs: DeviceConfig) -> ProfileConfig:
-    root = Path(__file__).resolve().parents[1]
-    return ProfileConfig(
-        schema_version=1,
-        profile="teardown-test",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=tuple(configs),
-        source_path=root / "teardown-test-profile.json",
-        repository_root=root,
     )
 
 
@@ -214,15 +196,17 @@ class DeviceManagerTeardownTests(unittest.TestCase):
         labels: list[str],
         *configs: DeviceConfig,
         install_hooks: bool = True,
+        connect: bool = False,
     ) -> tuple[DeviceManager, FakeDriver, ShutdownHooks]:
         driver = FakeDriver(labels)
         manager = DeviceManager(
             DriverRegistry((driver.registration(),)),
             SimpleNamespace(),
         )
-        manager.load_profile(make_profile(*configs))
-        if any(config.connect_on_start for config in configs):
-            manager.request_startup_connections()
+        build_devices(manager, *configs)
+        if connect:
+            for config in configs:
+                manager.connect_device(config.id)
         hooks = ShutdownHooks(manager)
         if install_hooks:
             hooks.install()
@@ -280,7 +264,8 @@ class DeviceManagerTeardownTests(unittest.TestCase):
     def test_slow_async_teardown_keeps_event_loop_live(self):
         manager, driver, _hooks = self.make_manager(
             ["slow-teardown"],
-            make_config("slow-teardown", connect_on_start=True),
+            make_config("slow-teardown"),
+            connect=True,
         )
         driver.terminate_entered = threading.Event()
         driver.terminate_release = threading.Event()
@@ -386,8 +371,9 @@ class DeviceManagerTeardownTests(unittest.TestCase):
     def test_async_teardown_preserves_global_order_and_owner_close_affinity(self):
         manager, driver, _hooks = self.make_manager(
             ["first", "second"],
-            make_config("first", connect_on_start=True),
-            make_config("second", connect_on_start=True),
+            make_config("first"),
+            make_config("second"),
+            connect=True,
         )
         driver.events.clear()
         owner = threading.get_ident()
@@ -463,7 +449,6 @@ class DeviceManagerTeardownTests(unittest.TestCase):
         )
         self.assertFalse(preamble_result.committed)
         self.assertIsNone(preamble_manager.teardown_report)
-        self.assertTrue(preamble_manager.loaded)
         self.assertFalse(preamble_manager.operation_in_progress)
         self.assertFalse(shutdown_guard.released)
         with self.assertRaises(DeviceUnavailableError):

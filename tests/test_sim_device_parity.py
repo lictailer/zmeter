@@ -31,23 +31,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
-from core.device_management.channel_host import DeviceChannelHost
 from core.array_getters import describe_array_getter
 from core.array_levels import sync_fixed_levels
-from core.device_management import (
-    ChannelFilters,
-    DeviceConfig,
-    DeviceManager,
-    ProfileConfig,
-    ProfilePaths,
-    build_default_registry,
-)
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
 from core.setup_capture.runtime import SKIP_NO_GETTERS, SnapshotRun
 from core.shared_runtime import RuntimeServices
 from devices.sim_device.driver import ROOM_TEMPERATURE_K
+from tests.device_config_fixture import open_main_window
 from zcore.channels import WriteSource
 from zcore.runner import Operation, Source
 
@@ -56,31 +46,7 @@ MOCK = "mock_device_0"
 SIM = "sim_device_0"
 # The scan channels sim_device adds to the mock's (PR 8).
 EXTRA_READOUTS = {"ramp_channel_A", "ramp_channel_B", "gain", "X", "Y", "temperature"}
-REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 CONNECT_TIMEOUT_S = 2.0
-
-
-def _config(device_id, driver):
-    return DeviceConfig(
-        id=device_id,
-        driver=driver,
-        enabled=True,
-        connect_on_start=False,
-        connection={"address": "SIM::PARITY"},
-        scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-
-
-def _profile(directory):
-    root = Path(directory)
-    return ProfileConfig(
-        schema_version=1,
-        profile="parity",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(_config(MOCK, "mock_device"), _config(SIM, "sim_device")),
-        source_path=root / "parity.xlsx",
-        repository_root=REPOSITORY_ROOT,
-    )
 
 
 def one_dimensional_scan(setter, values, getters):
@@ -112,14 +78,10 @@ class TwoDeviceWindowCase(unittest.TestCase):
         self.directory = Path(directory.name)
         services = RuntimeServices()
         self.addCleanup(services.shutdown)
-        manager = DeviceManager(build_default_registry(), services)
-        manager.load_profile(_profile(directory.name))
-        self.window = MainWindow(
-            info=ScanInfo,
-            save_path=directory.name,
-            backup_main_path=None,
-            device_manager=manager,
-        )
+        _manager, self.window = open_main_window(services, directory.name, (
+            {"name": MOCK, "driver": "mock_device", "address": "SIM::PARITY"},
+            {"name": SIM, "driver": "sim_device", "address": "SIM::PARITY"},
+        ))
         self.addCleanup(self._close_window)
         self.window.equips[MOCK].logic.connect_device("SIM::PARITY")
         self.assertTrue(self.window.equips[SIM].connect_device("SIM::PARITY", CONNECT_TIMEOUT_S))
@@ -244,11 +206,11 @@ class ChannelSetParityTests(TwoDeviceWindowCase):
 class SetupCaptureTests(TwoDeviceWindowCase):
     def test_snapshot_reads_gain_and_temperature(self):
         # The devices are connected directly, so the manager records are not
-        # "connected"; the run is given the widgets the way MainWindow lists
-        # equipment without records (as tests/test_zui_bridge.py does).
+        # "connected"; the run is given the widgets
+        # without records (as tests/test_zui_bridge.py does).
         window = SimpleNamespace(channels=SimpleNamespace(
             catalog=SimpleNamespace(equipment={label: self.window.equips[label] for label in (MOCK, SIM)}), devices=SimpleNamespace(records=()),
-            host=DeviceChannelHost(devices=()),
+            host=self.window.channels.host,
         ))
         run = SnapshotRun(window, [MOCK, SIM], None, scan_key=object(), lab_folder=self.directory)
         targets = {target.device_id: target for target in run.targets()}

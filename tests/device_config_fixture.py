@@ -1,13 +1,10 @@
 """JSON device config fixtures for tests (phase 2 PR 8).
 
-The default start reads ``config/device_config.json`` in the Device Manager,
+The start reads ``config/device_config.json`` in the Device Manager,
 so tests that need "a main window over a few devices" build it the same way:
 write a JSON device config, load it into a ``DeviceManagerStart`` (the
 Session builds every device; nothing connects), freeze the list as Enter
 ZMeter does and build the ``MainWindow`` from the same devices.
-
-The workbook fixture (``tests/excel_config_fixture.py``) stays for the tests
-of the old workbook start and the Excel import until phase 2 call 5.
 """
 
 from __future__ import annotations
@@ -84,3 +81,11 @@ def create_main_window(start, save_path, *, info=None, **options):
         device_config_path=start.working_path,
         **options,
     )
+
+
+def open_main_window(runtime_services, directory, entries, *, registry=None):
+    """``(manager, window)``: write ``entries`` as the device config in
+    ``directory`` and open the main window over them."""
+    path = write_test_json_config(Path(directory) / "device_config.json", entries)
+    start = create_device_manager_start(runtime_services, path, registry=registry)
+    return start.manager, create_main_window(start, directory)

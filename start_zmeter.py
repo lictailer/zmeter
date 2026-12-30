@@ -2,22 +2,15 @@ import argparse
 import sys
 import traceback
 from pathlib import Path
-from typing import Callable
 
 from PyQt6 import QtCore, QtWidgets
 
 from core.scan_info import ScanInfo
 from core.mainWindow import MainWindow
 from core.scanlist import ScanListShutdownStopError, ScanListShutdownTimeoutError
-from core.device_management import (
-    DeviceManager,
-    DeviceStartupError,
-    ProfileValidationError,
-    build_default_registry,
-    load_profile,
-)
 from core.shared_runtime import RuntimeServices
 from zcore import watchdog
+from zcore.device_config import CONFIG_PATH, WORKBOOK_GONE, DeviceConfigFileError
 from zui import watchdog_timer
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent
@@ -25,14 +18,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parent
 WATCHDOG_LOG_DIR = REPOSITORY_ROOT / "data" / "watchdog"
 # The write audit log (zcore/safety.py), next to it.
 WRITE_LOG_DIR = REPOSITORY_ROOT / "data" / "write_log"
-# The workbook of the old start: offered for import on a first start, and
-# still started with ``--profile device_config.xlsx`` until phase 2 call 5.
-DEFAULT_PROFILE_PATH = REPOSITORY_ROOT / "device_config.xlsx"
-WORKBOOK_START_REMOVAL = (
-    "The workbook start (--profile <file>.xlsx) is kept as the rollback for one "
-    "stable tag and will be removed (ADR 005). ZMeter starts in the Device "
-    "Manager with config/device_config.json when --profile is left out."
-)
 
 
 class StartupWindow(QtWidgets.QWidget):
@@ -100,47 +85,27 @@ def _parse_launch_options(argv):
         default=None,
         help=(
             "left out: the Device Manager with config/device_config.json; "
-            "<file>.json: the Device Manager with that file as the working file; "
-            "<file>.xlsx: the old workbook start (removed after one stable tag). "
+            "<file>.json: the Device Manager with that file as the working file. "
             "Relative paths are resolved from the repository root"
         ),
     )
     return parser.parse_args(argv)
 
 
-def _is_workbook_start(profile: Path | None) -> bool:
-    """True for ``--profile <file>.xlsx`` (or any other non-JSON file), the
-    old workbook start; the default and ``--profile <file>.json`` start in
-    the Device Manager (ADR 005, phase 2 PR 8)."""
-    return profile is not None and Path(profile).suffix.casefold() != ".json"
-
-
-def _device_manager_paths(profile: Path | None) -> tuple[Path, Path]:
-    """``(working file, workbook offered for import)`` of a Device Manager
-    start: ``config/device_config.json``, or ``--profile x.json``. The
-    workbook ``device_config.xlsx`` is offered when there is no working file
-    yet."""
-    from zcore.device_config import CONFIG_PATH
-
-    working = REPOSITORY_ROOT / CONFIG_PATH
-    if profile is not None:
-        working = Path(profile)
-        if not working.is_absolute():
-            working = REPOSITORY_ROOT / working
-    return working, DEFAULT_PROFILE_PATH
+def _working_file(profile: Path | None) -> Path:
+    """``config/device_config.json``, or the file of ``--profile``."""
+    working = CONFIG_PATH if profile is None else Path(profile)
+    return working if working.is_absolute() else REPOSITORY_ROOT / working
 
 
 def run_device_manager_start(app, options, *, search=None, registry=None) -> int:
     """The Device Manager start (ADR 005): load the JSON device config, build
     its devices, show the Device Manager; Enter ZMeter builds the main window
     from the same devices. ``search`` and ``registry`` are for tests."""
-    from zcore.device_config import DeviceConfigFileError
     from core.device_management.device_manager_start import DeviceManagerStart
 
-    working_path, workbook_path = _device_manager_paths(options.profile)
     runtime_services = None
     start = None
-    window = None
     startup_window = None
     entered: dict[str, object] = {}
     try:
@@ -151,7 +116,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
         start = DeviceManagerStart(
             runtime_services,
             repository_root=REPOSITORY_ROOT,
-            working_path=working_path,
+            working_path=_working_file(options.profile),
             registry=registry,
             search=search,
         )
@@ -199,12 +164,11 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
         manager_window.quit_requested.connect(app.quit)
         manager_window.showMaximized()
         if not start.has_working_file:
-            manager_window.offer_first_start(workbook_path)
+            manager_window.offer_first_start()
         if manager_window.isVisible():
             code = app.exec()
         else:
             code = 0
-        window = entered.get("window")
         error = entered.get("error")
         if error is not None:
             raise error
@@ -216,39 +180,17 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
             start.stop_watching()
             start.close_window()
         _shut_down_session(
-            window,
+            entered.get("window"),
             None if start is None else start.manager,
             runtime_services,
-            None,
             sys.exc_info()[0] is not None,
         )
 
 
-def create_profile_session(
-    runtime_services: RuntimeServices,
-    profile_path: str | Path = DEFAULT_PROFILE_PATH,
-    *,
-    before_device_load: Callable[[], None] | None = None,
-):
-    """Validate a selected workbook, then construct its enabled devices."""
-    registry = build_default_registry()
-    profile = load_profile(
-        profile_path,
-        driver_specs=registry.config_specs,
-        repository_root=REPOSITORY_ROOT,
-    )
-    if before_device_load is not None:
-        before_device_load()
-    manager = DeviceManager(registry, runtime_services)
-    manager.load_profile(profile)
-    return profile, manager
-
-
 def main(argv=None):
-    """Launch ZMeter: the Device Manager start by default, the old workbook
-    start for ``--profile <file>.xlsx``."""
+    """Launch ZMeter in the Device Manager."""
     launch_arguments = list(sys.argv[1:] if argv is None else argv)
-    # QApplication must exist before any enabled QWidget-based device is built.
+    # QApplication must exist before any QWidget-based device is built.
     # Qt consumes its own options (for example ``-platform`` and ``-style``)
     # first. Strict parsing of what remains prevents a misspelled ``--profile``
     # from silently launching the default configuration.
@@ -256,88 +198,19 @@ def main(argv=None):
     # The window heartbeat of the watchdog; nothing unless run() started one.
     watchdog_timer.attach(app)
     options = _parse_launch_options(app.arguments()[1:])
-    runtime_services = None
-    profile = None
-    device_manager = None
-    window = None
-    startup_window = None
-    startup_error = None
-    safe_to_release_runtimes = True
-    if not _is_workbook_start(options.profile):
-        return run_device_manager_start(app, options)
-    try:
-        startup_window = StartupWindow()
-        startup_window.show()
-        _show_startup_stage(app, startup_window, "Loading configuration…")
-        runtime_services = RuntimeServices()
-        try:
-            profile, device_manager = create_profile_session(
-                runtime_services,
-                options.profile,
-                before_device_load=lambda: _show_startup_stage(
-                    app,
-                    startup_window,
-                    "Loading devices…",
-                ),
-            )
-        except ProfileValidationError as exc:
-            message = str(exc)
-            print(message, file=sys.stderr)
-            _close_startup_window(app, startup_window)
-            startup_window = None
-            QtWidgets.QMessageBox.critical(
-                None,
-                "Invalid ZMeter Configuration",
-                message,
-            )
-            return 2
-        except DeviceStartupError as exc:
-            startup_error = exc
-            raise
-        assert profile is not None
-        assert device_manager is not None
-        _show_startup_stage(app, startup_window, "Connecting configured devices…")
-        startup_report = device_manager.request_startup_connections()
-        window = MainWindow(
-            info=ScanInfo,
-            save_path=str(profile.paths.save),
-            backup_main_path=(
-                None
-                if profile.paths.backup is None
-                else str(profile.paths.backup)
-            ),
-            device_manager=device_manager,
-            startup_report=startup_report,
-            write_log_dir=WRITE_LOG_DIR,
-        )
-        window.setWindowTitle("Main Window")
-        _report_system_or_stderr(window, "WARNING", WORKBOOK_START_REMOVAL)
-        _show_startup_stage(app, startup_window, "Loading main window…")
-        _close_startup_window(app, startup_window)
-        startup_window = None
-        window.show()
-        return app.exec()
-    finally:
-        if startup_window is not None:
-            _close_startup_window(app, startup_window)
-        _shut_down_session(
-            window,
-            device_manager,
-            runtime_services,
-            startup_error,
-            sys.exc_info()[0] is not None,
-            safe_to_release_runtimes,
-        )
+    if options.profile is not None and options.profile.suffix.casefold() == ".xlsx":
+        print(WORKBOOK_GONE, file=sys.stderr)
+        return 2
+    return run_device_manager_start(app, options)
+
 
 def _shut_down_session(
     window,
     device_manager,
     runtime_services,
-    startup_error,
     primary_exception_active: bool,
-    safe_to_release_runtimes: bool = True,
 ) -> None:
-    """The shutdown order of every start: the main window's session
+    """The shutdown order: the main window's session
     shutdown (with one force-stop retry), the device teardown, then the
     shared runtimes. Raises the final quiescence failure unless another
     exception is already unwinding."""
@@ -345,6 +218,7 @@ def _shut_down_session(
     # takes long instead of a window that does not respond.
     watchdog.window_closing()
     pending_shutdown_error = None
+    safe_to_release_runtimes = True
     if window is not None:
         try:
             window.shutdown_session()
@@ -381,18 +255,6 @@ def _shut_down_session(
                     f"({type(retry_exc).__name__}: {retry_exc}). "
                     "Device and shared-runtime teardown were skipped.",
                 )
-
-    if (
-        startup_error is not None
-        and startup_error.cleanup_report.failures
-    ):
-        safe_to_release_runtimes = False
-        for failure in startup_error.cleanup_report.failures:
-            _report_system_or_stderr(
-                window,
-                "ERROR",
-                f"Startup rollback warning: {failure.describe()}",
-            )
 
     if device_manager is not None and safe_to_release_runtimes:
         report = device_manager.teardown_all()
