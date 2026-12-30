@@ -459,6 +459,7 @@ class Scan(QtWidgets.QWidget):
 
         self._start_new_scan_after_stop = False
         self._start_cancel_requested = False
+        self._artificial_record = []  # of the running scan, for its file
         self._shutdown_requested = False
         self._queue_configuration_locked = False
         self._queue_configuration_widget_states = ()
@@ -975,6 +976,8 @@ class Scan(QtWidgets.QWidget):
         self._sync_scan_log_to_info()
         json_payload = copy.deepcopy(self.info)
         self._add_shift_compensation_record(json_payload)
+        if self._artificial_record:
+            json_payload["artificial_channels"] = copy.deepcopy(self._artificial_record)
         json_payload = stamp_scan_payload(json_payload)
 
         json_name = f"{base}.json"
@@ -1743,6 +1746,7 @@ class Scan(QtWidgets.QWidget):
             self.logic.go_scan = True
             self._prepare_setup_capture(self._participating_device_ids)
             compensation_lines = self._begin_shift_compensation_record()
+            self._begin_artificial_record()
             self.update_all_plots()
             self._set_scan_state("running")
             self.logic.start()
@@ -2652,6 +2656,23 @@ class Scan(QtWidgets.QWidget):
             scan_name=scan_name, serial=serial
         )
         return list(logic.summary_lines())
+
+    def _begin_artificial_record(self):
+        """Keep the type, formula and parameters of the artificial channels
+        this run uses for the saved JSON (``artificial_channels``), and warn
+        when two of them move the same output."""
+        self._artificial_record = []
+        channels = getattr(self.main_window, "channels", None)
+        if channels is None:
+            return
+        used = [
+            reference.channel
+            for reference in self.channel_references_from_models(self.info["levels"], {})
+        ]
+        self._artificial_record, shared = channels.artificial_in_scan(used)
+        for sentence in shared:
+            self._log_warning(f"[ArtificialChannel] {sentence}; the last write of a point decides.")
+            self._show_message(f"In this scan {sentence}.", "WARNING")
 
     def _add_shift_compensation_record(self, json_payload):
         """Put this run's Shift Compensation record into the output JSON only."""

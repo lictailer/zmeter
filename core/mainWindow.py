@@ -43,8 +43,7 @@ from .scanlist import (
     ScanListShutdownStopError,
     ScanListShutdownTimeoutError,
 )
-from .artificial_channel_logic import ArtificialChannelLogic
-from .artificial_channel_2d_main import ArtificialChannel2D
+from .artificial_channels_window import ArtificialChannelsWindow
 from .device_command_router import DeviceCommandRouter
 from .scan_range_main import ScanRangeWindow
 from .setup_capture.controller import SetupCaptureController
@@ -538,7 +537,7 @@ class MainWindow(QtWidgets.QWidget):
                 widgets = (
                     *self.equips.values(),
                     *self.open_equipment_buttons,
-                    getattr(self, "artificial_channel_2d", None),
+                    getattr(self, "artificial_channels_window", None),
                     getattr(self, "shift_compensation_window", None),
                     getattr(self, "scan_range_window", None),
                     getattr(self, "artificialChanne2D_button", None),
@@ -844,38 +843,15 @@ class MainWindow(QtWidgets.QWidget):
     # artificial channels
 
     def _setup_artificial_channel_window(self):
-        self.artificial_channel_logic = ArtificialChannelLogic(self.channels.artificial, parent=self)
-        self.artificial_channel_2d = ArtificialChannel2D(
-            logic=self.artificial_channel_logic,
-            setter_equipment_info=self.setter_equipment_info,
-            on_config_preflight=self.preflight_artificial_channel_config,
-            on_config_applied=self.channels.refresh,
-            parent=None,
-            getter_equipment_info=self.channels.readout_channels(),
-            history_channels=self.channels.catalog.history_channels,
-            is_busy=lambda: bool(self.channels.blockers()),
+        self.artificial_channels_window = ArtificialChannelsWindow(
+            self.channels, is_busy=lambda: bool(self.channels.blockers())
         )
         self.artificialChanne2D_button.clicked.connect(
-            self.open_artificial_channel_2d_window
+            self.open_artificial_channels_window
         )
 
-    def open_artificial_channel_2d_window(self):
-        self._show_and_focus_window(self.artificial_channel_2d)
-
-    def preflight_artificial_channel_config(
-        self,
-        *,
-        original_channel_x_name,
-        original_channel_y_name,
-        artificial_channel_x_name,
-        artificial_channel_y_name,
-    ):
-        """Set Config of the 2D window: raises when a queued scan still uses
-        an artificial channel that would be renamed, or while ZMeter is busy."""
-        del original_channel_x_name, original_channel_y_name
-        self.channels.check_artificial_names(
-            (artificial_channel_x_name, artificial_channel_y_name)
-        )
+    def open_artificial_channels_window(self):
+        self._show_and_focus_window(self.artificial_channels_window)
 
     # scan ranges
 
@@ -1222,8 +1198,8 @@ class MainWindow(QtWidgets.QWidget):
             self.scanlist.shutdown(timeout_ms=timeout_ms)
 
             self.channels.artificial.stop()  # a Set Value still ramping
-            if hasattr(self, "artificial_channel_2d"):
-                self.artificial_channel_2d.close()
+            if hasattr(self, "artificial_channels_window"):
+                self.artificial_channels_window.close()
             if getattr(self, "shift_compensation_window", None) is not None:
                 self.shift_compensation_window.close()
             if hasattr(self, "scan_range_window"):
@@ -1335,8 +1311,8 @@ class MainWindow(QtWidgets.QWidget):
             shutdown_side_effects_started = True
             self.scanlist.shutdown(timeout_ms=timeout_ms)
             self.channels.artificial.stop()  # a Set Value still ramping
-            if hasattr(self, "artificial_channel_2d"):
-                self.artificial_channel_2d.close()
+            if hasattr(self, "artificial_channels_window"):
+                self.artificial_channels_window.close()
             if getattr(self, "shift_compensation_window", None) is not None:
                 self.shift_compensation_window.close()
             if hasattr(self, "scan_range_window"):

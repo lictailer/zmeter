@@ -34,7 +34,7 @@ class SessionChannelsTestCase(unittest.TestCase):
         self.consumer = self.channels.consumer = FakeConsumer()
 
     def map_artificial(self, x="a_A", y="b_A"):
-        pair = self.channels.artificial
+        pair = self.channels.artificial.entries[0].channel
         pair.RAMP_INTER_STEP_DELAY_S = 0.0
         pair.apply_configuration(
             original_channel_x_name=x,
@@ -121,7 +121,7 @@ class ReplacementTests(SessionChannelsTestCase):
         self.assertEqual(self.channels.blockers(), ("device teardown in progress", "scan running"))
         for call in (
             self.channels.refresh,
-            lambda: self.channels.check_artificial_names(("n", "E")),
+            lambda: self.channels.change_artificial(self.fail),
             lambda: self.channels.change_compensation(self.fail),
         ):
             with self.assertRaises(DeviceCatalogBusyError):
@@ -218,11 +218,18 @@ class VirtualChannelTests(SessionChannelsTestCase):
     def test_renaming_the_artificial_channels(self):
         before = self.channels.catalog
         self.consumer.used["artificial_channel_n"] = "Scan list 'probe': level0"
+        pair = self.channels.artificial.entries[0].channel
+
+        def rename():
+            pair.rename_channels(("density", "E"))
+
         with self.assertRaises(DeviceCatalogReferenceError):
-            self.channels.check_artificial_names(("density", "E"))
+            self.channels.change_artificial(rename)
+        self.assertIs(self.channels.catalog, before)
+        self.assertEqual(pair.artificial_channels, ("n", "E"))
         self.consumer.used.clear()
-        self.channels.check_artificial_names(("density", "E"))
-        self.assertIs(self.channels.catalog, before)  # a check changes nothing
+        self.channels.change_artificial(rename)
+        self.assertEqual(self.channels.catalog.setter_channels["artificial_channel"], ("density", "E"))
 
     def compensation(self):
         logic = self.channels.compensation

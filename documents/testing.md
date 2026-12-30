@@ -406,6 +406,17 @@ pylablib. `test_scan_planner_skill` checks the planner's fixed-level output by
 loading it in a Scan window. The Andor bench checklist is in
 `devices/andor/README.md`.
 
+Several artificial channels (phase 2 U4):
+
+```powershell
+python -B -m unittest -v tests.test_artificial_channel_set
+```
+
+It checks the list (new, copy, rename, delete, unique names, a refused change
+undone), an old preset as one linear entry, two entries in one scan with their
+own limits and refusals, the scan file record, the warning for a shared output,
+and the window offscreen. Not proven: the look of the window on Windows.
+
 The offline scan editor is checked against ZMeter's own code:
 
 ```powershell

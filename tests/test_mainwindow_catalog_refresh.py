@@ -312,7 +312,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         )
         self.assertIn(
             "lab_device_alpha",
-            self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
+            self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names,
         )
         self.assertEqual(
             self.window.channels.catalog.active_scan_range_limits[("lab_device", "alpha")],
@@ -334,7 +334,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertNotIn("lab_device", self.window.channels.router_catalog())
         self.assertNotIn(
             "lab_device_alpha",
-            self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
+            self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names,
         )
         self.assertNotIn(("lab_device", "alpha"), self.window.channels.catalog.active_scan_range_limits)
         self.assertIn(("lab_device", "alpha"), self.window.channels.scan_range_limits)
@@ -400,7 +400,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         old_snapshot = self.window.channels.catalog
         old_router = self.window.channels.router_catalog()
         old_button_ids = [id(button) for button in self.window.open_equipment_buttons]
-        old_choices = self.window.artificial_channel_2d.ocx_nested_menu.choice_names
+        old_choices = self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names
         device = self._track(_CatalogDevice(_BrokenDirectoryLogic()))
         staged = self._with_device("bad_device", device)
 
@@ -422,7 +422,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
             old_button_ids,
         )
         self.assertEqual(
-            self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
+            self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names,
             old_choices,
         )
 
@@ -442,7 +442,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
     def test_consumer_failure_rolls_back_maps_choices_metadata_and_snapshot(self):
         old_snapshot = self.window.channels.catalog
         old_router = self.window.channels.router_catalog()
-        old_choices = self.window.artificial_channel_2d.ocx_nested_menu.choice_names
+        old_choices = self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names
         device = self._track(_CatalogDevice())
         staged = self._with_device("new_device", device)
         original_refresh = self.window.scanlist.refresh_catalog
@@ -461,7 +461,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertIs(self.window.channels.catalog, old_snapshot)
         self.assertEqual(self.window.channels.router_catalog(), old_router)
         self.assertEqual(
-            self.window.artificial_channel_2d.ocx_nested_menu.choice_names,
+            self.window.artificial_channels_window.current_page.ocx_nested_menu.choice_names,
             old_choices,
         )
         self.assertFalse(hasattr(device, "command_router"))
@@ -673,8 +673,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertNotIn("new_device", self.window.equips)
 
     def test_artificial_rename_preflight_and_post_apply_failure_restore_exact_state(self):
-        artificial = self.window.artificial_channel_2d
-        logic = self.window.artificial_channel_logic
+        artificial = self.window.artificial_channels_window.current_page
+        logic = self.window.artificial_channels_window.current_page.logic
         available_scan = self.window.scanlist.list_available.get_widgets()[0].scan
         available_info = copy.deepcopy(
             available_scan.all_level_setting.all_level_info
@@ -720,8 +720,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
     def test_successful_artificial_rename_updates_equations_and_immutable_catalog(self):
         self._template_setter("none")
-        artificial = self.window.artificial_channel_2d
-        logic = self.window.artificial_channel_logic
+        artificial = self.window.artificial_channels_window.current_page
+        logic = self.window.artificial_channels_window.current_page.logic
         observed_target_catalogs = []
         observed_state_catalogs = []
         logic.sig_target_changed.connect(
@@ -757,8 +757,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertIs(observed_target_catalogs[0], observed_state_catalogs[0])
 
     def test_artificial_config_preflight_rejects_catalog_reentrancy_before_mutation(self):
-        artificial = self.window.artificial_channel_2d
-        logic = self.window.artificial_channel_logic
+        artificial = self.window.artificial_channels_window.current_page
+        logic = self.window.artificial_channels_window.current_page.logic
         checkpoint = logic.capture_configuration_state()
         targets = []
         states = []
@@ -767,7 +767,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
 
         with (
-            self.window.channels._staging(),
+            mock.patch.object(self.window.channels, "_replacing", True),
             mock.patch.object(QtWidgets.QMessageBox, "warning"),
         ):
             self.assertFalse(artificial._on_set_config_clicked())

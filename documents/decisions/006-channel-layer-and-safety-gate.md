@@ -400,6 +400,27 @@ One move of the artificial channel runs at a time; another write waits for it.
 **Set** in the window runs on its own thread and becomes **Stop** until the
 move ends. The channel list cannot change during a move.
 
+### 15. Several artificial channels (phase 2 U4)
+
+`SessionChannels.artificial` is a list of entries (`ArtificialChannels`,
+`zcore/channels/artificial_set.py`). Each entry has a name and one channel
+object with its type, outputs, formula, limits and readbacks. A session starts
+with one linear entry, n and E, as before.
+
+- The scan channels of all entries stay on the one device
+  `artificial_channel`, so old scans and presets run unchanged. Their names
+  must be unique; a change that gives a name twice is refused.
+- `SessionChannels.change_artificial(mutate)` makes every change (new, copy,
+  delete, Set Config) and undoes it when the catalog refuses it, as
+  `change_compensation` does. It replaced the separate preflight check.
+- Each entry is one coupled group. A refused outer target of one entry is
+  completed only by a write to the same entry on the level below.
+- Two entries of one scan that move the same output are allowed. The scan
+  start warns; the last write of a point decides. The mark of the other
+  entry's write (`output_mark`) makes the first one read its outputs again.
+- A scan output file records every entry the scan uses (`artificial_channels`
+  in [data_format.md](../data_format.md)).
+
 ## Relation to earlier ADRs
 
 - ADR 003 decision 4 (two-tier limits) is implemented by the gate of PR 16.

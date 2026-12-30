@@ -111,7 +111,7 @@ class GateLab:
         self.channels = SessionChannels(self.host)
         test.addCleanup(self.channels.close)
         self.service = self.channels.service
-        self.pair = self.channels.artificial
+        self.pair = self.channels.artificial.entries[0].channel
         self.configure(f"g1_{channel}", f"g2_{channel}", limits=limits)
 
     def configure(self, x, y, *, limits=(-20.0, 20.0), **readbacks):

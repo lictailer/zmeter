@@ -1,7 +1,7 @@
 """The channels of one session (ADR 006, section 10; phase 2 PR 17).
 
 ``SessionChannels`` holds the ``ChannelService`` with its ``SafetyGate``, the
-virtual channels (the artificial channel pair and Shift Compensation), the
+virtual channels (the artificial channels and Shift Compensation), the
 scan ranges and the channel catalog. ``zcore.session.Session`` owns it after
 Enter ZMeter; the old workbook start, which has no Session, gives the main
 window one of its own until phase 2 call 5.
@@ -28,14 +28,14 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Protocol
 
 from zcore.events import EventBus
 from zcore.safety import AuditLog, SafetyGate
 
-from .artificial import ARTIFICIAL_DEVICE, ArtificialChannelPair, artificial_provider
+from .artificial import ARTIFICIAL_DEVICE, ArtificialChannelPair
+from .artificial_set import ArtificialChannels
 from .catalog import (
     CatalogChanged,
     DeviceCatalogBusyError,
@@ -160,7 +160,15 @@ class SessionChannels:
                 guard=self._guarded_call,
             )
         )
-        self.artificial = ArtificialChannelPair(
+        self.artificial = ArtificialChannels({"linear": self._linear_channel})
+        self.service.add_provider(self.artificial.provider)
+        self.compensation = ShiftCompensationLogic(value_record=self.service.record)
+        for provider in compensation_providers(self.compensation):
+            self.service.add_provider(provider)
+        self._install(self._build(self._devices), self._devices)
+
+    def _linear_channel(self) -> ArtificialChannelPair:
+        return ArtificialChannelPair(
             # Set Value of the 2D window. A write through the service (scan,
             # queue, router) reaches the original channels with its own
             # context instead.
@@ -175,11 +183,6 @@ class SessionChannels:
             should_abort_ramp=lambda: self.stop_requested,
             resolve_device_label=self.device_of,
         )
-        self.service.add_provider(artificial_provider(self.artificial))
-        self.compensation = ShiftCompensationLogic(value_record=self.service.record)
-        for provider in compensation_providers(self.compensation):
-            self.service.add_provider(provider)
-        self._install(self._build(self._devices), self._devices)
 
     # --- reading --------------------------------------------------------
 
@@ -332,12 +335,20 @@ class SessionChannels:
         self.bus.publish(CatalogChanged(staged))
         return staged
 
-    def check_artificial_names(self, names: tuple[str, str]) -> None:
-        """Raise when the artificial channels cannot be renamed to ``names``
-        now; changes nothing."""
+    def change_artificial(self, mutate: Callable[[], Any]) -> Any:
+        """Run ``mutate()`` on the artificial channels (a new entry, another
+        configuration) and replace the catalog. When it is refused or fails
+        everything goes back."""
         self.require_idle()
-        with self._staging():
-            self._check_references(self._build(self.host.snapshot(), artificial_names=names))
+        previous = self.artificial.capture_state()
+        try:
+            result = mutate()
+            self.artificial.check_channel_names()
+            self.refresh()
+        except Exception:
+            self.artificial.restore_state(previous)
+            raise
+        return result
 
     def change_compensation(self, mutate: Callable[[], Any]) -> Any:
         """Run ``mutate()`` on the Shift Compensation mappings and replace the
@@ -352,18 +363,22 @@ class SessionChannels:
             raise
         return result
 
+    def artificial_in_scan(self, channels) -> tuple[list[dict], list[str]]:
+        """For a scan that uses ``channels`` (full names): the record of each
+        artificial channel for the scan file, and one sentence for each output
+        that two of them move."""
+        used, waiting = set(), list(channels)
+        while waiting:
+            channel = waiting.pop()
+            if channel not in used:
+                used.add(channel)
+                waiting.extend(self.service.depends_on(channel))
+        return self.artificial.record(used), self.artificial.shared_outputs(used)
+
     def close(self) -> None:
         self.service.close()
 
     # --- internals ------------------------------------------------------
-
-    @contextmanager
-    def _staging(self):
-        self._replacing = True
-        try:
-            yield
-        finally:
-            self._replacing = False
 
     def _log(self, level: str, message: str) -> None:
         if self.log is not None:
@@ -416,7 +431,7 @@ class SessionChannels:
             }
         )
 
-    def _build(self, devices, *, artificial_names=None) -> DeviceCatalogSnapshot:
+    def _build(self, devices) -> DeviceCatalogSnapshot:
         generations = _generations(devices)
         equipment = dict(devices.equipment)
         setters: dict[str, Mapping[str, Callable]] = {}
@@ -433,7 +448,6 @@ class SessionChannels:
                 }
         setters[SYSTEM_DEVICE] = self.system_device.setters()
         getters[SYSTEM_DEVICE] = {}
-        names = self.artificial.artificial_channels if artificial_names is None else artificial_names
         history = {
             f"{name}_{channel}"
             for name, device in equipment.items()
@@ -445,7 +459,8 @@ class SessionChannels:
         )
         # The service reaches the virtual channels through their providers, so
         # the catalog has their names and no callables.
-        virtual = {ARTIFICIAL_DEVICE: tuple(names)}
+        artificial = self.artificial.channel_names()
+        virtual = {ARTIFICIAL_DEVICE: artificial} if artificial else {}
         virtual.update((group, tuple(found)) for group, found in zip((SOURCE_GROUP, TARGET_GROUP), published) if found)
         history |= {
             f"{group}_{channel}"

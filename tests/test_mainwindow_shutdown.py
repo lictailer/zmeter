@@ -188,12 +188,7 @@ class MainWindowShutdownTests(unittest.TestCase):
             with self.assertRaises(DeviceCatalogBusyError):
                 self.window.channels.refresh()
             with self.assertRaises(DeviceCatalogBusyError):
-                self.window.preflight_artificial_channel_config(
-                    original_channel_x_name="mock_device_1_channel_A",
-                    original_channel_y_name="mock_device_2_channel_A",
-                    artificial_channel_x_name="n",
-                    artificial_channel_y_name="E",
-                )
+                self.window.channels.change_artificial(self.fail)
         finally:
             self.window._session_shutdown_in_progress = False
 
@@ -259,7 +254,7 @@ class MainWindowShutdownTests(unittest.TestCase):
             with (
                 mock.patch.object(self.window.scanlist, "shutdown") as scan_shutdown,
                 mock.patch.object(
-                    self.window.artificial_channel_2d, "close"
+                    self.window.artificial_channels_window, "close"
                 ) as artificial_close,
                 mock.patch.object(
                     self.window.scan_range_window, "close"
@@ -283,7 +278,7 @@ class MainWindowShutdownTests(unittest.TestCase):
         with (
             mock.patch.object(self.window.scanlist, "shutdown") as scan_shutdown,
             mock.patch.object(
-                self.window.artificial_channel_2d, "close"
+                self.window.artificial_channels_window, "close"
             ) as artificial_close,
             mock.patch.object(
                 self.window.scan_range_window, "close"
@@ -430,12 +425,7 @@ class MainWindowShutdownTests(unittest.TestCase):
         with self.assertRaises(DeviceUnavailableError):
             guarded_setter(1.0)
         with self.assertRaises(DeviceCatalogBusyError):
-            self.window.preflight_artificial_channel_config(
-                original_channel_x_name="mock_device_1_channel_A",
-                original_channel_y_name="mock_device_2_channel_A",
-                artificial_channel_x_name="n",
-                artificial_channel_y_name="E",
-            )
+            self.window.channels.change_artificial(self.fail)
 
         with mock.patch.object(
             self.manager,

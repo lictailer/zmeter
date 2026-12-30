@@ -52,11 +52,8 @@ class CatalogView:
             for source, channel in self._artificial_references()
             if channel in setters or self._device_of(channel) in devices
         )
-        pair = self.window.channels.artificial
         found.extend(
-            f"artificial-channel readback of {name}: {pair.readback_of(name)}"
-            for name in pair.original_channels
-            if pair.readback_of(name) in getters
+            f"{source}: {channel}" for source, channel in self._artificial_readbacks() if channel in getters
         )
         for device in self.window.equips.values():
             finder = getattr(device, "find_catalog_references", None)
@@ -76,21 +73,18 @@ class CatalogView:
         return tuple(dict.fromkeys(str(reference) for reference in found))
 
     def _artificial_references(self):
-        pair = self.window.channels.artificial
-        draft_x, draft_y = self._artificial_choices()
-        return (
-            ("artificial-channel active x", pair.original_channel_x_name),
-            ("artificial-channel active y", pair.original_channel_y_name),
-            ("artificial-channel draft x", draft_x),
-            ("artificial-channel draft y", draft_y),
-        )
+        drafts = self.window.artificial_channels_window.drafts()
+        for entry in self.window.channels.artificial.entries:
+            where = f"artificial channel '{entry.name}'"
+            for name in entry.channel.original_channels:
+                yield f"{where} output", name
+            for name in drafts.get(entry.entry_id, ()):
+                yield f"{where} output chosen in the window", name
 
-    def _artificial_choices(self) -> tuple[str, str]:
-        menus = (
-            self.window.artificial_channel_2d.ocx_nested_menu,
-            self.window.artificial_channel_2d.ocy_nested_menu,
-        )
-        return tuple(menu.name or menu.unresolved_name for menu in menus)
+    def _artificial_readbacks(self):
+        for entry in self.window.channels.artificial.entries:
+            for name in entry.channel.original_channels:
+                yield f"artificial channel '{entry.name}' readback of {name}", entry.channel.readback_of(name)
 
     def _device_of(self, channel) -> str | None:
         try:
@@ -107,7 +101,7 @@ class CatalogView:
                     f"device '{name}' does not expose the required QWidget title API"
                 )
         attached = self.routers.capture(self.window.equips, staged.equipment)
-        choices = self._artificial_choices()
+        drafts = self.window.artificial_channels_window.drafts()
         try:
             self.routers.attach_new(attached)
             buttons = self.window.prepare_device_buttons(staged.equipment)
@@ -119,17 +113,14 @@ class CatalogView:
             if failures:
                 raise DeviceCatalogRollbackError(error, failures) from error
             raise
-        return {"attached": attached, "buttons": buttons, "choices": choices, "done": set()}
+        return {"attached": attached, "buttons": buttons, "drafts": drafts, "done": set()}
 
     def install(self, plan, staged: DeviceCatalogSnapshot) -> None:
         done = plan["done"]
         done.add("detach")
         self.routers.detach(plan["attached"]["removed_objects"])
         done.add("artificial")
-        self.window.artificial_channel_2d.refresh_channel_choices(_lists(staged.setter_channels))
-        self.window.artificial_channel_2d.refresh_readback_choices(
-            _lists(staged.getter_channels), staged.history_channels
-        )
+        self._show_in_artificial(staged)
         done.add("scans")
         self._show_in_scans(staged)
         done.add("buttons")
@@ -142,7 +133,7 @@ class CatalogView:
         steps = [
             ("buttons", "restore device buttons", lambda: self.window.rollback_device_buttons(buttons)),
             ("scans", "restore scan-list consumers", lambda: self._show_in_scans(previous)),
-            ("artificial", "restore artificial-channel choices", lambda: self._restore_choices(previous, plan["choices"])),
+            ("artificial", "restore artificial-channel choices", lambda: self._show_in_artificial(previous, plan["drafts"])),
             (None, "restore device window titles", lambda: self.window.restore_device_titles(buttons)),
             (None, "detach staged router metadata", lambda: self.routers.detach(attached["replacement_objects"])),
             (None, "restore router metadata attributes", lambda: self.routers.restore_attributes(attached)),
@@ -161,12 +152,12 @@ class CatalogView:
     def _show_in_scans(self, catalog: DeviceCatalogSnapshot) -> None:
         self.window.scanlist.refresh_catalog(_lists(catalog.setter_channels), _lists(catalog.getter_channels))
 
-    def _restore_choices(self, catalog: DeviceCatalogSnapshot, choices) -> None:
-        window = self.window.artificial_channel_2d
-        window.refresh_channel_choices(_lists(catalog.setter_channels))
-        window.ocx_nested_menu.set_chosen_one(choices[0])
-        window.ocy_nested_menu.set_chosen_one(choices[1])
-        window.refresh_readback_choices(_lists(catalog.getter_channels), catalog.history_channels)
+    def _show_in_artificial(self, catalog: DeviceCatalogSnapshot, drafts=None) -> None:
+        window = self.window.artificial_channels_window
+        window.refresh_channels(
+            _lists(catalog.setter_channels), _lists(catalog.getter_channels), catalog.history_channels
+        )
+        window.restore_drafts(drafts or {})
 
 
 def _attempt(*steps) -> list[tuple[str, Exception]]:
