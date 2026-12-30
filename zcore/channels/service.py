@@ -675,13 +675,11 @@ class ChannelService:
         )
 
     def coupled_previews(self):
-        """``(channels, preview)`` of each coupled group that can tell before
-        a scan which targets it would refuse."""
+        """``(channels, preview, settings)`` of each coupled group; ``preview``
+        is None when it cannot tell before a scan which targets it would
+        refuse."""
         return tuple(
-            (group, preview)
-            for provider in self._virtual_providers()
-            for group, preview in provider.coupled_previews()
-            if preview is not None
+            found for provider in self._virtual_providers() for found in provider.coupled_previews()
         )
 
     def spec(self, channel: ChannelId | str) -> ChannelSpec:
