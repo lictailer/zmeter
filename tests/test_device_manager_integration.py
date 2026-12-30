@@ -284,20 +284,20 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         target = SimpleNamespace(
             device_manager=manager,
             shutting_down=False,
-            channels=SimpleNamespace(stop_requested=False),
+            channels=mock.Mock(),
             _report_lifecycle_failures=lambda _report: None,
             _raise_lifecycle_failures=lambda _report: None,
         )
 
         MainWindow.stop_equipments_for_scanning(target)
         MainWindow.force_stop_equipments(target)
-        self.assertTrue(target.channels.stop_requested)
+        target.channels.stop_moves.assert_called_once_with(None)
         MainWindow.start_equipments(target)
 
         manager.stop_for_scan.assert_called_once_with()
         manager.force_stop_all.assert_called_once_with()
         manager.start_after_scan.assert_called_once_with()
-        self.assertFalse(target.channels.stop_requested)
+        target.channels.allow_moves.assert_called_once_with(None)
 
     def test_scan_lifecycle_methods_delegate_selected_devices(self):
         manager = mock.Mock(shutdown_started=False)
@@ -307,7 +307,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         target = SimpleNamespace(
             device_manager=manager,
             shutting_down=False,
-            channels=SimpleNamespace(stop_requested=False),
+            channels=mock.Mock(),
             _raise_lifecycle_failures=lambda _report: None,
         )
         selected = ("mock_device_1",)
@@ -320,6 +320,8 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         manager.force_stop_for_scan.assert_called_once_with(selected)
         manager.force_stop_all.assert_not_called()
         manager.start_after_scan.assert_called_once_with(selected)
+        target.channels.stop_moves.assert_called_once_with(selected)
+        target.channels.allow_moves.assert_called_once_with(selected)
 
     def test_disconnected_unused_mock_does_not_block_selected_scan_lifecycle(self):
         first = self.window.equips["mock_device_1"]
@@ -395,14 +397,15 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             ),
             _participating_device_ids=("device_a",),
             logic=SimpleNamespace(
-                request_stop=lambda: None,
+                request_stop=lambda: force_stop_calls.append("request_stop"),
                 stop_scan=False,
             ),
         )
 
         Scan._request_logic_stop(scan)
 
-        self.assertEqual(force_stop_calls, [("device_a",)])
+        # The engine knows of the stop before the devices are halted.
+        self.assertEqual(force_stop_calls, ["request_stop", ("device_a",)])
         self.assertTrue(scan.logic.stop_scan)
 
         restart_calls = []
@@ -419,6 +422,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             participating_device_ids=("device_a",),
             looping=lambda _level: (_ for _ in ()).throw(RuntimeError("scan failed")),
             reset_flags=lambda: resets.append("flags"),
+            received_stop=False,
             sig_scan_error=SimpleNamespace(emit=errors.append),
             sig_scan_terminal=SimpleNamespace(emit=terminals.append),
             sig_scan_finished=SimpleNamespace(emit=lambda: finishes.append(True)),

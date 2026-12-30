@@ -868,7 +868,7 @@ class Scan(QtWidgets.QWidget):
             self._show_message(saved_notice)
 
 
-    def scan_finished(self, _terminal_result=None):
+    def scan_finished(self, terminal_result=None):
         # Every point is recorded by now; draw them all (hidden pages too)
         # before the plots are captured for the PPT, JSON and Slack.
         self.flush_live_display()
@@ -895,6 +895,9 @@ class Scan(QtWidgets.QWidget):
 
         if self._run_error_message:
             self._log_error(f"Error summary: {self._run_error_message}")
+        after_stop = (terminal_result or {}).get("error_after_stop")
+        if after_stop:
+            self._log_warning(f"After Stop a device call ended with: {after_stop}")
 
         if self._finalize_outputs_scheduled:
             self._log_warning("Scan finalize already scheduled; skipping duplicate finish handling.")
@@ -1877,26 +1880,18 @@ class Scan(QtWidgets.QWidget):
 
     def _request_logic_stop(self):
         """Request a clean stop from ScanLogic, including paused state."""
-        force_stop_error = None
-        try:
-            self.main_window.force_stop_equipments(
-                self._participating_device_ids
-            )
-        except Exception as exc:
-            # Always tell ScanLogic to stop even when a device's best-effort
-            # force-stop callback reports a failure.
-            force_stop_error = exc
-
+        # ScanLogic first: halting the devices takes time, and until ScanLogic
+        # knows of the stop it takes a halted ramp as a reached target and an
+        # error of a halted device as a failed scan.
         if hasattr(self.logic, "request_stop"):
             self.logic.request_stop()
         else:
             self.logic.received_stop = True
             if hasattr(self.logic, "received_pause"):
                 self.logic.received_pause = False
-
         self.logic.stop_scan = True
-        if force_stop_error is not None:
-            raise force_stop_error
+
+        self.main_window.force_stop_equipments(self._participating_device_ids)
 
     _START_SEALED = "Not started: ZMeter is closing."
     _RESTART_AFTER_SAVING = (

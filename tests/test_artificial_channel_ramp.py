@@ -563,16 +563,19 @@ class ScanAbortTests(unittest.TestCase):
             "artificial_channel": {"n": 0.1, "E": 0.2}
         }
 
-        scan_logic.multi_thread_write(0, 0)
-
+        # Nobody stopped this scan: it must not end as a complete one.
+        with self.assertRaisesRegex(RuntimeError, "artificial_channel_n was stopped"):
+            scan_logic.multi_thread_write(0, 0)
         self.assertEqual(pair.calls, [("n", 0.1, True)])
-        self.assertTrue(scan_logic.received_stop)
+
+        scan_logic.received_stop = True  # its own Stop
+        scan_logic.multi_thread_write(0, 0)
 
 
 class ForceStopFlagTests(unittest.TestCase):
     def test_force_stop_stays_set_until_equipment_restart(self):
         main_window = SimpleNamespace(
-            channels=SimpleNamespace(stop_requested=False),
+            channels=mock.Mock(),
             device_manager=mock.Mock(shutdown_started=False),
             shutting_down=False,
             _report_lifecycle_failures=lambda _report: None,
@@ -581,10 +584,11 @@ class ForceStopFlagTests(unittest.TestCase):
 
         MainWindow.force_stop_equipments(main_window)
         MainWindow.stop_equipments_for_scanning(main_window)
-        self.assertTrue(main_window.channels.stop_requested)
+        main_window.channels.stop_moves.assert_called_once_with(None)
+        main_window.channels.allow_moves.assert_not_called()
 
         MainWindow.start_equipments(main_window)
-        self.assertFalse(main_window.channels.stop_requested)
+        main_window.channels.allow_moves.assert_called_once_with(None)
 
     def test_equipment_restart_is_suppressed_during_shutdown(self):
         class Manager:
@@ -598,13 +602,13 @@ class ForceStopFlagTests(unittest.TestCase):
 
         manager = Manager()
         main_window = SimpleNamespace(
-            channels=SimpleNamespace(stop_requested=True),
+            channels=mock.Mock(),
             shutting_down=True,
             device_manager=manager,
         )
 
         self.assertIsNone(MainWindow.start_equipments(main_window))
-        self.assertTrue(main_window.channels.stop_requested)
+        main_window.channels.allow_moves.assert_not_called()
         self.assertEqual(manager.start_calls, 0)
 
 
