@@ -391,8 +391,14 @@ moves them:
 - Every target passes the safety gate before anything moves. A refused target
   of one output moves neither (with the small steps, the other one moved).
 - The devices read their start themselves (a declared ramp needs a `get`), so
-  an unknown History does not matter here. A start that cannot be read is an
-  error, and neither output moves.
+  an unknown History does not matter here.
+- When a start cannot be read (a read error, or a device that is not
+  connected), ZMeter logs a warning and each output goes to its target on its
+  own declared ramp; they do not arrive together (owner's decision,
+  2026-12-30). The start is read once more for this. A ramp needs a start and
+  ZMeter never jumps instead, so an output that still cannot be read stays
+  where it is, and its error is raised after the others have arrived. Stop
+  still ends every output, and so does an error on the way.
 
 `zcore/ramp_group.py` holds the shared plan; every driver call still runs on
 its own Runner. Two moves that share a device take turns. Every other pair (an

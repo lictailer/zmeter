@@ -9,6 +9,7 @@ import unittest
 from tests.gate_devices import GateLab
 from zcore.channels.results import WriteSource, WriteStatus
 from zcore.ramp_group import Leg, plan_steps
+from zcore.runner import Source
 
 
 def leg(start, target, rate, interval=0.05, threshold=0.0):
@@ -135,12 +136,78 @@ class ServiceTests(GateCase):
         time.sleep(0.05)
         self.assertEqual(self.g2.level, level)
 
-    def test_a_start_that_cannot_be_read_moves_neither(self):
+    def lab_with_log(self):
+        lab, lines = self.lab(), []
+        lab.service._log = lambda level, message: lines.append((level, message))
+        return lab, lines
+
+    def test_a_gate_that_cannot_be_read_stays_and_the_other_one_arrives(self):
+        lab, lines = self.lab_with_log()
+        self.g2.noise = [float("nan")] * 5
+        with self.assertRaisesRegex(RuntimeError, "g2.*start value"):
+            self.move(1.0, 1.0)
+        self.assertEqual(self.g2.writes, [])
+        self.assertEqual(self.g1.level, 1.0)
+        steps = [b - a for a, b in zip([0.0, *self.g1.levels], self.g1.levels)]
+        self.assertLessEqual(max(steps), 0.1 + 1e-9)  # its own ramp, no jump
+        self.assertEqual([level for level, _message in lines], ["WARNING"])
+        self.assertIn("The present value of g2_V cannot be read", lines[0][1])
+        self.assertEqual(lab.service.record.latest_write("g1_V").value, 1.0)
+        self.assertIsNone(lab.service.record.latest_write("g2_V"))
+
+    def test_a_gate_that_can_be_read_again_ramps_on_its_own(self):
+        _lab, lines = self.lab_with_log()
+        self.g1.rate, self.g2.rate = 20.0, 5.0
+        self.g2.noise = [float("nan")]
+        shown = []
+        results = self.move(1.0, 1.0, on_step=shown.append)
+        self.assertTrue(all(result.written for result in results))
+        self.assertEqual(shown[-1], {"g1_V": 1.0, "g2_V": 1.0})
+        self.assertEqual((self.g1.level, self.g2.level), (1.0, 1.0))
+        self.assertLess(self.g1.writes[-1][0], self.g2.writes[-1][0])  # each at its own rate
+        for driver in (self.g1, self.g2):
+            steps = [b - a for a, b in zip([0.0, *driver.levels], driver.levels)]
+            self.assertLessEqual(max(steps), driver.rate * 0.01 + 1e-9)
+        self.assertEqual(len(lines), 1)
+
+    def test_a_disconnected_gate_does_not_keep_the_other_one(self):
+        self.lab()
+        self.lab_.runners["g2"].disconnect(source=Source.TEST)
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.move(1.0, 1.0)
+        self.assertEqual((self.g1.level, self.g2.writes), (1.0, []))
+
+    def test_stop_ends_a_move_on_its_own(self):
+        self.lab()
+        stop = threading.Event()
+        self.g2.noise = [float("nan")]
+        self.g1.on_write = lambda value: value > 0.3 and stop.set()
+        results = self.move(5.0, -5.0, should_stop=stop.is_set)
+        self.assertEqual({result.status for result in results}, {WriteStatus.ABORTED})
+        self.assertLess(self.g1.level, 1.0)
+        self.assertLess(abs(self.g2.level), 1.0)
+
+    def test_an_error_on_the_way_stops_a_move_on_its_own(self):
         self.lab()
         self.g2.noise = [float("nan")]
-        with self.assertRaisesRegex(RuntimeError, "start value"):
-            self.move(1.0, 1.0)
-        self.assertEqual((self.g1.writes, self.g2.writes), ([], []))
+
+        def fail_later(value):
+            if value > 0.3:
+                self.g1.fail = OSError("VI_ERROR_TMO")
+
+        self.g1.on_write = fail_later
+        with self.assertRaisesRegex(RuntimeError, "VI_ERROR_TMO"):
+            self.move(5.0, -5.0)
+        self.assertLess(abs(self.g2.level), 1.0)
+
+    def test_the_write_log_tells_the_gate_that_moved_from_the_other(self):
+        lab = self.lab()
+        rows = []
+        lab.service.audit = type("Audit", (), {"record": lambda _self, *row: rows.append(row)})()
+        self.g2.noise = [float("nan")] * 5
+        with self.assertRaises(RuntimeError):
+            lab.pair.set_artificial_channel_values(1.0, 0.0)
+        self.assertEqual([(row[1], row[3]) for row in rows], [("g1_V", "written"), ("g2_V", "error")])
 
     def test_a_refused_target_moves_neither(self):
         self.lab()
