@@ -32,15 +32,13 @@ from core.device_management import (
     DeviceConfig,
     DeviceManager,
     DriverRegistry,
-    ProfileConfig,
-    ProfilePaths,
 )
 from core.device_management.registry import DriverConstructionError
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
 from core.setup_capture.runtime import SnapshotRun
 from core.shared_runtime import RuntimeServices
+from tests.device_config_fixture import open_main_window
 from tests.fixtures.declarative_bridge_device import BridgeTestDevice, BridgeTestDriver
+from tests.manager_fixture import device_config
 from zcore.results import Result, Status
 from zcore.runner import DeviceState, Runner
 from zui.bridge.facade import DeviceOperationError, facade_class, make_logic_facade
@@ -332,24 +330,8 @@ class LifecycleMethodTests(QtCase):
         self.assertEqual([c for c in self.driver.calls if c[0] == "set_bias"], [("set_bias", 3.0)])
 
 
-def _profile(directory, *, connect_on_start=False, address="SIM::1"):
-    root = Path(directory)
-    config = DeviceConfig(
-        id="bridge_0",
-        driver="bridge_test",
-        enabled=True,
-        connect_on_start=connect_on_start,
-        connection={"address": address},
-        scan_channels=ChannelFilters(setters=None, getters=None),
-    )
-    return ProfileConfig(
-        schema_version=1,
-        profile="bridge",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(config,),
-        source_path=root / "bridge.xlsx",
-        repository_root=Path(__file__).resolve().parents[1],
-    )
+def _config():
+    return device_config("bridge_0", "bridge_test", address="SIM::1")
 
 
 class RegistrationTests(QtCase):
@@ -365,7 +347,7 @@ class RegistrationTests(QtCase):
 
     def test_adapter_connect_returns_literal_true(self):
         registry = DriverRegistry((registration(),))
-        config = _profile(tempfile.gettempdir()).devices[0]
+        config = _config()
         adapter = registry.create(config, RuntimeServices())
         widget = adapter.instance
         self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
@@ -377,7 +359,7 @@ class RegistrationTests(QtCase):
 
     def test_adapter_connect_failure_raises(self):
         registry = DriverRegistry((registration(),))
-        adapter = registry.create(_profile(tempfile.gettempdir()).devices[0], RuntimeServices())
+        adapter = registry.create(_config(), RuntimeServices())
         widget = adapter.instance
         self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
         widget.runner.device.driver = BridgeTestDriver()
@@ -393,8 +375,6 @@ class RegistrationTests(QtCase):
         config = DeviceConfig(
             id="int_0",
             driver="bridge_int",
-            enabled=True,
-            connect_on_start=False,
             connection={},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -410,8 +390,6 @@ class RuntimeServiceTests(QtCase):
         return DeviceConfig(
             id="visa_0",
             driver=driver,
-            enabled=True,
-            connect_on_start=False,
             connection={"address": "SIM::1"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -452,14 +430,12 @@ class DeviceManagerTests(QtCase):
         self.services = RuntimeServices()
         self.addCleanup(self.services.shutdown)
 
-    def make_window(self, **profile_options):
-        manager = DeviceManager(DriverRegistry((registration(),)), self.services)
-        manager.load_profile(_profile(self.directory.name, **profile_options))
-        window = MainWindow(
-            info=ScanInfo,
-            save_path=self.directory.name,
-            backup_main_path=None,
-            device_manager=manager,
+    def make_window(self):
+        manager, window = open_main_window(
+            self.services,
+            self.directory.name,
+            [{"name": "bridge_0", "driver": "bridge_test", "address": "SIM::1"}],
+            registry=DriverRegistry((registration(),)),
         )
         self.addCleanup(self._close_window, window)
         return manager, window
@@ -480,12 +456,11 @@ class DeviceManagerTests(QtCase):
         self.assertEqual(catalog["readable"], [n for n in READOUTS if n not in ("frame", "spectrum")])
         self.assertEqual(catalog["writable"], CONTROLS)
 
-    def test_startup_connect_scan_boundaries_force_stop_and_teardown(self):
-        manager, window = self.make_window(connect_on_start=True)
+    def test_connect_scan_boundaries_force_stop_and_teardown(self):
+        manager, window = self.make_window()
         widget = window.equips["bridge_0"]
-        report = manager.request_startup_connections()
-        self.assertEqual(report.results[0].status.value, "pending")
-        self.wait_until(lambda: widget.runner.is_connected, message="startup connect did not finish")
+        self.assertIsNone(manager.connect_device("bridge_0"))  # accepted, finishes later
+        self.wait_until(lambda: widget.runner.is_connected, message="connect did not finish")
         self.wait_until(lambda: "Connected to 'SIM::1'" in widget.log_view.toPlainText())
 
         self.assertTrue(manager.stop_for_scan(["bridge_0"]).succeeded)
@@ -505,15 +480,14 @@ class DeviceManagerTests(QtCase):
         self.assertIn(("disconnect",), driver.calls)
 
     def test_setup_capture_reads_snapshot_getters(self):
-        # A pending start-up connection stays "pending" in the manager (as
-        # for every asynchronous driver), so the snapshot run is given the
-        # connected widget the way MainWindow lists equipment without records.
+        # The widget is connected directly, so the run is given the widget
+        # without a manager record.
         widget = BridgeWidget(Runner(BridgeTestDevice(driver=BridgeTestDriver()), name="bridge_test"))
         self.addCleanup(lambda: (widget.runner.shutdown(WAIT_S), widget.deleteLater()))
         self.assertTrue(widget.connect_device("SIM::1", 2.0))
         window = SimpleNamespace(channels=SimpleNamespace(
             catalog=SimpleNamespace(equipment={"bridge_0": widget}), devices=SimpleNamespace(records=()),
-            host=DeviceChannelHost(devices=()),
+            host=DeviceChannelHost(DeviceManager(DriverRegistry(()), self.services)),
         ))
         run = SnapshotRun(window, ["bridge_0"], None, scan_key=object(), lab_folder=Path(self.directory.name))
         targets = {t.device_id: t for t in run.targets()}

@@ -2,7 +2,6 @@
 from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
@@ -265,24 +264,17 @@ class QtTests(unittest.TestCase):
         self.assertTrue(logic.terminate_dev())
         self.assertTrue(port.closed)
 
-    def test_profile_manager_constructs_both_panels_without_serial_access(self):
-        from core.device_management.config import load_profile
+    def test_both_panels_are_built_without_serial_access(self):
         from core.device_management.manager import DeviceManager
         from core.device_management.registry import build_default_registry
-        registry = build_default_registry()
-        root = Path(__file__).resolve().parents[3]
-        profile = load_profile(root / "device_config.xlsx", driver_specs=registry.config_specs, repository_root=root)
-        selected = tuple(c for c in profile.devices if c.driver in ("arduino_steppers", "auto_focus"))
-        self.assertEqual(len(selected), 2)
-        motor = next(c for c in selected if c.driver == "arduino_steppers")
-        self.assertEqual(motor.connection["address"], "COM6")
-        self.assertFalse(any(c.connect_on_start for c in selected))
-        self.assertFalse(any(c.enabled for c in selected))
-        selected = tuple(replace(c, enabled=True) for c in selected)
+        from tests.manager_fixture import build_devices, device_config
         with mock.patch.object(StepperHardware, "connect", side_effect=AssertionError("Real port forbidden")) as connect:
-            manager = DeviceManager(registry, SimpleNamespace())
-            snapshot = manager.load_profile(replace(profile, devices=selected))
-            manager.request_startup_connections()
+            manager = DeviceManager(build_default_registry(), SimpleNamespace())
+            snapshot = build_devices(
+                manager,
+                device_config("arduino_steppers", "arduino_steppers", address="COM6"),
+                device_config("auto_focus", "auto_focus", address=""),
+            )
             self.assertEqual(len(snapshot.equipment), 2)
             self.assertTrue(manager.teardown_all().succeeded)
             connect.assert_not_called()

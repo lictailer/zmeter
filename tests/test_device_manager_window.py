@@ -44,7 +44,7 @@ from zcore.device_config import (
 from zcore.session import DeviceStatus, SessionError
 from zui.device_manager import window as window_module
 from zui.device_manager.add_dialog import AddDeviceDialog
-from zui.device_manager.window import CANCEL, EMPTY, IMPORT, PREVIOUS, SAVE, YES
+from zui.device_manager.window import CANCEL, EMPTY, PREVIOUS, SAVE, YES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WAIT_S = 5.0
@@ -241,11 +241,6 @@ class ListEditingTests(WindowTestCase):
         dialog.name_edit.setText("lockin_top")
         self.assertEqual(dialog.problem(), "")
         dialog.deleteLater()
-
-    def test_add_lists_only_available_drivers(self):
-        self.make()
-        self.assertNotIn("demo_device", self.window.addable_drivers)
-        self.assertIn("demo_device", self.window.drivers)
 
     def test_enter_in_the_name_box_renames(self):
         self.make([
@@ -745,7 +740,7 @@ class MessageTests(WindowTestCase):
         self.assertNotIn("Errno", line)
         window.choose_folder = lambda *_: str(folder)
         self.assertFalse(window.load_previous_folder())
-        self.assertIn(f"Nothing was loaded: {folder} has neither", self.last_line())
+        self.assertIn(f"Nothing was loaded: {folder} has no config", self.last_line())
         self.assertEqual(self.session.names, ("lockin", "mock_device_0"))  # the list stayed
 
         # Every refusal ends as a sentence and uses no word of the code.
@@ -986,25 +981,14 @@ class FileTests(WindowTestCase):
         self.assertEqual(quits, [True])
         self.assertTrue(self.working.is_dir())
 
-    def test_excel_import_and_first_start_choices(self):
-        from tests.excel_config_fixture import write_test_device_config
-
-        self.make()
-        workbook = write_test_device_config(Path(self.temp.name) / "device_config.xlsx")
-        accepted = []
-
-        def run_dialog(dialog):
-            accepted.append(type(dialog).__name__)
-            return True
-
-        self.window.run_dialog = run_dialog
-        self.answers = [IMPORT]
-        self.assertEqual(self.window.offer_first_start(workbook), IMPORT)
-        self.assertEqual(accepted, ["ImportDialog"])
-        self.assertTrue(self.session.names)
-        self.assertTrue(self.session.dirty)
-        self.assertFalse(self.working.exists())
-
+    def test_a_workbook_is_refused_with_the_way_to_convert_it(self):
+        self.make([DeviceEntry(name="kept", driver="mock_device")])
+        workbook = Path(self.temp.name) / "device_config.xlsx"
+        workbook.write_bytes(b"PK")
+        self.window.choose_open_file = lambda *_: str(workbook)
+        self.window.load()
+        self.assertIn("no longer reads Excel", "\n".join(self.window.log_lines()))
+        self.assertEqual(self.session.names, ("kept",))
     def test_load_from_a_previous_folder_reads_its_config(self):
         self.make()
         previous = Path(self.temp.name) / "ZMeter-old"
@@ -1013,10 +997,10 @@ class FileTests(WindowTestCase):
             {"name": "kept", "driver": "mock_device", "address": ""}]}), encoding="utf-8")
         self.window.choose_folder = lambda *_: str(previous)
         self.answers = [PREVIOUS]
-        self.assertEqual(self.window.offer_first_start(None), PREVIOUS)
+        self.assertEqual(self.window.offer_first_start(), PREVIOUS)
         self.assertEqual(self.session.names, ("kept",))
         self.answers = [EMPTY]
-        self.assertEqual(self.window.offer_first_start(None), EMPTY)
+        self.assertEqual(self.window.offer_first_start(), EMPTY)
 
 
 class EnterTests(WindowTestCase):
@@ -1479,57 +1463,26 @@ class StartTests(unittest.TestCase):
             critical.assert_called_once()
             self.assertEqual(working.read_text(encoding="utf-8"), '{"schema_version": 99, "devices": []}')
 
-    def first_start_choices(self, workbook_exists):
-        """Start with no working file; return the choices of the first-start
-        question, then Quit."""
+    def test_first_start_offers_load_or_an_empty_list(self):
         seen = {}
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            workbook = folder / "device_config.xlsx"
-            if workbook_exists:
-                from tests.excel_config_fixture import write_test_device_config
-
-                write_test_device_config(workbook)
+            working = Path(directory) / "config" / "device_config.json"
 
             def ask(window, title, text, choices, default):
-                seen["title"] = title
-                seen["choices"] = [key for key, _label in choices]
-                seen["default"] = default
+                seen.update(title=title, choices=[key for key, _label in choices], default=default)
                 QtCore.QTimer.singleShot(0, window.request_quit)
                 return EMPTY
 
-            options = start_zmeter._parse_launch_options(["--profile", str(folder / "config" / "device_config.json")])
-            with mock.patch.object(start_zmeter, "DEFAULT_PROFILE_PATH", workbook), \
-                    mock.patch.object(window_module.DeviceManagerWindow, "ask", ask):
+            options = start_zmeter._parse_launch_options(["--profile", str(working)])
+            with mock.patch.object(window_module.DeviceManagerWindow, "ask", ask):
                 code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
             self.assertEqual(code, 0)
-            self.assertFalse((folder / "config" / "device_config.json").exists())
-        return seen
-
-    def test_first_start_with_only_a_workbook_offers_the_import(self):
-        seen = self.first_start_choices(workbook_exists=True)
-        self.assertEqual(seen["title"], "First start")
-        self.assertEqual(seen["choices"], [IMPORT, PREVIOUS, EMPTY])
-        self.assertEqual(seen["default"], IMPORT)
-
-    def test_first_start_with_neither_file_offers_load_or_an_empty_list(self):
-        seen = self.first_start_choices(workbook_exists=False)
-        self.assertEqual(seen["choices"], [PREVIOUS, EMPTY])
-        self.assertEqual(seen["default"], PREVIOUS)
+            self.assertFalse(working.exists())
+        self.assertEqual(seen, {"title": "First start", "choices": [PREVIOUS, EMPTY], "default": PREVIOUS})
 
     def test_launch_paths(self):
-        working, workbook = start_zmeter._device_manager_paths(None)
-        self.assertEqual(working, REPO_ROOT / "config" / "device_config.json")
-        self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
-        working, workbook = start_zmeter._device_manager_paths(Path("lab.json"))
-        self.assertEqual(working, REPO_ROOT / "lab.json")
-        self.assertEqual(workbook, REPO_ROOT / "device_config.xlsx")
-        # The three launch forms (phase 2 PR 8).
-        for argv, workbook_start in (([], False), (["--profile", "lab.json"], False),
-                                     (["--profile", "lab.JSON"], False), (["--profile", "old.xlsx"], True)):
-            with self.subTest(argv=argv):
-                options = start_zmeter._parse_launch_options(argv)
-                self.assertEqual(start_zmeter._is_workbook_start(options.profile), workbook_start)
+        self.assertEqual(start_zmeter._working_file(None), REPO_ROOT / "config" / "device_config.json")
+        self.assertEqual(start_zmeter._working_file(Path("lab.json")), REPO_ROOT / "lab.json")
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             start_zmeter._parse_launch_options(["--device-manager"])  # the flag is gone
 
@@ -1543,13 +1496,17 @@ class StartTests(unittest.TestCase):
 
         with mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication), \
                 mock.patch.object(start_zmeter, "run_device_manager_start", return_value=0) as run, \
-                mock.patch.object(start_zmeter, "create_profile_session") as workbook:
+                mock.patch("sys.stderr") as stderr:
             self.assertEqual(start_zmeter.main([]), 0)
             self.assertEqual(start_zmeter.main(["--profile", "lab.json"]), 0)
+            # A workbook is not read any more: one line says how to convert it.
+            self.assertEqual(start_zmeter.main(["--profile", "old.xlsx"]), 2)
         self.assertEqual(run.call_count, 2)
         self.assertIsNone(run.call_args_list[0].args[1].profile)
         self.assertEqual(run.call_args_list[1].args[1].profile, Path("lab.json"))
-        workbook.assert_not_called()
+        printed = "".join(call.args[0] for call in stderr.write.call_args_list)
+        self.assertIn("42c31a6", printed)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -499,7 +499,7 @@ class StartScriptTests(_WatchdogCase):
 
         dog = mock.Mock()
         with mock.patch.object(watchdog, "_active", dog):
-            start_zmeter._shut_down_session(None, None, None, None, False)
+            start_zmeter._shut_down_session(None, None, None, False)
         dog.window_closing.assert_called_once_with()
 
     def test_main_alone_attaches_nothing(self):

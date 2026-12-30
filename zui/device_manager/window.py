@@ -7,8 +7,6 @@ only ``zcore`` and Qt; the start code injects what needs ``core``:
 * ``search``: a callable returning a ``SearchResult`` (Search lists only; it
   runs off the GUI thread),
 * ``open_panel(name)``: shows a device's own window,
-* ``import_workbook(path)``: reads a ``device_config.xlsx`` into an import
-  object for the import list,
 * ``channel_info(name)``: the ``DeviceChannels`` of a built device, for its
   scan settings popup ("Use in scans" ticks and scan ranges).
 
@@ -56,7 +54,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PyQt6 import QtCore, QtWidgets
 
 from zcore.device_config import (
     DeviceConfigFileError,
@@ -64,6 +62,7 @@ from zcore.device_config import (
     FoundAddress,
     KnownAddress,
     SearchResult,
+    WORKBOOK_GONE,
     address_choices,
     default_address,
     load_device_config,
@@ -90,7 +89,6 @@ from zui.event_bridge import QtEventBridge
 
 from .add_dialog import AddDeviceDialog
 from .address_box import AddressBox, style_status
-from .import_dialog import ImportDialog
 from .name_box import NameBox
 from .scan_settings_popup import ScanSettingsDialog
 
@@ -98,7 +96,7 @@ NAME_COLUMN, DRIVER_COLUMN, ADDRESS_COLUMN, IDENTITY_COLUMN, STATUS_COLUMN, ACTI
 COLUMNS = ("Name", "Driver", "Address", "Identity", "Status", "Actions")
 
 SAVE, DISCARD, CANCEL, YES, NO = "save", "discard", "cancel", "yes", "no"
-IMPORT, PREVIOUS, EMPTY = "import", "previous", "empty"
+PREVIOUS, EMPTY = "previous", "empty"
 
 RENAME_WARNING = (
     "Saved scans, queue files, Shift Compensation mappings and artificial channel "
@@ -230,11 +228,9 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         *,
         drivers: Sequence[DriverInfo],
         working_path: str | Path,
-        addable_drivers: Sequence[str] | None = None,
         known: Mapping[str, Sequence[KnownAddress]] | None = None,
         search: Callable[[], SearchResult] | None = None,
         open_panel: Callable[[str], None] | None = None,
-        import_workbook: Callable[[Path], object] | None = None,
         channel_info: Callable[[str], DeviceChannels] | None = None,
         connect_running: Callable[[str], bool] | None = None,
         parent=None,
@@ -243,12 +239,10 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self.session = session
         self.drivers = {info.driver_id: info for info in drivers}
         # Drivers offered by Add (available ones); every driver still loads.
-        self.addable_drivers = tuple(addable_drivers) if addable_drivers is not None else tuple(self.drivers)
         self.working_path = Path(working_path)
         self.known = {driver: tuple(items) for driver, items in (known or {}).items()}
         self._search = search
         self._open_panel = open_panel
-        self._import_workbook = import_workbook
         self._channel_info = channel_info
         # True while a device's own connect is running, however it was started
         # (a connect started in the device's panel has no Session status).
@@ -765,7 +759,7 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self.log_message("WARNING", f"No device can be added while ZMeter is busy ({', '.join(busy)}).")
             return
         drivers = sorted(
-            (self.drivers[d] for d in self.addable_drivers if d in self.drivers), key=lambda info: info.driver_id
+            self.drivers.values(), key=lambda info: info.driver_id
         )
         dialog = AddDeviceDialog(drivers, self.session.names, self.address_helper, parent=self)
         if not self.run_dialog(dialog):
@@ -1046,11 +1040,11 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         return answer == DISCARD
 
     def load(self) -> bool:
-        """Load... a device config (JSON) or a workbook (the import list)."""
+        """Load... a device config (JSON)."""
         if self.session.frozen or not self._confirm_discard("load another list"):
             return False
         path = self.choose_open_file(
-            "Load a device list", "Device config (*.json);;Excel workbook (*.xlsx);;All files (*)"
+            "Load a device list", "Device config (*.json);;All files (*)"
         )
         if not path:
             return False
@@ -1059,7 +1053,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
     def load_path(self, path: Path) -> bool:
         path = Path(path)
         if path.suffix.casefold() == ".xlsx":
-            return self.import_from(path)
+            self.log_message("ERROR", f"Nothing was loaded and the current list is kept: {path}. {WORKBOOK_GONE}")
+            return False
         try:
             config = load_device_config(path, self.drivers.values())
         except (OSError, DeviceConfigFileError) as exc:
@@ -1071,38 +1066,19 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
         self._replace(config, dirty=dirty, source=str(path))
         return True
 
-    def import_from(self, path: Path) -> bool:
-        """Read a workbook and show the import list (ADR 005, decision 5)."""
-        if self._import_workbook is None:
-            self.log_message("ERROR", "Nothing was imported: Excel import is not available in this start.")
-            return False
-        try:
-            result = self._import_workbook(Path(path))
-        except Exception as exc:  # noqa: BLE001 - the loader's errors are shown
-            self.log_message(
-                "ERROR",
-                _sentence(f"Nothing was imported and the current list is kept; {path} could not be read: {exc}"),
-            )
-            return False
-        dialog = ImportDialog(result, str(path), parent=self)
-        if not self.run_dialog(dialog):
-            return False
-        self._replace(dialog.config(), dirty=True, source=f"{path} (import)")
-        return True
-
     def load_previous_folder(self) -> bool:
-        """Load from a previous ZMeter folder: its config/device_config.json,
-        else its device_config.xlsx. Reads only (phase 2 decision 3)."""
+        """Load from a previous ZMeter folder: its config/device_config.json.
+        Reads only (phase 2 decision 3)."""
         folder = self.choose_folder("Choose a previous ZMeter folder")
         if not folder:
             return False
         folder = Path(folder)
-        for candidate in (folder / "config" / "device_config.json", folder / "device_config.xlsx"):
-            if candidate.is_file():
-                return self.load_path(candidate)
+        config = folder / "config" / "device_config.json"
+        if config.is_file():
+            return self.load_path(config)
+        workbook = WORKBOOK_GONE if (folder / "device_config.xlsx").is_file() else ""
         self.log_message(
-            "WARNING",
-            f"Nothing was loaded: {folder} has neither config/device_config.json nor device_config.xlsx.",
+            "WARNING", f"Nothing was loaded: {folder} has no config/device_config.json. {workbook}".rstrip()
         )
         return False
 
@@ -1118,29 +1094,18 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             self.log_message("ERROR", f"{name or '(no name)'}: {reason}")
         self._refresh_controls()
 
-    def offer_first_start(self, workbook: Path | None) -> str:
-        """No working file yet: import the workbook, load from a previous
-        ZMeter folder, or start with an empty list. Returns the choice."""
-        choices = []
-        if workbook is not None and workbook.is_file() and self._import_workbook is not None:
-            choices.append((IMPORT, "Import device_config.xlsx"))
-        choices.append((PREVIOUS, "Load from a previous ZMeter folder…"))
-        choices.append((EMPTY, "Start with an empty list"))
+    def offer_first_start(self) -> str:
+        """No working file yet: load from a previous ZMeter folder, or start
+        with an empty list. Returns the choice."""
         answer = self.ask(
             "First start",
             f"There is no device list at {self.working_path} yet.",
-            choices,
-            choices[0][0],
+            ((PREVIOUS, "Load from a previous ZMeter folder…"), (EMPTY, "Start with an empty list")),
+            PREVIOUS,
         )
-        if answer == IMPORT:
-            if not self.import_from(workbook):
-                return EMPTY
-        elif answer == PREVIOUS:
-            if not self.load_previous_folder():
-                return EMPTY
-        else:
-            answer = EMPTY
-        return answer
+        if answer == PREVIOUS and self.load_previous_folder():
+            return PREVIOUS
+        return EMPTY
 
     # --- Enter and Quit ---------------------------------------------------------
 

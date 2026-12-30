@@ -12,14 +12,8 @@ import weakref
 
 from PyQt6 import QtCore
 
-from .models import ChannelFilters, DeviceConfig, ProfileConfig
-from .registry import (
-    DriverAdapter,
-    DriverConfigurationError,
-    DriverConstructionError,
-    DriverRegistry,
-    DriverUnavailableError,
-)
+from .models import ChannelFilters, DeviceConfig
+from .registry import DriverAdapter, DriverRegistry
 
 
 class DeviceState(str, Enum):
@@ -32,36 +26,6 @@ class DeviceState(str, Enum):
     ERROR = "error"
     REMOVING = "removing"
     REMOVED = "removed"
-
-
-class StartupDeviceStatus(str, Enum):
-    """One ordered profile-startup outcome suitable for a sanitized UI log."""
-
-    READY = "ready"
-    CONNECTED = "connected"
-    PENDING = "pending"
-    CONNECTION_FAILED = "connection_failed"
-    CONSTRUCTION_SKIPPED = "construction_skipped"
-    DISABLED = "disabled"
-
-
-@dataclass(frozen=True, slots=True)
-class StartupDeviceResult:
-    device_id: str
-    driver_id: str
-    status: StartupDeviceStatus
-
-
-@dataclass(frozen=True, slots=True)
-class StartupReport:
-    profile_name: str
-    results: tuple[StartupDeviceResult, ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "results", tuple(self.results))
-
-    def count(self, status: StartupDeviceStatus) -> int:
-        return sum(result.status is status for result in self.results)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,10 +74,6 @@ class LifecycleReport:
 
 
 class DeviceManagerError(RuntimeError):
-    pass
-
-
-class DeviceManagerLoadError(DeviceManagerError):
     pass
 
 
@@ -198,7 +158,7 @@ def _locked_device_message(device_id: str, step: str, reconnect_seen: bool) -> s
     locked after ``step`` failed (see ``DeviceManager._lock_after_error_locked``).
 
     ``reconnect_seen`` is False when nothing reports this device's panel
-    reconnect to the manager (the old workbook start, or a device without a
+    reconnect to the manager (a device without a
     connection probe): then only a restart ends a lock that needs a reconnect.
     """
 
@@ -230,28 +190,6 @@ class DeviceLifecycleError(DeviceManagerError):
         super().__init__(f"{report.operation} failed: {details}")
 
 
-class DeviceStartupError(DeviceManagerError):
-    """Startup failed and every already-created adapter was torn down."""
-
-    def __init__(
-        self,
-        failure: LifecycleFailure,
-        cleanup_report: LifecycleReport,
-    ) -> None:
-        self.failure = failure
-        self.cleanup_report = cleanup_report
-        details = [failure.describe()]
-        details.extend(
-            f"rollback: {cleanup_failure.describe()}"
-            for cleanup_failure in cleanup_report.failures
-        )
-        super().__init__("; ".join(details))
-
-    @property
-    def failures(self) -> tuple[LifecycleFailure, ...]:
-        return (self.failure, *self.cleanup_report.failures)
-
-
 @dataclass(frozen=True, slots=True)
 class DeviceRecordView:
     """Stable immutable view of one mutable manager-owned record."""
@@ -260,7 +198,6 @@ class DeviceRecordView:
     driver_id: str
     state: DeviceState
     instance: object
-    connect_on_start: bool
     setter_filter: tuple[str, ...] | None
     getter_filter: tuple[str, ...] | None
     error: str | None
@@ -271,7 +208,6 @@ class DeviceRecordView:
 class DeviceSnapshot:
     """Ordered, immutable catalog input for one committed generation."""
 
-    profile_name: str
     records: tuple[DeviceRecordView, ...]
     equipment: Mapping[str, object]
     setter_filters: Mapping[str, tuple[str, ...] | None]
@@ -516,9 +452,9 @@ UnsealHook = Callable[[DeviceOperationResult], None]
 class DeviceManager(QtCore.QObject):
     """Own device instances, gated calls, scan lifecycle and teardown.
 
-    There is no runtime remove (ADR 005): a profile's list is fixed once it
-    loads, and a Device Manager start only adds devices after Enter ZMeter
-    (``build_device``), while the manager is idle. The only manager operation is the final
+    Devices are built one at a time (``build_device``). There is no runtime
+    remove (ADR 005): after Enter ZMeter (``freeze``) devices are only added,
+    while the manager is idle. The only manager operation is the final
     teardown, which runs its slow driver callbacks on worker threads.
     """
 
@@ -532,15 +468,7 @@ class DeviceManager(QtCore.QObject):
         self._runtime_services = runtime_services
         self._lock = RLock()
         self._records: dict[str, _DeviceRecord] = {}
-        self._profile_name = ""
-        self._startup_results: tuple[StartupDeviceResult, ...] = ()
-        self._startup_connections_requested = False
-        self._generation = 0
-        self._load_attempted = False
-        self._loaded = False
-        # Device Manager start (ADR 005): devices are built one at a time with
-        # build_device() instead of load_profile(), until freeze().
-        self._per_device = False
+        self._generation = 1
         self._frozen = False
         self._panel_watch = False
         self._teardown_report: LifecycleReport | None = None
@@ -575,11 +503,6 @@ class DeviceManager(QtCore.QObject):
         )
 
     @property
-    def loaded(self) -> bool:
-        with self._lock:
-            return self._loaded
-
-    @property
     def generation(self) -> int:
         with self._lock:
             return self._generation
@@ -611,11 +534,6 @@ class DeviceManager(QtCore.QObject):
         with self._lock:
             return self._frozen
 
-    @property
-    def startup_report(self) -> StartupReport:
-        with self._lock:
-            return StartupReport(self._profile_name, self._startup_results)
-
     def set_shutdown_hooks(
         self,
         blockers: BlockersHook,
@@ -639,180 +557,17 @@ class DeviceManager(QtCore.QObject):
             self._seal_hook = seal
             self._unseal_hook = unseal
 
-    def load_profile(self, profile: ProfileConfig) -> DeviceSnapshot:
-        """Construct enabled entries once, skipping independent device failures."""
-
-        self._require_owner_thread("load_profile")
-        with self._lock:
-            if self._load_attempted or self._teardown_report is not None:
-                raise DeviceManagerLoadError(
-                    "a DeviceManager accepts exactly one profile load attempt"
-                )
-            self._load_attempted = True
-            self._profile_name = profile.profile
-            startup_results: list[StartupDeviceResult] = []
-
-            duplicate = self._first_duplicate_id(profile)
-            if duplicate is not None:
-                failure = LifecycleFailure(
-                    duplicate,
-                    "profile validation",
-                    "DuplicateDeviceId",
-                    "configured device IDs must be unique",
-                )
-                cleanup = LifecycleReport("startup_rollback")
-                self._teardown_report = cleanup
-                raise DeviceStartupError(failure, cleanup)
-
-            # Profile parsing normally proves every driver ID before the
-            # manager is created. Repeat that invariant check up front for
-            # direct ProfileConfig callers so a fatal unknown ID cannot appear
-            # after earlier widgets have already been constructed.
-            for config in profile.devices:
-                self._registry.registration(config.driver)
-
-            for config in profile.devices:
-                if not config.enabled:
-                    startup_results.append(
-                        StartupDeviceResult(
-                            config.id,
-                            config.driver,
-                            StartupDeviceStatus.DISABLED,
-                        )
-                    )
-                    continue
-                try:
-                    adapter = self._registry.create(
-                        config,
-                        self._runtime_services,
-                        context={"device_name": config.id},
-                    )
-                except (
-                    DriverConfigurationError,
-                    DriverConstructionError,
-                    DriverUnavailableError,
-                ):
-                    startup_results.append(
-                        StartupDeviceResult(
-                            config.id,
-                            config.driver,
-                            StartupDeviceStatus.CONSTRUCTION_SKIPPED,
-                        )
-                    )
-                    continue
-
-                record = _DeviceRecord(
-                    config=config,
-                    adapter=adapter,
-                    ownership_order=self._take_record_order_locked(),
-                )
-                self._records[config.id] = record
-                startup_results.append(
-                    StartupDeviceResult(
-                        config.id,
-                        config.driver,
-                        StartupDeviceStatus.READY,
-                    )
-                )
-
-            self._startup_results = tuple(startup_results)
-            self._generation += 1
-            self._loaded = True
-            return self._snapshot_locked()
-
-    def request_startup_connections(self) -> StartupReport:
-        """Issue each opted-in profile connection once without rolling back.
-
-        The method runs on the manager's owner/UI thread. Synchronous failures
-        are recorded and later requests still run; asynchronous callbacks return
-        ``None`` and remain owned by their existing device panels.
-        """
-
-        self._require_owner_thread("request_startup_connections")
-        with self._lock:
-            self._require_loaded_locked("request startup connections")
-            if self._startup_connections_requested:
-                raise DeviceManagerLoadError(
-                    "profile startup connections may be requested only once"
-                )
-            if self._shutdown_intent or self._teardown_in_progress:
-                raise DeviceManagerTerminatedError(
-                    "profile startup connections cannot begin during shutdown"
-                )
-            self._startup_connections_requested = True
-            records = tuple(self._records.values())
-
-        for record in records:
-            if not record.config.connect_on_start:
-                continue
-            try:
-                result = record.adapter.startup_connect()
-                if result is True:
-                    if (
-                        record.adapter.registration.is_connected is not None
-                        and not record.adapter.connected()
-                    ):
-                        raise RuntimeError(
-                            "startup connection reported success without a "
-                            "connected device"
-                        )
-                    status = StartupDeviceStatus.CONNECTED
-                    with self._lock:
-                        record.state = DeviceState.CONNECTED
-                        record.error = None
-                elif result is None:
-                    status = StartupDeviceStatus.PENDING
-                elif result is False:
-                    raise RuntimeError(
-                        "startup connection callback reported an immediate failure"
-                    )
-                else:
-                    raise TypeError(
-                        "startup connection callback must return True, False, or None; "
-                        f"received {result!r}"
-                    )
-            except Exception:
-                self._replace_startup_result(
-                    record.config.id,
-                    StartupDeviceStatus.CONNECTION_FAILED,
-                )
-                continue
-
-            self._replace_startup_result(record.config.id, status)
-
-        return self.startup_report
-
-    def _replace_startup_result(
-        self,
-        device_id: str,
-        status: StartupDeviceStatus,
-    ) -> None:
-        with self._lock:
-            updated = []
-            for result in self._startup_results:
-                if result.device_id != device_id:
-                    updated.append(result)
-                    continue
-                updated.append(
-                    StartupDeviceResult(
-                        result.device_id,
-                        result.driver_id,
-                        status,
-                    )
-                )
-            self._startup_results = tuple(updated)
-
     def snapshot(self) -> DeviceSnapshot:
         with self._lock:
             return self._snapshot_locked()
 
-    # --- Device Manager start: one device at a time (ADR 005) ---------------
+    # --- The device list, one device at a time (ADR 005) ---------------------
     #
     # The Session (zcore/session.py) drives these through
     # core/device_management/session_host.py. After freeze() (Enter ZMeter)
     # build_device and set_scan_filters need an idle manager, and
     # terminate_device only undoes a build; connect_device and
-    # disconnect_device stay allowed. The workbook start does not use them.
+    # disconnect_device stay allowed.
 
     def build_device(
         self,
@@ -833,11 +588,6 @@ class DeviceManager(QtCore.QObject):
             self._require_idle_after_freeze_locked()
             if config.id in self._records:
                 raise DeviceManagerError(f"device '{config.id}' already exists")
-            if not self._per_device:
-                self._per_device = True
-                self._load_attempted = True
-                self._loaded = True
-                self._generation = max(self._generation, 1)
         adapter = self._registry.create(
             config,
             self._runtime_services,
@@ -1062,10 +812,6 @@ class DeviceManager(QtCore.QObject):
             )
         if self._shutdown_intent:
             raise DeviceMutationBusyError(("application shutdown is reserved",))
-        if self._load_attempted and not self._per_device:
-            raise DeviceManagerLoadError(
-                f"'{operation}' is for the Device Manager start, not a profile load"
-            )
 
     def _require_idle_after_freeze_locked(self) -> None:
         if self._frozen:
@@ -1242,7 +988,7 @@ class DeviceManager(QtCore.QObject):
 
         self._require_owner_thread("begin_shutdown")
         with self._lock:
-            self._require_loaded_locked("begin_shutdown")
+            self._require_not_torn_down_locked("begin_shutdown")
             if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             if self._shutdown_intent:
@@ -1265,7 +1011,7 @@ class DeviceManager(QtCore.QObject):
             raise DeviceMutationBusyError(busy_blockers)
 
         with self._lock:
-            self._require_loaded_locked("begin_shutdown")
+            self._require_not_torn_down_locked("begin_shutdown")
             if self._operation_active or self._teardown_in_progress:
                 raise DeviceMutationBusyError(("manager operation in progress",))
             if self._shutdown_intent:
@@ -1340,7 +1086,7 @@ class DeviceManager(QtCore.QObject):
                     )
                 if not self._shutdown_intent:
                     raise DeviceMutationError("shutdown reservation is no longer active")
-                self._require_loaded_locked("teardown_all_async")
+                self._require_not_torn_down_locked("teardown_all_async")
                 self._require_shutdown_hooks_locked()
                 if self._operation_active or self._teardown_in_progress:
                     raise DeviceMutationBusyError(("manager operation in progress",))
@@ -1350,7 +1096,6 @@ class DeviceManager(QtCore.QObject):
             if blockers:
                 raise DeviceMutationBusyError(blockers)
             self._operation_active = True
-            self._load_attempted = True
             operation = self._new_operation_locked("teardown_all", None)
             self._teardown_operation = operation
         if not self._seal_operation(operation):
@@ -1410,7 +1155,6 @@ class DeviceManager(QtCore.QObject):
             if blockers:
                 raise DeviceMutationBusyError(blockers)
             self._teardown_in_progress = True
-            self._load_attempted = True
             records = self._ordered_teardown_records_locked()
             report = self._teardown_records(
                 records,
@@ -1418,7 +1162,6 @@ class DeviceManager(QtCore.QObject):
                 skip_known_disconnected_stop=True,
             )
             self._teardown_report = report
-            self._loaded = False
             self._teardown_in_progress = False
             return report
 
@@ -1438,14 +1181,10 @@ class DeviceManager(QtCore.QObject):
                 f"manager '{operation}' must run on the thread that created it"
             )
 
-    def _require_loaded_locked(self, operation: str) -> None:
+    def _require_not_torn_down_locked(self, operation: str) -> None:
         if self._teardown_report is not None or self._teardown_in_progress:
             raise DeviceManagerTerminatedError(
                 f"manager cannot run '{operation}' during or after teardown"
-            )
-        if not self._loaded:
-            raise DeviceManagerLoadError(
-                f"manager cannot run '{operation}' before a profile loads"
             )
 
     def _require_shutdown_hooks_locked(self) -> None:
@@ -1457,7 +1196,7 @@ class DeviceManager(QtCore.QObject):
 
     def _precheck_teardown(self) -> None:
         with self._lock:
-            self._require_loaded_locked("teardown_all_async")
+            self._require_not_torn_down_locked("teardown_all_async")
             self._require_shutdown_hooks_locked()
             if self._shutdown_intent:
                 raise DeviceMutationBusyError(("application shutdown is reserved",))
@@ -1910,7 +1649,6 @@ class DeviceManager(QtCore.QObject):
         with self._lock:
             self._generation += 1
             self._teardown_report = report
-            self._loaded = False
             snapshot = self._snapshot_locked()
         error = None if report.succeeded else DeviceLifecycleError(report)
         result = DeviceOperationResult(
@@ -1951,7 +1689,6 @@ class DeviceManager(QtCore.QObject):
                 driver_id=record.adapter.driver_id,
                 state=state_overrides.get(device_id, record.state),
                 instance=record.adapter.instance,
-                connect_on_start=record.config.connect_on_start,
                 setter_filter=record.config.scan_channels.setters,
                 getter_filter=record.config.scan_channels.getters,
                 error=record.error,
@@ -1969,7 +1706,6 @@ class DeviceManager(QtCore.QObject):
             else ()
         )
         return DeviceSnapshot(
-            profile_name=self._profile_name,
             records=views,
             equipment={view.device_id: view.instance for view in callable_views},
             setter_filters={
@@ -1984,21 +1720,10 @@ class DeviceManager(QtCore.QObject):
     def _require_calls_available_locked(self, device_id: str | None) -> None:
         if self._teardown_report is not None or self._teardown_in_progress:
             raise DeviceUnavailableError(device_id, "manager teardown has begun")
-        if not self._loaded:
-            raise DeviceUnavailableError(device_id, "manager profile is not loaded")
         if self._shutdown_intent:
             raise DeviceUnavailableError(device_id, "application shutdown is reserved")
         if self._operation_active:
             raise DeviceUnavailableError(device_id, "device teardown is starting")
-
-    @staticmethod
-    def _first_duplicate_id(profile: ProfileConfig) -> str | None:
-        seen: set[str] = set()
-        for config in profile.devices:
-            if config.id in seen:
-                return config.id
-            seen.add(config.id)
-        return None
 
     def _run_bulk(
         self,
@@ -2026,7 +1751,7 @@ class DeviceManager(QtCore.QObject):
 
         selected_ids = None if device_ids is None else frozenset(device_ids)
         with self._lock:
-            self._require_loaded_locked(operation)
+            self._require_not_torn_down_locked(operation)
             if self._operation_active:
                 raise DeviceMutationBusyError(("device teardown in progress",))
             records = tuple(

@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -12,10 +11,8 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
-from openpyxl import Workbook
 
 from tests.registry_expectations import DRIVER_IDS
-from core.device_management.config import DEVICE_HEADERS, load_profile
 from core.device_management.models import (
     ChannelFilters,
     ConnectionFieldSpec,
@@ -23,7 +20,6 @@ from core.device_management.models import (
     DriverConfigSpec,
 )
 from core.device_management.registry import (
-    DisabledDeviceError,
     DriverConstructionError,
     DriverRegistration,
     DriverRegistry,
@@ -40,14 +36,11 @@ def make_config(
     *,
     device_id="device_1",
     driver="fake_driver",
-    enabled=True,
     connection=None,
 ):
     return DeviceConfig(
         id=device_id,
         driver=driver,
-        enabled=enabled,
-        connect_on_start=False,
         connection=connection or {},
         scan_channels=ChannelFilters(setters=None, getters=None),
     )
@@ -64,24 +57,6 @@ def fake_registration(**overrides):
     }
     values.update(overrides)
     return DriverRegistration(**values)
-
-
-def write_mock_profile_workbook(
-    directory: Path,
-    *,
-    driver: str = "mock_device",
-) -> Path:
-    path = directory / "mock.xlsx"
-    workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.title = "Devices"
-    worksheet.append(list(DEVICE_HEADERS))
-    worksheet.append(
-        ["mock_device_1", driver, True, False, "MOCK::1", None, None, None]
-    )
-    workbook.save(path)
-    workbook.close()
-    return path
 
 
 class DriverRegistryPureTests(unittest.TestCase):
@@ -163,27 +138,6 @@ print("registry lookup remained lazy")
         with self.assertRaises(UnknownDriverError):
             registry.registration("mock-device")
 
-    def test_default_registry_profile_alias_loads_as_canonical_without_construction(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repository_root = Path(directory).resolve()
-            profile_path = write_mock_profile_workbook(
-                repository_root,
-                driver="mockDevice",
-            )
-            registry = build_default_registry()
-
-            profile = load_profile(
-                profile_path,
-                driver_specs=registry.config_specs,
-                repository_root=repository_root,
-            )
-
-        self.assertEqual(profile.devices[0].driver, "mock_device")
-        self.assertIs(
-            registry.registration(profile.devices[0].driver),
-            registry.registration("mockDevice"),
-        )
-
     def test_factory_receives_only_declared_runtime_services(self):
         selected_visa = object()
         received = []
@@ -241,7 +195,7 @@ print("registry lookup remained lazy")
 
         self.assertEqual(registration.runtime_services, ("visa",))
 
-    def test_disabled_optional_driver_never_invokes_factory(self):
+    def test_a_missing_optional_driver_leaves_the_others_usable(self):
         calls = []
 
         def missing_factory():
@@ -252,12 +206,8 @@ print("registry lookup remained lazy")
             (fake_registration(factory=missing_factory),)
         )
 
-        with self.assertRaises(DisabledDeviceError):
-            registry.create(make_config(enabled=False), SimpleNamespace())
-        self.assertEqual(calls, [])
-
         with self.assertRaisesRegex(DriverUnavailableError, "optional_sdk"):
-            registry.create(make_config(enabled=True), SimpleNamespace())
+            registry.create(make_config(), SimpleNamespace())
         self.assertEqual(calls, [True])
 
         healthy = fake_registration(
@@ -442,20 +392,13 @@ class DefaultMockRegistryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        cls.profile_temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.profile_temp.cleanup)
-        cls.profile_path = write_mock_profile_workbook(Path(cls.profile_temp.name))
 
-    def test_checked_profile_constructs_disconnected_mock_through_registry(self):
-        repository_root = Path(__file__).resolve().parents[1]
-        registry = build_default_registry()
-        profile = load_profile(
-            self.profile_path,
-            driver_specs=registry.config_specs,
-            repository_root=repository_root,
+    def test_the_registry_constructs_a_disconnected_mock(self):
+        config = make_config(
+            device_id="mock_device_1", driver="mock_device", connection={"address": "MOCK::1"}
         )
 
-        adapter = registry.create(profile.devices[0], SimpleNamespace())
+        adapter = build_default_registry().create(config, SimpleNamespace())
         self.addCleanup(adapter.close)
         self.addCleanup(adapter.terminate)
 

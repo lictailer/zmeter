@@ -6,9 +6,8 @@ not discover or select serial ports automatically.
 
 ## Configuration
 
-Use driver ID `mc2000b`. Put the Windows COM port, such as `COM5`, in the
-workbook `address` field. Keep the checked-in row disabled and
-`connect_on_start=FALSE` until the COM port has been reviewed at the instrument.
+Use driver ID `mc2000b`. Use the Windows COM port, such as `COM5`, as the
+address. Review the COM port at the instrument before the first Connect.
 
 The transport is fixed to the MC2000B protocol: 115200 baud, 8 data bits, one
 stop bit, no parity, and no flow control. Connection verifies that `id?` starts
@@ -48,8 +47,7 @@ and ZMeter performs no slot-ratio conversion. The panel does not issue
 `refoutfreq?` query only reports the currently selected REF OUT frequency,
 not both inner and outer frequencies at once; it is not exposed as two
 independent getters. Ref In is a panel-only configuration action and is not
-added as a scan channel. Existing saved scans and workbook filters remain
-unchanged.
+added as a scan channel. Existing saved scans remain unchanged.
 
 The shared guard accepts 1 to 10000 Hz, which covers the controller family.
 The installed blade and selected reference impose a narrower physical range;
@@ -73,7 +71,7 @@ hooks compatible during scan setup and shutdown.
 ## User-executed hardware test
 
 1. With the chopper stopped or in a safe optical state, confirm the Windows COM
-   port in Device Manager and put it in the panel or workbook.
+   port in Device Manager and put it in ZMeter's Device Manager.
 2. Connect and confirm the panel reports connected rather than accepting an
    unrelated serial device.
 3. Confirm the run-mode label matches the controller. Press **Refresh state**

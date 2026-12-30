@@ -50,7 +50,6 @@ class FakeChannelHost:
 
     def snapshot(self):
         return SimpleNamespace(
-            profile_name="fake",
             generation=1,
             equipment=dict(self.devices),
             setter_filters={name: self.setter_filters.get(name) for name in self.devices},

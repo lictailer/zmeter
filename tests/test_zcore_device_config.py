@@ -135,7 +135,7 @@ class DeviceConfigParseTests(unittest.TestCase):
         ), DRIVERS)
         self.assertEqual([entry.is_valid for entry in config.devices], [True, True, False])
 
-    def test_loaded_names_keep_the_workbook_rule(self):
+    def test_loaded_names_may_keep_the_older_name_rule(self):
         for name in ("nidaq", "ni6423", "sr860_0", "0dev", "dev-1"):
             with self.subTest(name=name):
                 self.assertEqual(loaded_name_problem(name), "")

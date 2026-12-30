@@ -20,7 +20,6 @@ from PyQt6 import QtWidgets
 from core.device_management.manager import (
     DeviceManager,
     DeviceManagerError,
-    DeviceManagerLoadError,
     DeviceMutationBusyError,
 )
 from core.device_management.models import DriverConfigSpec
@@ -359,11 +358,7 @@ class BuildFailureTests(HostTestCase):
         for device in self.session.devices():
             with self.subTest(driver=device.driver):
                 self.assertEqual(device.status, DeviceStatus.BUILD_FAILED)
-                # demo_device is archived: its registration refuses before the factory.
-                self.assertTrue(
-                    "injected build failure" in device.reason or "unavailable" in device.reason,
-                    device.reason,
-                )
+                self.assertIn("injected build failure", device.reason)
         self.assertEqual(self.manager.snapshot().records, ())
         self.session.remove("d0")
         self.load()
@@ -403,13 +398,6 @@ class ManagerRulesTests(HostTestCase):
         self.assertIs(self.manager.connect_device("a"), True)
         self.manager.disconnect_device("a")
 
-    def test_per_device_calls_are_refused_after_a_profile_load(self):
-        manager = DeviceManager(DriverRegistry((OldStyleDriver().registration(),)), RuntimeServices())
-        manager.load_profile(_profile())
-        with self.assertRaises(DeviceManagerLoadError):
-            manager.build_device(self.config("a"))
-        manager.teardown_all()
-
     def test_device_config_for_maps_address_and_channels(self):
         entry = DeviceEntry(
             name="x",
@@ -423,22 +411,6 @@ class ManagerRulesTests(HostTestCase):
         self.assertEqual(config.scan_channels.setters, ("a",))
         self.assertIsNone(config.scan_channels.getters)
         self.assertEqual(dict(device_config_for(DeviceEntry(name="y", driver="d")).connection), {})
-
-
-def _profile():
-    from pathlib import Path
-
-    from core.device_management.models import ProfileConfig, ProfilePaths
-
-    root = Path(__file__).resolve().parents[1]
-    return ProfileConfig(
-        schema_version=1,
-        profile="session-host-test",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(),
-        source_path=root / "session-host-test.json",
-        repository_root=root,
-    )
 
 
 if __name__ == "__main__":

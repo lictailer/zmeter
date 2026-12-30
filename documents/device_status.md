@@ -27,7 +27,6 @@ final result.
 | `sr830` | [sr830](../devices/sr830/README.md) | Best-effort synchronous | Maintained former v2 implementation; fake/shared-runtime and scan-lifecycle coverage; hardware pending | Restrict reviewed numeric scan filters and validate lifecycle faults on hardware |
 | `keithley2450` | [keithley2450](../devices/keithley2450/README.md) | Pending (declarative device, ADR 004; the panel shows the result) | Fake instrument, offscreen GUI; lab diagnostics 2026-12-18; lab test passed (reported by the user, 2026-12-22) | Keithley 2450 only, native SCPI command set; one READ? per point; connect sets limits and a fixed 1 uA current range and turns the output on; keeps output on disconnect |
 | `sim_device` | [sim_device](../devices/sim_device/README.md) | Pending (declarative device, ADR 004; the panel shows the result) | Unit, simulation, offscreen GUI | Replaces `mock_device` at the end of v2 phase 5 |
-| `demo_device` | [demoDevice (archived)](../archive/legacy-devices/demoDevice/README.md) | Archived; registered as an unavailable driver | None; code moved to `archive/legacy-devices/` | Remove the workbook row; the registry entry is removed at the end of v2 phase 5 (ADR 003). Use `mock_device` for new integration work |
 | `bbd30x` | [BBD30X](../devices/BBD30X/README.md) | Asynchronous pending | Fake Kinesis coverage; hardware pending | Complete motion busy/timeout/partial-connect and interrupted-position evidence |
 | `k10cr1` | [k10cr1](../devices/k10cr1/README.md) | Asynchronous pending | Fake Kinesis coverage; hardware pending | Implement a bounded real force-stop path and software motion limits |
 | `four9` | [four9](../devices/four9/README.md) | Asynchronous pending | Loopback/fake TCP coverage; environment bench pending | Connection-loss/shutdown races and installation/service manifest |
@@ -44,9 +43,7 @@ final result.
 | `auto_position` | [auto_position](../devices/auto_position/README.md) | Explicit reference/router readiness | Synthetic translations, persistence, nested scans and offscreen tests | Verify axis polarity, unique features and accepted shift/quality bounds on setup |
 
 ZMeter starts in the Device Manager with the machine's `config/device_config.json`
-(not tracked; ADR 005). The tracked [device_config.xlsx](../device_config.xlsx)
-is the old start's workbook and the first start's import source. For first
-commissioning, keep exactly one real device in the Device Manager's list;
+(not tracked; ADR 005). For first commissioning, keep exactly one real device in the Device Manager's list;
 nothing connects until Connect is clicked.
 
 ## Ongoing, unregistered packages
@@ -61,5 +58,5 @@ validation error rather than constructing an uncertain integration.
 ## Commissioning and promotion
 
 Follow [hardware_safety.md](hardware_safety.md) and the target device README.
-Hardware evidence applies only to the exact commit, workbook hash, interpreter,
+Hardware evidence applies only to the exact commit, device config, interpreter,
 vendor runtime, model, wiring, limits, operation, and final state observed.

@@ -16,7 +16,7 @@ from PyQt6 import QtWidgets
 from devices.BBD30X.BBD30X_hardware import BBD30x_hardware
 from devices.BBD30X.BBD30X_logic import BBD30X_Logic
 from devices.BBD30X.BBD30X_main import BBD30X
-from core.device_management.channel_host import DeviceChannelHost
+from core.device_management.channel_info import discover_logic_channels
 
 
 class FakeDecimal:
@@ -364,7 +364,7 @@ class BBD30XTests(unittest.TestCase):
     def test_scanner_discovers_three_unit_explicit_channels(self):
         widget = BBD30X(hardware=FakeHardware())
         self.addCleanup(widget.close)
-        setters, getters = DeviceChannelHost(devices=()).discover(widget)
+        setters, getters = discover_logic_channels(widget.logic)
         expected = {"pos_mm", "pos_um", "delay_ps"}
         self.assertEqual(set(setters), expected)
         self.assertEqual(set(getters), expected)

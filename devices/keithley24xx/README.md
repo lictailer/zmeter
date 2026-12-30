@@ -5,8 +5,7 @@
 This package controls a Keithley 24xx-family source-measure unit through the shared `VisaRuntime`. It supports voltage or current sourcing, voltage or current sensing, a software voltage ramp, configurable measurement integration (NPLC), live UI reads, and output shutdown on close. Shared-session lifecycle and offscreen construction have fake coverage; model-by-model hardware validation remains pending.
 
 It is registered under driver ID `keithley24xx` with required connection field
-`address`. For first commissioning keep `connect_on_start=false`; a later
-reviewed startup request schedules the existing asynchronous panel connection
+`address`. Connect in the Device Manager schedules the asynchronous panel connection
 and reports pending without waiting for completion. The panel remains
 authoritative for the final result and manual retry.
 
@@ -25,7 +24,7 @@ Units are volts and amperes. A setter silently returns without action when the s
 
 The default software voltage ramp is 1 V/s with 100 updates/s. `force_stop` is checked between steps and preserves the last commanded voltage. The implementation falls back to a presumed 0 V ramp start when the initial voltage response is nonnumeric; this is a high-risk uncertainty that must be resolved before production use.
 
-Default sensing compliance arguments are 200 V for voltage sensing and `1e-5` A for current sensing. They are code defaults, not experiment-approved protection values. The hardware layer does not enforce explicit source limits; configure matching device and `scan_range_limits.json` limits before use.
+Default sensing compliance arguments are 200 V for voltage sensing and `1e-5` A for current sensing. They are code defaults, not experiment-approved protection values. The hardware layer does not enforce explicit source limits; configure matching device limits and scan ranges before use.
 
 ## Measurement integration (NPLC)
 

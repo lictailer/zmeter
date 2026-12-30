@@ -19,7 +19,7 @@ Two kinds of device:
 
 Repeat connects: before freeze, an old-style device that has had a connect
 attempt is terminated and rebuilt before the next one, so each instance sees
-at most one startup callback, as with the workbook start (the callbacks were
+at most one startup callback (the callbacks were
 not written to be called twice; see the table in phase 2 PR 5). After freeze
 no device is rebuilt, because scans hold its channels, so such a device is
 connected again from its own panel.
@@ -70,8 +70,6 @@ def device_config_for(entry: DeviceEntry) -> DeviceConfig:
     return DeviceConfig(
         id=entry.name,
         driver=entry.driver,
-        enabled=True,
-        connect_on_start=False,
         connection=connection,
         scan_channels=ChannelFilters(
             setters=None if channels is None else channels.control,

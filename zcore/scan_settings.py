@@ -99,7 +99,7 @@ class DeviceChannels:
 
 def plain_channel_name(name: str) -> str:
     """``set_AO0`` and ``get_AO0`` name the channel ``AO0``, as the main
-    window's channel filter reads them (workbook scan set/get columns may
+    window's channel filter reads them (lists written by hand may
     carry the prefix)."""
     name = name.strip()
     return name[4:] if name.startswith(("set_", "get_")) else name

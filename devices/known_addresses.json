@@ -23,11 +23,11 @@
     "k10cr1": [
       {
         "address": "35995686",
-        "label": "k10cr1_0 from the workbook (to check: K10CR1 serials start with 55)"
+        "label": "k10cr1_0 (to check: K10CR1 serials start with 55)"
       },
       {
         "address": "43755678",
-        "label": "k10cr1_1 from the workbook (to check: K10CR1 serials start with 55)"
+        "label": "k10cr1_1 (to check: K10CR1 serials start with 55)"
       }
     ],
     "bbd30x": [

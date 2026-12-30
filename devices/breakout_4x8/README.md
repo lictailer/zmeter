@@ -164,15 +164,10 @@ Replace COM3 with the board's port. Uploading resets the Nano; the relays keep
 their positions and every row reads unknown afterwards. A board still running
 sm's protocol 1 floats every row when its port opens; protocol 2 and 3 do not.
 
-## Configuration row
+## Configuration
 
-The shipped `device_config.xlsx` is frozen (v2 phase 2) and has no
-`breakout_4x8` row or Guide entry. Add a row to your local workbook: driver
-`breakout_4x8`, the board's COM port as address (for example `COM3`), scan set
-`M1, M2, M3, M4, config`, scan get `M1, M2, M3, M4, config, mask`. Excel's
-config check shows `UNKNOWN DRIVER` for it because the Guide is frozen; ZMeter
-loads the row anyway, because the loader checks drivers against the registry.
-Keep `connect_on_start` off until the bench test passes.
+Add the device in the Device Manager: driver `breakout_4x8`, the board's COM
+port as address (for example `COM3`).
 
 ## Tests (hardware-independent)
 
@@ -193,7 +188,7 @@ Sample disconnected, excitation off.
 
 1. Note what the board replies to `I`. Upload the protocol-3 sketch (above)
    only if you need several contacts on one pin.
-2. Enable the `breakout_4x8` row (connect_on_start off), start ZMeter, Connect.
+2. Add `breakout_4x8` in the Device Manager and Connect.
    Expect `EBB4X8 2` (with "one contact per pin") or `EBB4X8 3`, coil supply
    ADC near 509, matrix all `?`.
 3. Manually set `M1` to 1, then 9 and -1: expect D1, D1, D7 on row M1, other rows `?`.

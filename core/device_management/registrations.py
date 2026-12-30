@@ -35,7 +35,7 @@ def _widget_factory(
 
 
 def _address_spec() -> ConnectionFieldSpec:
-    """Return the common, intentionally optional Excel address contract."""
+    """Return the common, intentionally optional address contract."""
 
     return ConnectionFieldSpec((str,))
 
@@ -411,35 +411,6 @@ def sr830_registration() -> DriverRegistration:
     )
 
 
-DEMO_DEVICE_UNAVAILABLE_REASON = (
-    "demoDevice was archived; remove this row from the workbook"
-)
-
-
-def _archived_demo_factory(**_kwargs):
-    raise RuntimeError("demo_device is archived and cannot be constructed")
-
-
-def demo_device_registration() -> DriverRegistration:
-    """Keep old workbooks loadable after demoDevice moved to archive/.
-
-    An unregistered driver in any workbook row makes the whole profile fail to
-    load, so the ID stays registered as an unavailable driver (ADR 003
-    transition interface, removed at the end of phase 5). No device code is
-    imported; an enabled row reports the reason instead of constructing.
-    """
-    return DriverRegistration(
-        config_spec=DriverConfigSpec(
-            driver_id="demo_device", address_kind="none", address_hint="Retired demo panel; cannot be built",
-            connection_fields={"address": _address_spec()},
-            available=False,
-            unavailable_reason=DEMO_DEVICE_UNAVAILABLE_REASON,
-        ),
-        factory=_archived_demo_factory,
-        terminate=lambda _instance: None,
-    )
-
-
 def bbd30x_registration() -> DriverRegistration:
     return DriverRegistration(
         config_spec=DriverConfigSpec(
@@ -512,7 +483,6 @@ def phase1_device_registrations() -> tuple[DriverRegistration, ...]:
         keithley24xx_registration(),
         sr860_registration(),
         sr830_registration(),
-        demo_device_registration(),
         bbd30x_registration(),
         k10cr1_registration(),
     )

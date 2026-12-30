@@ -33,10 +33,6 @@ class UnknownDriverError(DriverRegistryError):
     pass
 
 
-class DisabledDeviceError(DriverRegistryError):
-    pass
-
-
 class DriverUnavailableError(DriverRegistryError):
     pass
 
@@ -185,7 +181,7 @@ class DriverAdapter:
             )
 
     def startup_connect(self) -> bool | None:
-        """Issue the reviewed profile-startup connection action.
+        """Issue the reviewed connection action of the Device Manager.
 
         ``True`` means the device is already confirmed connected, ``False``
         means an immediate failure, and ``None`` means an asynchronous request
@@ -380,21 +376,8 @@ class DriverRegistry:
         """Construct ``config``'s device. ``context`` (``device_name``,
         ``event_bus``) reaches only factories whose registration sets
         ``accepts_context``."""
-        if not config.enabled:
-            raise DisabledDeviceError(
-                f"device '{config.id}' is disabled and will not be constructed"
-            )
-
         registration = self.registration(config.driver)
         self._validate_config(config, registration.config_spec)
-        if not registration.config_spec.available:
-            reason = (
-                registration.config_spec.unavailable_reason.strip()
-                or "driver is unavailable"
-            )
-            raise DriverUnavailableError(
-                f"driver '{config.driver}' is unavailable: {reason}"
-            )
 
         runtime_kwargs = {}
         for service_name in registration.runtime_services:

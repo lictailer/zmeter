@@ -12,43 +12,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6 import QtWidgets
 
-from core.device_management import (
-    ChannelFilters,
-    DeviceConfig,
-    DeviceManager,
-    ProfileConfig,
-    ProfilePaths,
-    build_default_registry,
-)
-from core.mainWindow import MainWindow
-from core.scan_info import ScanInfo
 from core.shared_runtime import RuntimeServices
 from devices.keithley2450.tests.fake_2450 import Fake2450, fake_visa
+from tests.device_config_fixture import open_main_window
 from zui.bridge.widget import BridgeWidget
 
 ADDRESS = "GPIB0::18::INSTR"
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-
-
-def _profile(directory):
-    root = Path(directory)
-    return ProfileConfig(
-        schema_version=1,
-        profile="keithley2450",
-        paths=ProfilePaths(save=root / "data", backup=None),
-        devices=(
-            DeviceConfig(
-                id="keithley2450_tg",
-                driver="keithley2450",
-                enabled=True,
-                connect_on_start=False,
-                connection={"address": ADDRESS},
-                scan_channels=ChannelFilters(setters=None, getters=None),
-            ),
-        ),
-        source_path=root / "k.xlsx",
-        repository_root=REPOSITORY_ROOT,
-    )
 
 
 class Keithley2450PanelTests(unittest.TestCase):
@@ -62,11 +31,10 @@ class Keithley2450PanelTests(unittest.TestCase):
         self.instrument = Fake2450()
         services = self.services = RuntimeServices(visa=fake_visa({ADDRESS: self.instrument}))
         self.addCleanup(services.shutdown)
-        self.manager = DeviceManager(build_default_registry(), services)
-        self.manager.load_profile(_profile(directory.name))
-        self.window = MainWindow(
-            info=ScanInfo, save_path=directory.name, backup_main_path=None,
-            device_manager=self.manager,
+        self.manager, self.window = open_main_window(
+            services,
+            directory.name,
+            [{"name": "keithley2450_tg", "driver": "keithley2450", "address": ADDRESS}],
         )
         self.addCleanup(self._close_window)
         self.widget = self.window.equips["keithley2450_tg"]

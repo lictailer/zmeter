@@ -24,7 +24,7 @@ remain authoritative; close an item only with the validation named here.
 
 - **Current behavior:** Phase 1 and admitted Phase 2 real drivers are lazy and
   startup-only. The lab's device list and addresses are in its
-  `config/device_config.json` (imported from the root workbook on a first start).
+  `config/device_config.json`.
 - **Impact:** Automated evidence proves configuration, laziness, adapters, and
   simulated behavior, not compatibility with a particular installation.
 - **Safe workaround:** Commission one device at a time (one device in the
@@ -39,7 +39,7 @@ remain authoritative; close an item only with the validation named here.
 - **Current behavior:** ANC300 is an unregistered source fragment, archived under
   `archive/legacy-devices/`. Legacy autofocus XZ is archived, not a selectable device. Maintained `auto_focus` and
   `auto_position` now have startup-only registrations, with separate bench gates.
-- **Impact:** They cannot be selected by a validated workbook and are not claimed
+- **Impact:** They cannot be added in the Device Manager and are not claimed
   safe for normal ZMeter startup or shutdown.
 - **Safe workaround:** Do not add ad hoc registry entries or import them from
   core/startup code.
@@ -133,8 +133,7 @@ remain authoritative; close an item only with the validation named here.
   inspect device panels/catalogs, and validate local channel names manually.
 - **Future fix:** Treat strict/warning channel validation as a separate
   approved migration with operator guidance.
-- **Validation:** Device/UI compatibility tests and migration tests for existing
-  workbooks.
+- **Validation:** Device/UI compatibility tests.
 
 ## Array getters: limits of the first version
 

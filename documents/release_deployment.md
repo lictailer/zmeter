@@ -19,12 +19,12 @@ The installer can:
 - verify the expected release ZIP, digest when available, manifest, tagged
   commit, channel, and environment-file hash;
 - extract a verified release into a new destination without modifying its
-  contents, including its root `device_config.xlsx`; or
+  contents; or
 - create/update the release-specific Conda environment with an explicit name.
 
 It requires explicit confirmation before mutation, does not merge or overwrite
 an existing deployment, and does not launch ZMeter, install hardware drivers,
-select a device workbook, access hardware, or copy laboratory data.
+change a device config, access hardware, or copy laboratory data.
 
 For a non-modifying live check, run from the installer repository:
 
@@ -46,11 +46,11 @@ documentation.
 
 The ZMeter release workflow must produce the expected Windows ZIP and
 `deployment-manifest.json`, bind the artifact to the release tag/commit/channel,
-include the named environment YAML and root device workbook, and preserve the
+include the named environment YAML, and preserve the
 published source unchanged.
 The release never contains `config/device_config.json` (gitignored): each
 installed folder starts without it, and the Device Manager's first start offers
-"Load from a previous ZMeter folder" next to the workbook import ([ADR
+"Load from a previous ZMeter folder" ([ADR
 005](decisions/005-device-setup-and-json-config.md), decision 3).
 Folders marked `export-ignore` in `.gitattributes` (root `archive/` and the content of
 `tests/`) are developer-only and are left out of the release ZIP by `git archive`.
@@ -78,4 +78,4 @@ remains environment-specific:
 4. confirm cancellation, collision refusal, and visible failure handling;
 5. verify ZMeter and hardware are never launched or accessed by the installer.
 
-This validation does not authorize a laboratory workbook or hardware operation.
+This validation does not authorize a laboratory device config or hardware operation.

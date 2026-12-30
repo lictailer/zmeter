@@ -2,28 +2,18 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core.device_management.config import load_profile
 from core.device_management.models import ChannelFilters, DeviceConfig
 from core.device_management.registry import (
     DriverAdapter,
-    DriverUnavailableError,
     build_default_registry,
 )
-from tests.excel_config_fixture import write_test_device_config
 from tests.registry_expectations import DRIVER_IDS, PHASE1_DRIVER_IDS
 
-
-ARCHIVED_DRIVER_IDS = ("demo_device",)
-ACTIVE_PHASE1_DRIVER_IDS = tuple(
-    driver_id for driver_id in PHASE1_DRIVER_IDS
-    if driver_id not in ARCHIVED_DRIVER_IDS
-)
 
 FACTORIES = {
     "ni6423": ("devices.ni6423.ni6423_main", "NI6423", None, None),
@@ -66,7 +56,6 @@ CONNECTIONS = {
     "keithley24xx": {"address": "TEST::K24XX"},
     "sr860": {"address": "TEST::SR860"},
     "sr830": {"address": "TEST::SR830"},
-    "demo_device": {"address": "DUMMY::INSTR"},
     "bbd30x": {"address": "TEST_BBD30X"},
     "k10cr1": {"address": "TEST_K10CR1"},
 }
@@ -140,56 +129,6 @@ print("phase1 registry remained lazy")
                 )
                 self.assertEqual(received, [expected_kwargs])
 
-    def test_demo_device_is_registered_as_an_unavailable_archived_driver(self):
-        registry = build_default_registry()
-        spec = registry.config_specs["demo_device"]
-        self.assertFalse(spec.available)
-        self.assertEqual(
-            spec.unavailable_reason,
-            "demoDevice was archived; remove this row from the workbook",
-        )
-
-        config = DeviceConfig(
-            id="demo_1",
-            driver="demo_device",
-            enabled=True,
-            connect_on_start=False,
-            connection={"address": "DUMMY::INSTR"},
-            scan_channels=ChannelFilters(setters=None, getters=None),
-        )
-        with mock.patch(
-            "core.device_management.registrations.import_module"
-        ) as import_device:
-            with self.assertRaisesRegex(
-                DriverUnavailableError, "demoDevice was archived"
-            ):
-                registry.create(config, object())
-        import_device.assert_not_called()
-
-    def test_workbook_with_demo_device_rows_still_loads(self):
-        # Lab workbooks may still name the archived driver; the profile loads
-        # and only an enabled demo_device row is refused when constructed.
-        registry = build_default_registry()
-        with tempfile.TemporaryDirectory() as root:
-            path = write_test_device_config(
-                Path(root) / "old_lab.xlsx",
-                rows=(
-                    {"id": "mock_1", "driver": "mock_device", "enabled": True},
-                    {"id": "demo_off", "driver": "demo_device", "address": "DUMMY::INSTR"},
-                    {"id": "demo_on", "driver": "demo_device", "enabled": True,
-                     "address": "DUMMY::INSTR"},
-                ),
-            )
-            profile = load_profile(
-                path, driver_specs=registry.config_specs, repository_root=root
-            )
-
-        devices = {device.id: device for device in profile.devices}
-        self.assertEqual(list(devices), ["mock_1", "demo_off", "demo_on"])
-        self.assertFalse(devices["demo_off"].enabled)
-        with self.assertRaisesRegex(DriverUnavailableError, "demoDevice was archived"):
-            registry.create(devices["demo_on"], object())
-
     def test_all_phase1_schemas_use_one_optional_address(self):
         registry = build_default_registry()
         for driver_id in CONNECTIONS:
@@ -198,10 +137,10 @@ print("phase1 registry remained lazy")
                 self.assertEqual(tuple(fields), ("address",))
                 self.assertFalse(fields["address"].required)
 
-    def test_all_registered_drivers_support_profile_startup_requests(self):
+    def test_every_driver_can_be_connected_by_the_device_manager(self):
         registry = build_default_registry()
         for driver_id in (
-            *ACTIVE_PHASE1_DRIVER_IDS,
+            *PHASE1_DRIVER_IDS,
             "four9",
             "montana2",
             "opticool",
@@ -209,9 +148,6 @@ print("phase1 registry remained lazy")
         ):
             with self.subTest(driver_id=driver_id):
                 registration = registry.registration(driver_id)
-                self.assertTrue(
-                    registry.config_specs[driver_id].supports_startup_connection
-                )
                 self.assertIsNotNone(registration.startup_connect)
 
     def test_reviewed_synchronous_visa_connection_mapping(self):
@@ -224,8 +160,6 @@ print("phase1 registry remained lazy")
         config = DeviceConfig(
             id="pem_1",
             driver="pem100",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "TEST::PEM"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -240,8 +174,6 @@ print("phase1 registry remained lazy")
         config = DeviceConfig(
             id="sp_1",
             driver="sp150",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "TEST::SP150"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -261,8 +193,6 @@ print("phase1 registry remained lazy")
                 config = DeviceConfig(
                     id=f"{driver_id}_1",
                     driver=driver_id,
-                    enabled=True,
-                    connect_on_start=True,
                     connection={"address": "Dev42"},
                     scan_channels=ChannelFilters(setters=None, getters=None),
                 )
@@ -286,8 +216,6 @@ print("phase1 registry remained lazy")
                 config = DeviceConfig(
                     id=f"{driver_id}_1",
                     driver=driver_id,
-                    enabled=True,
-                    connect_on_start=True,
                     connection={"address": address},
                     scan_channels=ChannelFilters(setters=None, getters=None),
                 )
@@ -303,8 +231,6 @@ print("phase1 registry remained lazy")
         keithley_config = DeviceConfig(
             id="keithley_1",
             driver="keithley24xx",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "TEST::K24XX"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -320,8 +246,6 @@ print("phase1 registry remained lazy")
         bbd_config = DeviceConfig(
             id="bbd_1",
             driver="bbd30x",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "BBD123"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )
@@ -340,8 +264,6 @@ print("phase1 registry remained lazy")
         k10_config = DeviceConfig(
             id="k10_1",
             driver="k10cr1",
-            enabled=True,
-            connect_on_start=True,
             connection={"address": "K10123"},
             scan_channels=ChannelFilters(setters=None, getters=None),
         )

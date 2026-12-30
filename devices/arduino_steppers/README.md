@@ -1,7 +1,7 @@
 # Arduino steppers
 
 Standalone driver ID: `arduino_steppers`. It owns one serial connection to three
-28BYJ-48/ULN2003 motors A/B/C. The workbook prefills COM6, enabled but manual-connect.
+28BYJ-48/ULN2003 motors A/B/C.
 Construction, setup loading and catalog discovery never enumerate/open ports.
 Autofocus uses it through the same device/channel selectors as other stages.
 

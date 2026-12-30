@@ -58,7 +58,7 @@ Output limits have two tiers ([ADR 003](decisions/003-v2-architecture.md), decis
 - Declarative devices declare it in code: the `limits` of each settable `float` or `int` `Parameter`, and the options of a `Choice` ([device_contract.md](device_contract.md#declarative-devices-v2)). The gate checks it, and the device's Runner checks every write again before any driver call, for every source: scan, queue, router, panel, every ramp step, and the safe values. A value that is not finite, lies outside the limit, is not an option, or has the wrong type never reaches the driver. A value outside the limit is a refused write (in a scan the point is `NaN`); a value of the wrong type is an error, so a scan stops. A parameter declared `limits=unlimited("reason")` has no device limit, and the Runner logs the reason as a warning in the device log at every connect.
 - Old-style devices: the device logic/hardware must validate finite values, units, device limits, and experiment/profile limits before an operation. Device-specific physical limits remain in device code, configuration, and README. Panel writes reach the device logic directly and are checked only by that code, until the device is migrated (phase 5).
 
-**Scan limit.** The scan range the operator sets for one channel of this setup: `scan_ranges` in the device config (Device Manager start), with an empty side taken from the device limit, or `scan_range_limits.json` (workbook start). It never weakens the device limit, because both are checked. A scan range that reaches beyond the declared device limit is named in the log when the ranges are loaded. A missing scan range refuses nothing and is a warning permanently (decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4): a scan names the channels without one at its start, those behind artificial and compensated channels included, and a queue, router or window write to such a channel is named once per channel and session.
+**Scan limit.** The scan range the operator sets for one channel of this setup: `scan_ranges` in the device config, with an empty side taken from the device limit. It never weakens the device limit, because both are checked. A scan range that reaches beyond the declared device limit is named in the log when the ranges are loaded. A missing scan range refuses nothing and is a warning permanently (decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4): a scan names the channels without one at its start, those behind artificial and compensated channels included, and a queue, router or window write to such a channel is named once per channel and session.
 
 A device added after Enter ZMeter gets its scan ranges before its channels can be used. Scan ranges and the "Use in scans" ticks change only while no scan and no queue runs.
 
@@ -156,13 +156,12 @@ The user reviews and executes this checklist. The agent records the result only 
 
 The registry recognizes the startup-only real drivers listed in
 [device_status.md](device_status.md), but their presence in the Device
-Manager's Add list or in `device_config.xlsx` is not hardware approval. The user
+Manager's Add list is not hardware approval. The user
 adapts and executes the instrument-specific checklist above with exactly one
 real device in the Device Manager's list for first commissioning. Nothing
-connects until the operator clicks Connect (the old workbook start: one
-enabled row with `connect_on_start=FALSE`).
+connects until the operator clicks Connect.
 
-Record the exact deployed Git commit, the device config (or selected workbook) and its hash, maintained Python environment/interpreter, vendor SDK/runtime version, device model/firmware/interface, approved limits, and initial physical state.
+Record the exact deployed Git commit, the device config and its hash, maintained Python environment/interpreter, vendor SDK/runtime version, device model/firmware/interface, approved limits, and initial physical state.
 
 After the established read-only, smallest-safe-operation, stop, and force-stop checks, close the entire application and independently verify the final physical/device state. Preserve the observed logs and results, pass/fail decision, limitations, and follow-up against that exact model, configuration, and operation. Hardware evidence supplied later by the user belongs in the restructure progress log's user-hardware-result template.
 

@@ -1,13 +1,10 @@
 """Validated device configuration and lifecycle ownership for ZMeter."""
 
-from .config import ProfileValidationError, load_profile
 from .models import (
     ChannelFilters,
     ConnectionFieldSpec,
     DeviceConfig,
     DriverConfigSpec,
-    ProfileConfig,
-    ProfilePaths,
 )
 from .manager import (
     DeviceActivityReservation,
@@ -16,7 +13,6 @@ from .manager import (
     DeviceLifecycleError,
     DeviceManager,
     DeviceManagerError,
-    DeviceManagerLoadError,
     DeviceManagerThreadError,
     DeviceManagerTerminatedError,
     DeviceMutationBusyError,
@@ -27,18 +23,13 @@ from .manager import (
     DeviceRecordView,
     DeviceSnapshot,
     DeviceShutdownReservation,
-    DeviceStartupError,
     DeviceState,
     DeviceUnavailableError,
     LifecycleFailure,
     LifecycleReport,
-    StartupDeviceResult,
-    StartupDeviceStatus,
-    StartupReport,
     StaleDeviceGenerationError,
 )
 from .registry import (
-    DisabledDeviceError,
     DriverAdapter,
     DriverConstructionError,
     DriverConfigurationError,
@@ -63,7 +54,6 @@ __all__ = [
     "DeviceLifecycleError",
     "DeviceManager",
     "DeviceManagerError",
-    "DeviceManagerLoadError",
     "DeviceManagerThreadError",
     "DeviceManagerTerminatedError",
     "DeviceMutationBusyError",
@@ -74,10 +64,8 @@ __all__ = [
     "DeviceRecordView",
     "DeviceSnapshot",
     "DeviceShutdownReservation",
-    "DeviceStartupError",
     "DeviceState",
     "DeviceUnavailableError",
-    "DisabledDeviceError",
     "DriverAdapter",
     "DriverConfigSpec",
     "DriverConstructionError",
@@ -91,14 +79,7 @@ __all__ = [
     "LifecycleUnsupportedError",
     "LifecycleFailure",
     "LifecycleReport",
-    "ProfileConfig",
-    "ProfilePaths",
-    "ProfileValidationError",
-    "StartupDeviceResult",
-    "StartupDeviceStatus",
-    "StartupReport",
     "StaleDeviceGenerationError",
     "UnknownDriverError",
     "build_default_registry",
-    "load_profile",
 ]

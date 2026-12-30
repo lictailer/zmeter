@@ -28,7 +28,7 @@ EXPORT_FORMAT = "zmeter_system"
 EXPORT_VERSION = 1
 DEFAULT_FILE_NAME = "zmeter_system.md"
 
-# Catalog entries that are not workbook devices.
+# Catalog entries that are not devices.
 _BUILT_IN_DEVICES = {
     "default": (
         "built-in channels (default_wait = wait N seconds, default_count = step "
@@ -87,7 +87,6 @@ def system_info(main_window) -> dict:
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
         "exported_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        "profile": str(snapshot.profile_name or ""),
         "data_folder": data_folder(main_window),
         "devices": devices,
         "setter_channels": _channel_names(channels.control_channels()),
@@ -140,7 +139,6 @@ def export_markdown(
         "at export time. Use only the channel names below, spelled exactly.",
         "",
         f"- Exported: {info['exported_at']}",
-        f"- Device profile: {info['profile'] or '-'}",
         f"- Data folder: {info['data_folder']}",
         "",
         "## Devices",

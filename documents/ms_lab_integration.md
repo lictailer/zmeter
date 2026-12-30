@@ -43,6 +43,9 @@ implementations also remain in Git; they are not supported parallel devices.
 
 ## Configuration and compatibility
 
+(The workbook described here was removed in v2 phase 2 PR 19; ZMeter now uses the
+JSON device config of [ADR 005](decisions/005-device-setup-and-json-config.md).)
+
 The workbook retains upstream beta.4 rows rather than importing the lab's renamed
 devices, addresses and auto-connect selections. Six added rows are disabled with
 `connect_on_start=FALSE`. Coordinator addresses are blank; COM ports are editable

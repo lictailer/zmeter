@@ -6,10 +6,7 @@
 
 It is separately registered under driver ID `nidaq` with one optional text
 `address`, interpreted as the existing NI device name. It is not an alias for `ni6423`. The registration is
-startup-only. For first commissioning keep `connect_on_start=false`; a later
-reviewed `connect_on_start=true` run uses the existing synchronous public
-connection path and records failure without preventing the Main Window from
-opening.
+startup-only. Confirm the NI MAX device name before the first Connect.
 
 Focused regression tests replace the logic and DAQ layers with fakes; there is no general simulated backend. The hardware layer creates and retains task objects, so hardware validation must explicitly cover cleanup after partial setup.
 

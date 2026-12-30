@@ -993,30 +993,17 @@ class AutofocusQtTests(unittest.TestCase):
                                  cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True)
         self.assertEqual(process.returncode, 0, process.stderr)
 
-    def test_profile_parses_and_manager_constructs_panel_without_connecting_hardware(self):
+    def test_the_panel_is_built_without_connecting_hardware(self):
         from unittest import mock
-        from core.device_management.config import load_profile
         from core.device_management.manager import DeviceManager
         from core.device_management.registry import build_default_registry
-        registry = build_default_registry()
-        root = Path(__file__).resolve().parents[3]
-        profile = load_profile(root / "device_config.xlsx", driver_specs=registry.config_specs, repository_root=root)
-        config = next(c for c in profile.devices if c.driver == "auto_focus")
-        self.assertFalse(config.enabled)
-        self.assertFalse(config.connect_on_start)
-        self.assertEqual(config.connection["address"], "")
-        self.assertEqual(config.scan_channels.setters, ("focus",))
-        self.assertEqual(config.scan_channels.getters, ("z", "focus_score", "run_key"))
-        config = replace(config, enabled=True)  # Enable only the isolated test coordinator.
+        from tests.manager_fixture import build_devices, device_config
         with mock.patch("devices.auto_focus.autofocus_hardware.RoutedZAxis.connect", side_effect=AssertionError("real hardware")) as connect:
-            manager = DeviceManager(registry, SimpleNamespace())
-            snapshot = manager.load_profile(replace(profile, devices=(config,)))
-            manager.request_startup_connections()
-            self.assertEqual(tuple(snapshot.equipment), (config.id,))
-            self.assertFalse(snapshot.equipment[config.id].logic.connected)
+            manager = DeviceManager(build_default_registry(), SimpleNamespace())
+            snapshot = build_devices(manager, device_config("auto_focus", "auto_focus", address=""))
+            self.assertFalse(snapshot.equipment["auto_focus"].logic.connected)
             self.assertTrue(manager.teardown_all().succeeded)
             connect.assert_not_called()
-
 
 class FinalOffsetTests(unittest.TestCase):
     """The final move goes to the selected focus Z plus ``search.final_offset``."""

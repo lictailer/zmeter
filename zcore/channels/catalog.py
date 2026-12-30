@@ -143,7 +143,6 @@ class DeviceCatalogSnapshot:
     channels: the channel service reaches those through their providers.
     """
 
-    profile_name: str
     equipment: Mapping[str, object]
     setter_filters: Mapping[str, tuple[str, ...] | None]
     getter_filters: Mapping[str, tuple[str, ...] | None]
@@ -165,7 +164,6 @@ class DeviceCatalogSnapshot:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "history_channels", frozenset(self.history_channels))
-        object.__setattr__(self, "profile_name", str(self.profile_name))
         object.__setattr__(
             self,
             "equipment",

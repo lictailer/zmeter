@@ -21,7 +21,7 @@ The project is used by a small number of laboratories and maintained by a small 
 
 ## Platform and prerequisites
 
-ZMeter currently targets 64-bit Windows. The maintained environment file pins Python 3.12 and the main Python dependencies, including PyQt6, NumPy, SciPy, PyVISA, NI-DAQmx Python support, `openpyxl`, `python-pptx`, and `pywin32`.
+ZMeter currently targets 64-bit Windows. The maintained environment file pins Python 3.12 and the main Python dependencies, including PyQt6, NumPy, SciPy, PyVISA, NI-DAQmx Python support, `python-pptx`, and `pywin32`.
 
 Required for the base application setup:
 
@@ -108,57 +108,44 @@ python start_zmeter.py
 
 The Setup capture window (experiment description, remembered questionnaire answers, AI provider and model) saves to `config/setup_capture.json` in the same folder, so each ZMeter folder keeps its own and a freshly deployed folder starts empty. API keys stay in Windows Credential Manager, one per PC.
 
-A first start without `config/device_config.json` offers to import `device_config.xlsx`, to load the list from a previous ZMeter folder, or to start with an empty list. `--profile <file>.json` uses another JSON file as the working file:
+A first start without `config/device_config.json` offers to load the list from a previous ZMeter folder or to start with an empty list. `--profile <file>.json` uses another JSON file as the working file:
 
 ```powershell
 python start_zmeter.py --profile config/device_config.example.json
 ```
 
-The old workbook start is kept as the rollback for one stable tag and is then removed. It runs only when a workbook is named, and logs that it will be removed:
-
-```powershell
-python start_zmeter.py --profile device_config.xlsx
-```
+ZMeter no longer reads Excel device lists. To convert an old `device_config.xlsx`, start the last version that imports it (`release/beta` at commit `42c31a6`) once and copy its `config/device_config.json` into this ZMeter folder.
 
 In the Device Manager each device's **Scan settings…** button chooses the channels used in scans ("Use in scans" ticks, first set from `devices/channel_defaults.json`) and the scan ranges; an empty scan range means the driver's maximum range. After Enter ZMeter the same popup opens from the Device Manager and from the main window's Scan Range window; it is read-only while a scan or the queue runs, and each change is saved at once.
 
-A JSON device config that cannot be read, or that a newer ZMeter wrote, stops the start with a message and is never changed or replaced. A bad device entry does not stop the start; it is listed red. A missing, unreadable, or structurally invalid workbook (`--profile <file>.xlsx`) fails visibly and is never replaced silently with the default. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
+A JSON device config that cannot be read, or that a newer ZMeter wrote, stops the start with a message and is never changed or replaced. A bad device entry does not stop the start; it is listed red. A blank or incorrect address and a connection failure are nonfatal; the corresponding panel remains available for manual correction unless the driver itself cannot be recognized.
 
 ## Configuring a laboratory setup
 
-The device list is edited in the Device Manager and stored in `config/device_config.json` (see [ADR 005](documents/decisions/005-device-setup-and-json-config.md) for the file). The rest of this section describes the `device_config.xlsx` workbook of the old start (`--profile <file>.xlsx`), which the first start can import. Each device row includes:
+The device list is edited in the Device Manager and stored in `config/device_config.json` (see [ADR 005](documents/decisions/005-device-setup-and-json-config.md) for the file). Each device has:
 
-- a stable `id` and reviewed `driver` ID;
-- `enabled` and `connect_on_start` flags;
-- one generic text-formatted `address` value; and
-- optional comma-separated `scan set` and `scan get` channel filters.
+- a name and a reviewed driver ID;
+- one address;
+- the channels used in scans; and
+- the scan ranges of its control channels.
 
-Driver IDs and their explicitly reviewed aliases are matched without regard to letter case. The mock package name `mockDevice` is accepted as a workbook alias and normalized to the stable registry ID `mock_device`; similar spellings are not accepted automatically. The `address` column must remain Excel Text so serials such as `00000000` are preserved. The displayed `config check` column is a review aid; runtime validation reads the source columns directly.
+Driver IDs and their explicitly reviewed aliases are matched without regard to letter case. The mock package name `mockDevice` is accepted as an alias and normalized to the stable registry ID `mock_device`; similar spellings are not accepted automatically.
 
-`start_zmeter.py` contains no device imports, addresses, serials, or channel lists. A driver must have a reviewed code-side registry entry before the workbook can select it. Disabled entries never construct or connect a device. The registry recognizes the startup-only Phase 1 IDs `ni6423`, `nidaq`, `pem100`, `sp150`, `hp34401a`, `keithley24xx`, `sr860`, `sr830`, `bbd30x`, and `k10cr1`, plus the Phase 2 IDs `four9`, `montana2`, `opticool`, and `tlpm`. `demo_device` stays registered as an unavailable driver because `demoDevice` is archived: an old workbook that names it still loads, and an enabled row is skipped at startup. The current [device readiness matrix](documents/device_status.md) records registration, validation, accepted limitations, and future work.
+`start_zmeter.py` contains no device imports, addresses, serials, or channel lists. A driver must have a reviewed code-side registry entry before the Device Manager can add it. The current [device readiness matrix](documents/device_status.md) records registration, validation, accepted limitations, and future work.
 
 The initial data directory is fixed in code as `data/`, the initial PPT file is `data/log.pptx`, and backup is initially blank. Operators can continue changing the data, PPT, and backup fields in the Main Window for the current session.
 
-Startup is best effort after workbook validation. ZMeter shows broad loading
-stages, skips an enabled device that cannot be constructed, and continues after
-a requested connection fails. The Main Window opens with every successfully
-constructed device and includes a read-only, timestamped System Log. Disabled
-devices appear only in its startup totals; enabled-device results remain
-sanitized. Asynchronous
-Keithley24xx, BBD30X, K10CR1, Four9, Montana2, OptiCool, and TLPM requests may still be completing when it opens;
-use the corresponding device panel for the final result and manual retry.
+The start is best effort: a device that cannot be built is listed with its reason, a failed connect leaves its row for another try, and the main window opens with every built device and a read-only, timestamped System Log.
 
-The device list stays fixed while ZMeter runs: to add or remove a device,
-close ZMeter, edit the workbook and start again. Device panels keep their own
-connect and disconnect controls.
+After Enter ZMeter devices can be added while no scan and no queue runs; removing or renaming one needs a restart. Device panels keep their own connect and disconnect controls.
 
 Before enabling hardware:
 
-1. Edit the workbook only while ZMeter is closed and review every enabled and startup-connect flag.
+1. Start with one real device in the Device Manager; nothing connects until you click Connect.
 2. Confirm the exact instrument model, interface, address, units, limits, and required vendor runtime.
-3. Verify that each enabled device implements coherent connect, scan start/stop, force-stop, disconnect, termination, and close behavior.
-4. Review `scan_range_limits.json` and ensure its device labels match the configured equipment labels.
-5. Keep addresses and serial numbers in the workbook rather than shared core modules.
+3. Verify that each device implements coherent connect, scan start/stop, force-stop, disconnect, termination, and close behavior.
+4. Set the scan ranges of its control channels in **Scan settings…**.
+5. Keep addresses and serial numbers in the device config rather than shared core modules.
 6. Have the user review and execute a controlled bench procedure before relying on the configuration for measurements.
 
 Real-hardware operation and validation must be performed directly by the user. Coding agents may prepare code and an exact proposed procedure, but must never execute commands that discover, connect to, configure, move, source, trigger, write to, reset, disconnect, or otherwise affect laboratory instruments.
@@ -179,11 +166,11 @@ The flat `devices/` package contains integrations or experimental work for sever
 | Positioning/autofocus | `arduino_steppers`, `auto_focus`, `auto_position` |
 
 The [MS integration notes](documents/ms_lab_integration.md) list changes from
-beta.4, optional dependencies, disabled example rows, compatibility and testing.
+beta.4, optional dependencies, compatibility and testing.
 Retired autofocus prototypes are under `archive/legacy-autofocus/`, not parallel
 active devices. This development branch is not itself a published release.
 
-Treat this as a source inventory, not a compatibility or validation matrix. Check the current module, its dependencies, and its lifecycle behavior before selecting it in the workbook.
+Treat this as a source inventory, not a compatibility or validation matrix. Check the current module, its dependencies, and its lifecycle behavior before adding it in the Device Manager.
 
 See [reconstruction status](documents/reconstruction_status.md) for the completed
 structural update and remaining release/commissioning gates, and
@@ -264,10 +251,9 @@ From the standalone installer repository, maintainers can run `python deploy_zme
 ## Project layout
 
 ```text
-start_zmeter.py                 Thin entry point: the Device Manager start, or the old workbook start for --profile <file>.xlsx
-device_config.xlsx              Workbook of the old start; offered for import on a first start
+start_zmeter.py                 Thin entry point: the Device Manager start
 core/                           Scan UI, queue, execution, plotting, routing, and persistence
-core/device_management/         Workbook loading, reviewed registry, manager ownership
+core/device_management/         Reviewed registry, manager ownership
 core/shared_runtime/            Shared VISA/Kinesis ownership and local vendor manifests
 devices/                        Flat package namespace for device integrations
 devices/mockDevice/             Legacy simulated reference device and its tests
@@ -278,7 +264,6 @@ tests/                          Hardware-independent core regression tests
 skills/zmeter-scan-planner/     AI scan-planning skill for Claude or Codex (installed separately)
 skills/zmeter-scan-editor/      Offline scan and queue editor (one HTML file for a browser)
 data/                           Default local measurement output
-scan_range_limits.json          Configured scan-output limits
 zmeter_Sept2026_environment.yml  Deployment Conda environment (exact export; release workflow and installer use it)
 environment-dev.yml             Readable direct dependencies for development and hardware-free tests
 project_structure.md            Authoritative maintained structure documentation

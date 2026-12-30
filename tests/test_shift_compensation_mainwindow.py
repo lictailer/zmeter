@@ -136,7 +136,6 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         base = self.manager.snapshot()
         kept = self.labels[:1]
         snapshot = DeviceSnapshot(
-            profile_name="shift-test",
             records=(),
             equipment={label: base.equipment[label] for label in kept},
             setter_filters={label: base.setter_filters.get(label) for label in kept},

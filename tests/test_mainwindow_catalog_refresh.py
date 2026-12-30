@@ -189,13 +189,11 @@ class _CatalogWindowCase(unittest.TestCase):
         *,
         setter_filters=None,
         getter_filters=None,
-        profile="phase5-test",
     ):
         labels = tuple(equipment)
         setter_filters = setter_filters or {}
         getter_filters = getter_filters or {}
         return DeviceSnapshot(
-            profile_name=profile,
             generation=self.base_device_snapshot.generation,
             records=(),
             equipment=equipment,

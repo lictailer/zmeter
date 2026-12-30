@@ -17,7 +17,6 @@ import start_zmeter
 from core.mainWindow import MainWindow
 from core.device_management import (
     DeviceLifecycleError,
-    DeviceStartupError,
     LifecycleFailure,
     LifecycleReport,
 )
@@ -32,14 +31,6 @@ from tests.device_config_fixture import (
     create_main_window,
     write_test_json_config,
 )
-
-
-class _ArgumentApplication:
-    def __init__(self, argv):
-        self._argv = list(argv)
-
-    def arguments(self):
-        return list(self._argv)
 
 
 class DeviceManagerMainWindowTests(unittest.TestCase):
@@ -200,26 +191,6 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             window.deleteLater()
             self.app.processEvents()
 
-    def test_unknown_launcher_option_is_rejected_before_runtime_creation(self):
-        stderr = StringIO()
-        with (
-            mock.patch.object(
-                start_zmeter.QtWidgets,
-                "QApplication",
-                _ArgumentApplication,
-            ),
-            mock.patch.object(start_zmeter, "RuntimeServices") as runtime_type,
-            redirect_stderr(stderr),
-        ):
-            with self.assertRaises(SystemExit) as caught:
-                start_zmeter.main(
-                    ["--profle", "session.xlsx"]
-                )
-
-        self.assertEqual(caught.exception.code, 2)
-        runtime_type.assert_not_called()
-        self.assertIn("unrecognized arguments", stderr.getvalue())
-
     def test_close_confirmation_no_preserves_session_and_yes_tears_down(self):
         event = SimpleNamespace(
             accepted=False,
@@ -306,13 +277,13 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         self.assertIs(self.window._session_shutdown_report, report)
 
     def test_scan_lifecycle_methods_delegate_to_manager(self):
-        manager = mock.Mock()
+        manager = mock.Mock(shutdown_started=False)
         manager.stop_for_scan.return_value = SimpleNamespace(failures=())
         manager.start_after_scan.return_value = SimpleNamespace(failures=())
         manager.force_stop_all.return_value = SimpleNamespace(failures=())
         target = SimpleNamespace(
             device_manager=manager,
-            equips={},
+            shutting_down=False,
             channels=SimpleNamespace(stop_requested=False),
             _report_lifecycle_failures=lambda _report: None,
             _raise_lifecycle_failures=lambda _report: None,
@@ -329,13 +300,13 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
         self.assertFalse(target.channels.stop_requested)
 
     def test_scan_lifecycle_methods_delegate_selected_devices(self):
-        manager = mock.Mock()
+        manager = mock.Mock(shutdown_started=False)
         manager.stop_for_scan.return_value = SimpleNamespace(failures=())
         manager.start_after_scan.return_value = SimpleNamespace(failures=())
         manager.force_stop_for_scan.return_value = SimpleNamespace(failures=())
         target = SimpleNamespace(
             device_manager=manager,
-            equips={},
+            shutting_down=False,
             channels=SimpleNamespace(stop_requested=False),
             _raise_lifecycle_failures=lambda _report: None,
         )
@@ -492,9 +463,9 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             "monitor still active",
         )
         report = LifecycleReport("stop_for_scan", (failure,))
-        manager = mock.Mock()
+        manager = mock.Mock(shutdown_started=False)
         manager.stop_for_scan.return_value = report
-        lifecycle_target = SimpleNamespace(device_manager=manager, equips={})
+        lifecycle_target = SimpleNamespace(device_manager=manager)
         lifecycle_target._report_lifecycle_failures = lambda _report: None
         lifecycle_target._raise_lifecycle_failures = (
             lambda returned_report: MainWindow._raise_lifecycle_failures(
@@ -545,387 +516,172 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             scan._start_new_scan_log_session = original_log_start
 
 
-class LauncherTeardownTests(unittest.TestCase):
-    @staticmethod
-    def _profile(*, save="profile-save", backup=None):
-        return SimpleNamespace(
-            paths=SimpleNamespace(save=Path(save), backup=backup)
+class LauncherTests(unittest.TestCase):
+    """The launcher's order of construction and shutdown, with every part
+    faked: the Device Manager enters ZMeter as soon as it is shown."""
+
+    def setUp(self):
+        self.events = events = []
+        self.manager = mock.Mock()
+        self.manager.teardown_all.side_effect = lambda: (
+            events.append("manager_teardown") or SimpleNamespace(failures=())
+        )
+        self.manager.force_stop_all.side_effect = lambda: (
+            events.append("manager_force_stop") or SimpleNamespace(failures=())
         )
 
-    def test_launch_options_select_default_or_explicit_repository_relative_workbook(self):
-        options = start_zmeter._parse_launch_options([])
-        self.assertIsNone(options.profile)  # the Device Manager start (phase 2 PR 8)
+    def launch(self, *, load=None, construct=None, run=None, shutdown=None):
+        """``start_zmeter.main([])``; each argument is called at its step and
+        may raise."""
+        events = self.events
 
-        options = start_zmeter._parse_launch_options(
-            [
-                "--profile",
-                "session.xlsx",
-            ]
-        )
-        self.assertEqual(
-            options.profile,
-            Path("session.xlsx"),
-        )
+        class FakeApplication:
+            def __init__(self, argv):
+                self.argv = list(argv)
 
-        with redirect_stderr(StringIO()):
-            with self.assertRaises(SystemExit):
-                start_zmeter._parse_launch_options(
-                    ["--profle", "session.xlsx"]
-                )
+            def arguments(self):
+                return self.argv
 
-    def test_invalid_selected_workbook_is_visible_and_never_falls_back(self):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-                events.append("app")
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        with tempfile.TemporaryDirectory() as directory:
-            selected_path = Path(directory) / "missing.xlsx"
-            stderr = StringIO()
-            with (
-                mock.patch.object(
-                    start_zmeter.QtWidgets,
-                    "QApplication",
-                    FakeApplication,
-                ),
-                mock.patch.object(
-                    start_zmeter,
-                    "RuntimeServices",
-                    FakeRuntimeServices,
-                ),
-                mock.patch.object(start_zmeter, "DeviceManager") as manager_type,
-                mock.patch.object(start_zmeter, "MainWindow") as main_window,
-                mock.patch.object(
-                    start_zmeter.QtWidgets.QMessageBox,
-                    "critical",
-                ) as critical,
-                redirect_stderr(stderr),
-            ):
-                result = start_zmeter.main(
-                    ["--profile", str(selected_path)]
-                )
-
-        self.assertEqual(result, 2)
-        self.assertEqual(events, ["app", "runtime_shutdown"])
-        manager_type.assert_not_called()
-        main_window.assert_not_called()
-        message = stderr.getvalue()
-        self.assertIn("Invalid ZMeter profile", message)
-        self.assertIn(str(selected_path), message)
-        critical.assert_called_once_with(
-            None,
-            "Invalid ZMeter Configuration",
-            message.strip(),
-        )
-
-    def _run_launcher_failure(self, *, window_construction_fails):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-                events.append("app")
+            def quit(self):
+                pass
 
             def exec(self):
-                events.append("exec")
-                raise RuntimeError("event loop failed")
+                if run is not None:
+                    run()
+                return 0
 
         class FakeRuntimeServices:
             def shutdown(self):
                 events.append("runtime_shutdown")
                 return {}
 
-        manager = mock.Mock()
-        manager.teardown_all.side_effect = lambda: events.append(
-            "manager_teardown"
-        ) or SimpleNamespace(failures=())
-        manager.force_stop_all.side_effect = lambda: events.append(
-            "manager_force_stop"
-        ) or SimpleNamespace(failures=())
-        profile = self._profile()
+        class FakeSignal:
+            def connect(self, callback):
+                self.emit = callback
 
-        class FakeWindow:
+        class FakeManagerWindow:
+            def __init__(self):
+                self.entered = FakeSignal()
+                self.quit_requested = FakeSignal()
+
+            def showMaximized(self):
+                self.entered.emit()
+
+            def isVisible(self):
+                return True
+
+        class FakeStart:
+            has_working_file = True
+            session = object()
+
+            def __init__(self, _services, *, working_path, **_options):
+                self.manager = manager
+                self.working_path = working_path
+
+            def read_working_file(self):
+                return "config"
+
+            def load(self, _config, *, progress):
+                if load is not None:
+                    load()
+
+            def create_window(self):
+                return FakeManagerWindow()
+
+            def stop_watching(self):
+                pass
+
+            def close_window(self):
+                pass
+
+        class FakeMainWindow:
             def __init__(self, **kwargs):
-                if window_construction_fails:
-                    raise RuntimeError("window construction failed")
-                events.append(
-                    (
-                        "window_paths",
-                        kwargs["save_path"],
-                        kwargs["backup_main_path"],
-                    )
-                )
+                if construct is not None:
+                    construct()
+                events.append(("save_path", kwargs["save_path"]))
 
             def show(self):
-                events.append("show")
+                pass
 
             def setWindowTitle(self, title):
                 events.append(("title", title))
 
-            def shutdown_session(self):
+            def shutdown_session(self, **_kwargs):
                 events.append("window_shutdown")
+                if shutdown is not None:
+                    shutdown()
 
+        manager = self.manager
         with (
             mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
+            mock.patch.object(start_zmeter, "StartupWindow", mock.Mock()),
             mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(
-                start_zmeter,
-                "create_profile_session",
-                return_value=(profile, manager),
+            mock.patch(
+                "core.device_management.device_manager_start.DeviceManagerStart", FakeStart
             ),
-            mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
+            mock.patch.object(start_zmeter, "MainWindow", FakeMainWindow),
         ):
-            with self.assertRaises(RuntimeError):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
+            return start_zmeter.main([])
 
-        return events
+    @staticmethod
+    def failing(error):
+        def fail():
+            raise error
+
+        return fail
+
+    def test_a_misspelled_option_is_refused(self):
+        self.assertIsNone(start_zmeter._parse_launch_options([]).profile)
+        self.assertEqual(
+            start_zmeter._parse_launch_options(["--profile", "lab.json"]).profile, Path("lab.json")
+        )
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            start_zmeter._parse_launch_options(["--profle", "lab.json"])
+
+    def test_a_normal_run_shuts_down_window_then_devices_then_runtimes(self):
+        self.assertEqual(self.launch(), 0)
+        self.assertEqual(self.events, [
+            ("save_path", str(start_zmeter.REPOSITORY_ROOT / "data")),
+            ("title", "Main Window"),
+            "window_shutdown",
+            "manager_teardown",
+            "runtime_shutdown",
+        ])
 
     def test_event_loop_failure_quiesces_window_before_manager_and_runtime(self):
-        events = self._run_launcher_failure(window_construction_fails=False)
-
-        self.assertIn(("window_paths", "profile-save", None), events)
-        self.assertIn(("title", "Main Window"), events)
-        self.assertLess(events.index("window_shutdown"), events.index("manager_teardown"))
-        self.assertLess(events.index("manager_teardown"), events.index("runtime_shutdown"))
+        with self.assertRaisesRegex(RuntimeError, "event loop failed"):
+            self.launch(run=self.failing(RuntimeError("event loop failed")))
+        self.assertEqual(self.events[-3:], ["window_shutdown", "manager_teardown", "runtime_shutdown"])
 
     def test_window_construction_failure_still_releases_manager_then_runtime(self):
-        events = self._run_launcher_failure(window_construction_fails=True)
+        with self.assertRaisesRegex(RuntimeError, "window construction failed"):
+            self.launch(construct=self.failing(RuntimeError("window construction failed")))
+        self.assertEqual(self.events, ["manager_teardown", "runtime_shutdown"])
 
-        self.assertNotIn("window_shutdown", events)
-        self.assertLess(events.index("manager_teardown"), events.index("runtime_shutdown"))
+    def test_device_load_failure_still_releases_manager_then_runtime(self):
+        with self.assertRaisesRegex(RuntimeError, "load failed"):
+            self.launch(load=self.failing(RuntimeError("load failed")))
+        self.assertEqual(self.events, ["manager_teardown", "runtime_shutdown"])
 
     def test_unquiesced_event_loop_exit_skips_manager_and_runtime_teardown(self):
-        events = []
+        with self.assertRaises(ScanListShutdownTimeoutError):
+            self.launch(shutdown=self.failing(ScanListShutdownTimeoutError(1, ("scan thread",))))
+        self.assertEqual(self.events[2:], ["window_shutdown", "manager_force_stop", "window_shutdown"])
 
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-
-            def exec(self):
-                return 0
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        manager = mock.Mock()
-        manager.teardown_all.side_effect = lambda: events.append(
-            "manager_teardown"
-        ) or SimpleNamespace(failures=())
-        manager.force_stop_all.side_effect = lambda: events.append(
-            "manager_force_stop"
-        ) or SimpleNamespace(failures=())
-
-        class FakeWindow:
-            def __init__(self, **_kwargs):
-                pass
-
-            def show(self):
-                pass
-
-            def setWindowTitle(self, _title):
-                pass
-
-            def shutdown_session(self, **_kwargs):
-                events.append("window_shutdown_timeout")
-                raise ScanListShutdownTimeoutError(1, ("scan thread",))
-
-        with (
-            mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
-            mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(
-                start_zmeter,
-                "create_profile_session",
-                return_value=(self._profile(), manager),
-            ),
-            mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
-        ):
-            with self.assertRaises(ScanListShutdownTimeoutError):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
-
-        self.assertEqual(
-            events,
-            [
-                "window_shutdown_timeout",
-                "manager_force_stop",
-                "window_shutdown_timeout",
-            ],
+    def test_a_failed_device_teardown_keeps_the_runtimes_alive(self):
+        failure = LifecycleFailure("device", "termination", "RuntimeError", "still active")
+        self.manager.teardown_all.side_effect = lambda: (
+            self.events.append("manager_teardown") or LifecycleReport("teardown_all", (failure,))
         )
-
-    def test_manager_load_failure_still_releases_shared_runtimes(self):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        def fail_load(_services, _profile_path, **_kwargs):
-            events.append("manager_load_failed")
-            raise RuntimeError("profile load failed")
-
-        with (
-            mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
-            mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(start_zmeter, "create_profile_session", fail_load),
-            mock.patch.object(start_zmeter, "MainWindow") as main_window,
-        ):
-            with self.assertRaisesRegex(RuntimeError, "profile load failed"):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
-
-        main_window.assert_not_called()
-        self.assertEqual(events, ["manager_load_failed", "runtime_shutdown"])
-
-    def test_window_construction_teardown_failure_keeps_runtime_alive(self):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        failure = LifecycleFailure(
-            "device",
-            "termination",
-            "RuntimeError",
-            "still active",
-        )
-        manager = mock.Mock()
-        manager.teardown_all.side_effect = lambda: events.append(
-            "manager_teardown"
-        ) or LifecycleReport("teardown_all", (failure,))
-
-        class FailingWindow:
-            def __init__(self, **_kwargs):
-                raise RuntimeError("window construction failed")
-
-        with (
-            mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
-            mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(
-                start_zmeter,
-                "create_profile_session",
-                return_value=(self._profile(), manager),
-            ),
-            mock.patch.object(start_zmeter, "MainWindow", FailingWindow),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "window construction failed"):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
-
-        self.assertEqual(events, ["manager_teardown"])
-
-    def test_startup_rollback_failure_keeps_runtime_alive(self):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        primary = LifecycleFailure(
-            "device",
-            "connection",
-            "RuntimeError",
-            "connect failed",
-        )
-        cleanup = LifecycleFailure(
-            "device",
-            "termination",
-            "RuntimeError",
-            "cleanup failed",
-        )
-        startup_error = DeviceStartupError(
-            primary,
-            LifecycleReport("startup_rollback", (cleanup,)),
-        )
-
-        with (
-            mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
-            mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(
-                start_zmeter,
-                "create_profile_session",
-                side_effect=startup_error,
-            ),
-            mock.patch.object(start_zmeter, "MainWindow") as main_window,
-        ):
-            with self.assertRaises(DeviceStartupError):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
-
-        main_window.assert_not_called()
-        self.assertEqual(events, [])
+        with redirect_stderr(StringIO()) as stderr, self.assertRaisesRegex(RuntimeError, "construction"):
+            self.launch(construct=self.failing(RuntimeError("window construction failed")))
+        self.assertEqual(self.events, ["manager_teardown"])
+        self.assertIn("Device shutdown warning", stderr.getvalue())
 
     def test_unexpected_window_shutdown_error_is_not_swallowed(self):
-        events = []
-
-        class FakeApplication(_ArgumentApplication):
-            def __init__(self, _argv):
-                super().__init__(_argv)
-
-            def exec(self):
-                return 0
-
-        class FakeRuntimeServices:
-            def shutdown(self):
-                events.append("runtime_shutdown")
-                return {}
-
-        manager = mock.Mock()
-        manager.teardown_all.side_effect = lambda: events.append(
-            "manager_teardown"
-        ) or SimpleNamespace(failures=())
-        manager.force_stop_all.side_effect = lambda: events.append(
-            "manager_force_stop"
-        ) or SimpleNamespace(failures=())
-
-        class FakeWindow:
-            def __init__(self, **_kwargs):
-                pass
-
-            def show(self):
-                pass
-
-            def setWindowTitle(self, _title):
-                pass
-
-            def shutdown_session(self):
-                events.append("unexpected_shutdown_error")
-                raise ValueError("auxiliary close failed")
-
-        with (
-            mock.patch.object(start_zmeter.QtWidgets, "QApplication", FakeApplication),
-            mock.patch.object(start_zmeter, "RuntimeServices", FakeRuntimeServices),
-            mock.patch.object(
-                start_zmeter,
-                "create_profile_session",
-                return_value=(self._profile(), manager),
-            ),
-            mock.patch.object(start_zmeter, "MainWindow", FakeWindow),
-        ):
-            with self.assertRaisesRegex(ValueError, "auxiliary close failed"):
-                start_zmeter.main(["--profile", "device_config.xlsx"])
-
-        self.assertEqual(events, ["unexpected_shutdown_error"])
+        with self.assertRaisesRegex(ValueError, "auxiliary close failed"):
+            self.launch(shutdown=self.failing(ValueError("auxiliary close failed")))
+        self.assertEqual(self.events[2:], ["window_shutdown"])
 
 
 if __name__ == "__main__":

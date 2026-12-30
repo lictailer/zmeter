@@ -290,9 +290,7 @@ compensated targets are only in the end report.
 (`zcore/channels/session_channels.py`), built after Enter ZMeter. It holds the
 `ChannelService`, the `SafetyGate`, the artificial channel pair, Shift
 Compensation, the scan ranges and the channel catalog
-(`zcore/channels/catalog.py`, one immutable snapshot). The old workbook start
-has no Session, so the main window makes its own `SessionChannels` for it until
-phase 2 call 5. What it needs from the devices (their channels, the call guard
+(`zcore/channels/catalog.py`, one immutable snapshot). What it needs from the devices (their channels, the call guard
 of the device manager) comes through the `ChannelHost` interface, implemented
 in `core/device_management/channel_host.py`.
 

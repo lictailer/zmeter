@@ -46,7 +46,14 @@ SCHEMA_VERSION = 1
 CONFIG_PATH = Path("config") / "device_config.json"
 EXAMPLE_CONFIG_PATH = Path("config") / "device_config.example.json"
 
-# Names read from a file keep the workbook's rule, so imported names such as
+# What the start and the Device Manager say about an old Excel device list.
+WORKBOOK_GONE = (
+    "ZMeter no longer reads Excel device lists. To convert device_config.xlsx, start the "
+    "last version that imports it (release/beta at commit 42c31a6) once and copy its "
+    "config/device_config.json into this ZMeter folder."
+)
+
+# Names read from a file keep the old workbook's rule, so imported names such as
 # ``nidaq`` or ``ni6423`` stay valid. New or renamed devices use the stricter
 # rule.
 LOADED_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")

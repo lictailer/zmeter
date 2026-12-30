@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Channels ticked 'Use in scans' when a device of this driver is added in the Device Manager. A driver that is not listed starts with every channel ticked. Seeded from the scan set/get columns of device_config.xlsx (phase 2 PR 7). ZMeter reads this file and never writes it.",
+  "about": "Channels ticked 'Use in scans' when a device of this driver is added in the Device Manager. A driver that is not listed starts with every channel ticked. ZMeter reads this file and never writes it.",
   "drivers": {
     "ni6423": {"control": ["AO0", "AO1"], "readout": ["AI9", "AI12", "counter0"]},
     "attodry": {"control": ["T", "T_stable", "B", "B_stable"], "readout": ["T", "B"]},

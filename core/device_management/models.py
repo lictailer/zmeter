@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -71,9 +70,6 @@ class DriverConfigSpec:
 
     driver_id: str
     connection_fields: Mapping[str, ConnectionFieldSpec]
-    available: bool = True
-    unavailable_reason: str = ""
-    supports_startup_connection: bool = True
     aliases: tuple[str, ...] = ()
     address_kind: str = ""
     address_hint: str = ""
@@ -112,12 +108,6 @@ class DriverConfigSpec:
 
 
 @dataclass(frozen=True, slots=True)
-class ProfilePaths:
-    save: Path
-    backup: Path | None
-
-
-@dataclass(frozen=True, slots=True)
 class ChannelFilters:
     setters: tuple[str, ...] | None
     getters: tuple[str, ...] | None
@@ -152,8 +142,6 @@ class ChannelFilters:
 class DeviceConfig:
     id: str
     driver: str
-    enabled: bool
-    connect_on_start: bool
     connection: Mapping[str, object]
     scan_channels: ChannelFilters
 
@@ -163,13 +151,3 @@ class DeviceConfig:
         if not isinstance(self.scan_channels, ChannelFilters):
             raise TypeError("device scan_channels must be ChannelFilters")
         object.__setattr__(self, "connection", _immutable_mapping(self.connection))
-
-
-@dataclass(frozen=True, slots=True)
-class ProfileConfig:
-    schema_version: int
-    profile: str
-    paths: ProfilePaths
-    devices: tuple[DeviceConfig, ...]
-    source_path: Path
-    repository_root: Path
