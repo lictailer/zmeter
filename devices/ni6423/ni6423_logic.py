@@ -83,9 +83,18 @@ class NI6423Logic(QtCore.QThread):
         self.target_AO: Dict[str, float] = {
             channel: 0.0 for channel in self.AO_CHANNELS
         }
-        self.ao_feedback_cache: Dict[str, Optional[float]] = {
-            channel: None for channel in self.AO_CHANNELS
-        }
+        self._forget_ao_values()
+
+    def _forget_ao_values(self) -> None:
+        """Nothing is known yet about the outputs of this connection."""
+        self.written_AO: Dict[str, Optional[float]] = dict.fromkeys(self.AO_CHANNELS)
+        self.ao_feedback_cache: Dict[str, Optional[float]] = dict.fromkeys(self.AO_CHANNELS)
+
+    def present_ao(self, ao_channel: str) -> Optional[float]:
+        """The value last written since the connect, else the last feedback
+        reading, else None."""
+        written = self.written_AO[ao_channel]
+        return self.ao_feedback_cache[ao_channel] if written is None else written
 
     # ------------------------ lifecycle -------------------------
     def initialize(self, dev_name: str) -> None:
@@ -93,6 +102,7 @@ class NI6423Logic(QtCore.QThread):
             if self.is_initialized:
                 self.close()
 
+            self._forget_ao_values()
             self.dev_name = dev_name
             self.daq = NI6423Hardware(device_name=dev_name)
             try:
@@ -256,6 +266,7 @@ class NI6423Logic(QtCore.QThread):
                 daq = self._require_daq()
                 daq.write_analog_output(ao_channel, float(value))
                 self.target_AO[ao_channel] = float(value)
+                self.written_AO[ao_channel] = float(value)
         except Exception as exc:
             self.sig_error.emit(f"AO write failed ({ao_channel}): {exc}")
             raise

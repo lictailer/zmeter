@@ -14,6 +14,7 @@ from PyQt6 import QtCore
 
 from zcore.saved_settings import SavedSettings
 
+from ..shared_runtime.job_thread import JobThread
 from .models import ChannelFilters, DeviceConfig
 from .registry import DriverAdapter, DriverRegistry
 
@@ -429,23 +430,6 @@ class _WorkerEnvelope:
     payload: object
 
 
-class _LifecycleWorker(QtCore.QObject):
-    finished = QtCore.pyqtSignal(object)
-
-    def __init__(self, operation_id: int, callback: Callable[[], object]) -> None:
-        super().__init__()
-        self._operation_id = operation_id
-        self._callback = callback
-
-    @QtCore.pyqtSlot()
-    def run(self) -> None:
-        try:
-            payload = self._callback()
-        except Exception as exc:
-            payload = exc
-        self.finished.emit(_WorkerEnvelope(self._operation_id, payload))
-
-
 BlockersHook = Callable[[], Iterable[str]]
 SealHook = Callable[[DeviceOperation], None]
 UnsealHook = Callable[[DeviceOperationResult], None]
@@ -503,8 +487,7 @@ class DeviceManager(QtCore.QObject):
         self._next_activity_id = 1
         self._next_record_order = 1
         self._next_worker_id = 1
-        self._worker_threads: dict[int, tuple[QtCore.QThread, _LifecycleWorker]] = {}
-        self._worker_results: dict[int, _WorkerEnvelope] = {}
+        self._worker_threads: dict[int, tuple[JobThread, int]] = {}  # with the operation id
         self._sig_worker_thread_stopped.connect(
             self._worker_thread_finished,
             QtCore.Qt.ConnectionType.QueuedConnection,
@@ -618,6 +601,11 @@ class DeviceManager(QtCore.QObject):
     def rename_saved_settings(self, device_id: str, new_id: str) -> None:
         """The saved panel settings follow a renamed device."""
         self._saved_settings.rename(("devices",), device_id, new_id)
+
+    def forget_saved_settings(self, device_id: str) -> None:
+        """A new device starts with the defaults, not with the panel settings
+        (a compliance, a ramp rate) of a removed one that had its name."""
+        self._saved_settings.forget("devices", device_id)
 
     def terminate_device(self, device_id: str, *, undo_build: bool = False) -> LifecycleReport:
         """Force stop, stop, terminate and close one device and forget it.
@@ -1295,41 +1283,22 @@ class DeviceManager(QtCore.QObject):
         self._require_owner_thread("dispatch lifecycle worker")
         worker_id = self._next_worker_id
         self._next_worker_id += 1
-        thread: QtCore.QThread | None = None
-        worker: _LifecycleWorker | None = None
+        thread: JobThread | None = None
         cleanup_errors: list[Exception] = []
         try:
-            thread = QtCore.QThread(self)
-            worker = _LifecycleWorker(operation.operation_id, callback)
-            worker.moveToThread(thread)
-            thread.started.connect(worker.run)
-            worker.finished.connect(
-                lambda envelope, worker_id=worker_id: self._capture_worker_result(
-                    worker_id,
-                    envelope,
-                ),
-                QtCore.Qt.ConnectionType.DirectConnection,
-            )
-            worker.finished.connect(
-                thread.quit,
-                QtCore.Qt.ConnectionType.DirectConnection,
-            )
-            worker.finished.connect(worker.deleteLater)
+            thread = JobThread(callback, self)
             thread.finished.connect(
                 lambda worker_id=worker_id: self._sig_worker_thread_stopped.emit(
                     worker_id
                 )
             )
-            self._worker_threads[worker_id] = (thread, worker)
+            self._worker_threads[worker_id] = (thread, operation.operation_id)
             thread.start()
         except Exception as exc:
             self._worker_threads.pop(worker_id, None)
-            self._worker_results.pop(worker_id, None)
-            for candidate in (worker, thread):
-                if candidate is None:
-                    continue
+            if thread is not None:
                 try:
-                    candidate.deleteLater()
+                    thread.deleteLater()
                 except Exception as cleanup_error:
                     cleanup_errors.append(cleanup_error)
             envelope = _WorkerEnvelope(operation.operation_id, exc)
@@ -1342,30 +1311,19 @@ class DeviceManager(QtCore.QObject):
             # failure synchronously cannot run a slow driver callback on the UI.
             self._on_worker_finished(envelope)
 
-    def _capture_worker_result(self, worker_id: int, envelope: object) -> None:
-        if not isinstance(envelope, _WorkerEnvelope):
-            return
-        with self._lock:
-            self._worker_results[worker_id] = envelope
-
     @QtCore.pyqtSlot(int)
     def _worker_thread_finished(self, worker_id: int) -> None:
         pair = self._worker_threads.pop(worker_id, None)
-        with self._lock:
-            envelope = self._worker_results.pop(worker_id, None)
-        cleanup_errors: list[Exception] = []
-        if pair is not None:
-            try:
-                pair[0].deleteLater()
-            except Exception as exc:
-                cleanup_errors.append(exc)
-        if envelope is not None:
-            if cleanup_errors:
-                envelope = self._append_worker_cleanup_failures(
-                    envelope,
-                    cleanup_errors,
-                )
-            self._on_worker_finished(envelope)
+        if pair is None:
+            return
+        thread, operation_id = pair
+        payload = thread.value if thread.error is None else thread.error
+        envelope = _WorkerEnvelope(operation_id, payload)
+        try:
+            thread.deleteLater()
+        except Exception as exc:
+            envelope = self._append_worker_cleanup_failures(envelope, [exc])
+        self._on_worker_finished(envelope)
 
     def _append_worker_cleanup_failures(
         self,

@@ -164,14 +164,12 @@ class NIDAQ(QtWidgets.QWidget):
             self.step_doubleSpinBox,
             self.step_doubleSpinBox_2,
         ]
-        if fun == "m":
-            self.logic.assign_AO_target(
-                ch, self.logic.target_AO[ch] - plus_minus_box[i].value()
-            )
-        elif fun == "p":
-            self.logic.assign_AO_target(
-                ch, self.logic.target_AO[ch] + plus_minus_box[i].value()
-            )
+        present = self.logic.present_AO(ch)
+        if present is None:
+            print(f"NIDAQ: the present value of {ch} is not known; use Set")
+            return False
+        step = plus_minus_box[i].value()
+        self.logic.assign_AO_target(ch, present + step if fun == "p" else present - step)
 
         self.logic.job = "write_AO"
         self.logic.start()

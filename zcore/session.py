@@ -186,6 +186,9 @@ class SessionHost(Protocol):
     def rename_saved_settings(self, name: str, new_name: str) -> None:
         """The saved panel settings of ``name`` now belong to ``new_name``."""
 
+    def forget_saved_settings(self, name: str) -> None:
+        """Drop the saved panel settings that a removed device ``name`` left."""
+
     def update_scan_channels(self, entry: DeviceEntry) -> None:
         """The entry's "Use in scans" ticks changed. The device is not
         rebuilt; its connection stays."""
@@ -364,6 +367,7 @@ class Session:
                     scan_channels=self._channel_defaults.get(driver),
                 )
             )
+            self.host.forget_saved_settings(name)
             self._items.append(item)
             self._build(item)
             if self._channels is not None:

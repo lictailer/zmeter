@@ -322,6 +322,8 @@ def keithley24xx_registration() -> DriverRegistration:
         ),
         startup_connect=_keithley_startup_connect,
         disconnect=_terminate_keithley24xx,
+        start_scan=lambda instance: _call(instance, "start_scan"),
+        stop_scan=lambda instance: _call(instance, "stop_scan"),
         force_stop=lambda instance: _call(instance, "force_stop"),
         terminate=_terminate_keithley24xx,
         is_connected=lambda instance: bool(instance.is_connected),

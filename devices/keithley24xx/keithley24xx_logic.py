@@ -48,7 +48,12 @@ class Keithley24xxLogic(QtCore.QThread):
     def initialize(self, addr):
         self.force_stop = False
         self.k24xxHardware.initialize(addr)
-        self.sour_func_to_volt()
+        if self.k24xxHardware.is_sourcing_voltage():
+            # Selecting the function switches the output off and on.
+            self.k24xxHardware.send_compliance()
+            self.sour = 'volt'
+        else:
+            self.sour_func_to_volt()
         self.sens_func_to_curr()
         try:
             self.refresh_measurement_nplc()
@@ -169,12 +174,15 @@ class Keithley24xxLogic(QtCore.QThread):
         self._ramp_active = True
         try:
             change_back_to_curr = (self.sens == 'curr')
-            # Attempt to read the present voltage level; default to 0 V on failure
             try:
                 start_v = self.get_voltage()
-            except ValueError:
-                print("Initial voltage read failed - defaulting to 0 V for ramp start.")
-                start_v = 0.0
+            except ValueError as exc:
+                if change_back_to_curr:
+                    self.sens_func_to_curr()
+                # A ramp from an assumed 0 V would start with a jump.
+                raise RuntimeError(
+                    "the present voltage could not be read; the output was not changed"
+                ) from exc
             # Nothing to do if we are already (very) close to the target voltage
             if np.isclose(start_v, val, atol=1e-9):
                 if change_back_to_curr:
@@ -249,7 +257,12 @@ class Keithley24xxLogic(QtCore.QThread):
     def run(self):
         if self.do_volt:
             # Source voltage then automatically read current
-            self.ramp_voltage_to(self.next_pos)
+            try:
+                self.ramp_voltage_to(self.next_pos)
+            except RuntimeError as exc:
+                self.sig_error.emit(f"Could not set {self.next_pos:g} V: {exc}")
+                self.reset_flags()
+                return
             self.sig_panel_job.emit("set_voltage", f"{self.next_pos:g} V")
             try:
                 self.get_current()  # emits signal for UI

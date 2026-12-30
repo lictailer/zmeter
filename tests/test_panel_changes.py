@@ -166,6 +166,17 @@ class PanelDuringScanTests(unittest.TestCase):
         self.expect(f"AO0 changed to {0.5 + step:.6g} V")
         self.assertAlmostEqual(daq.write_single_AO_task.call_args.args[1], 0.5 + step)
         self.assertFalse(panel.read_all_AO())
+        # An output not written since the connect: + starts from its reading,
+        # not from 0 V. Without a reading nothing is written.
+        panel.step_doubleSpinBox_2.setValue(0.1)
+        step = panel.step_doubleSpinBox_2.value()
+        logic.target_AO["AO1"] = None
+        written = daq.write_single_AO_task.call_count
+        self.assertFalse(panel.when_pm_button_clicked(1, "p"))
+        self.assertEqual(daq.write_single_AO_task.call_count, written)
+        logic.readback_AO["AO1"] = 3.0
+        self.assertTrue(panel.when_pm_button_clicked(1, "m"))
+        self.expect(f"AO1 changed to {3.0 - step:.6g} V")
         logic.is_initialized = False
 
     def test_ni6423_outputs(self):
@@ -173,15 +184,26 @@ class PanelDuringScanTests(unittest.TestCase):
         logic = panel.logic
         logic.daq = mock.Mock()
         logic.is_initialized = True
-        with mock.patch.object(logic, "write_ao_channel") as write:
-            panel.stop_scan()
-            logic.target_AO["AO0"] = 0.5  # written by the scan
-            panel.ao_feedback_values["AO0"] = -3.0  # read before the scan
-            panel.ao_step_spinboxes[0].setValue(0.1)
-            step = panel.ao_step_spinboxes[0].value()
-            panel.when_pm_button_clicked(0, "p")
-            self.expect(f"AO0 changed to {0.5 + step:.6g} V")
-        self.assertEqual(write.call_args.args[0], "AO0")
+        panel.stop_scan()
+        logic.write_ao_channel("AO0", 0.5)  # the scan
+        panel.ao_feedback_values["AO0"] = -3.0  # read before the scan
+        panel.ao_step_spinboxes[0].setValue(0.1)
+        step = panel.ao_step_spinboxes[0].value()
+        panel.when_pm_button_clicked(0, "p")
+        self.expect(f"AO0 changed to {0.5 + step:.6g} V")
+        # An output not written since the connect: + starts from its reading,
+        # not from 0 V. Without a reading nothing is written.
+        write = logic.daq.write_analog_output
+        written = write.call_count
+        self.assertFalse(panel.when_pm_button_clicked(1, "p"))
+        self.assertEqual(write.call_count, written)
+        self.assertIn("AO1 is not known", panel.status_label.text())
+        logic.ao_feedback_cache["AO1"] = 3.0
+        panel.ao_step_spinboxes[1].setValue(0.1)
+        step = panel.ao_step_spinboxes[1].value()
+        self.changes.clear()
+        self.assertTrue(panel.when_pm_button_clicked(1, "p"))
+        self.expect(f"AO1 changed to {3.0 + step:.6g} V")
         logic.is_initialized = False
         logic.daq = None
 

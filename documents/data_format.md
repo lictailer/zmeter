@@ -22,7 +22,7 @@ The top-level fields are:
 | `shift_compensation` | Output files (since the Shift Compensation feature): the Shift Compensation record written at scan start; see below. Not part of the scan settings |
 | `artificial_channels` | Output files, `autosave.json` and the manual **Save** (since phase 2 U4), and only when the scan uses an artificial channel: a list with one object per artificial channel, taken at scan start. Each has `name`, `type`, `original_channels`, `readbacks` and `original_channel_limits`. Type `linear` adds `artificial_channels` (the scan channel names), `coordinate_pairs` (three original/artificial point pairs), `artificial_channel_limits` and `equations`. Type `polar` (since phase 2 U5) adds `channels` (the scan channel name of `along`, `across`, `angle`, `center_x`, `center_y`), `angle` (degrees) and `formula`. Both types have `ramp` (since phase 2 U9, `x` and `y`: false: the target is written at once, without small steps) and `center` (since phase 2 U8 also the linear one): the output values of the point (0, 0) at scan start, which the `coordinate_pairs` and `equations` of a linear channel contain already. In a scan file only, `centers_used` lists every center a move of the scan used, in order, as `x`, `y` and the time `since` it was used; when an autoposition run moved the center during the scan, use it to calculate the outputs of a point. Lengths and centers are in the units of the outputs. The same object without `name` is a config file of the Artificial Channel window; files without `type` or `readbacks` are older and load as `linear` with the default readbacks. A loaded file that is saved again without a run keeps its record; a new run replaces it, and scan setting files and saved queues leave it out |
 
-Each level stores ordered `setters`, `setting_method`, ordered `getters`, `setting_array`, `settle_time`, `start_wait_time`, `manual_set_before`, and `manual_set_after`. A fixed level (one axis of an array getter) also stores `fixed_axis: {"channel", "axis", "name", "units"}`; its setter is `none` and its destinations are the axis values (for example wavelengths in nm). Each setter stores its full scan channel, explicit/linear selection, both setting descriptions, and selected destinations. See [scan_engine.md](scan_engine.md) for execution semantics.
+Each level stores ordered `setters`, `setting_method`, ordered `getters`, `setting_array`, `settle_time`, `start_wait_time`, `manual_set_before`, and `manual_set_after`. A fixed level (one axis of an array getter) also stores `fixed_axis: {"channel", "axis", "name", "units"}`; its setter is `none` and its destinations are the axis values (for example wavelengths in nm). Each setter stores its full scan channel, explicit/linear selection, both setting descriptions, and selected destinations. (In files written before the fixes of the phase 2 review the `destinations` of a linear setter can be those of an earlier sweep, by default -0.5 to 0.5; use `linear_setting.destinations` or the level's `setting_array`, which are right in every file.) See [scan_engine.md](scan_engine.md) for execution semantics.
 
 Plot entries use string indices:
 
@@ -141,7 +141,7 @@ The normal base name is:
 <four-digit-serial>_<scan-name>
 ```
 
-The serial initializes to one greater than the largest filename in the save directory matching `^\d{4}_`. A run chooses one unique base shared by JSON and PPT titles. If `<base>.json` exists, `_1`, `_2`, ... is appended. JSON save performs a second existence check before writing and also chooses a numeric suffix; it does not intentionally overwrite a normal measurement file.
+The serial initializes to one greater than the largest filename in the save directory matching `^\d{4}_`. A run chooses one unique base shared by JSON and PPT titles. If `<base>.json` exists, `_1`, `_2`, ... is appended. Making the file is the check whether the name is free, so two scans that end at the same time get two files, and no measurement file is overwritten.
 
 Changing filename rules requires explicit review of operator workflow, backup organization, serial scanning, and external consumers.
 
@@ -223,12 +223,12 @@ Treat autosave as a recovery snapshot, not proof that final PPT/JSON finalizatio
 
 ## PowerPoint log
 
-Normal finalization calls the primary PPT path before JSON save. The configured PPT file defaults to `data/log.pptx`. The primary export adds:
+Normal finalization writes the data JSON first, then the primary PPT path. The configured PPT file defaults to `data/log.pptx`. The primary export adds:
 
 1. one overview slide containing the scan settings tab and main-window capture, title, timestamp, and comments;
 2. one slide for each non-empty plot tab, containing a tab capture and timestamp.
 
-The title uses the shared unique JSON base. Export relies on the Qt GUI and desktop PowerPoint through `core/append_to_ppt.py`/Windows COM. A PPT failure is logged; finalization then proceeds to JSON save. Do not infer one output's success from the other.
+The title uses the shared unique JSON base. Export relies on the Qt GUI and desktop PowerPoint through `core/append_to_ppt.py`/Windows COM. A PPT failure is logged; the data JSON is already written then. Do not infer one output's success from the other.
 
 ## Backup behavior
 

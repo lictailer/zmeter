@@ -87,6 +87,9 @@ class AttoDryLogic(QtCore.QThread):
 
     def set_T_stable(self, target_k: float) -> float:
         settings = self.temperature_stability
+        # A stop that came while nothing waited, or that ended an earlier
+        # wait of this scan, is not for this one.
+        self._stop_requested.clear()
         target = self.set_T(target_k)
         return self._wait_for_stability(
             quantity="temperature",
@@ -158,6 +161,9 @@ class AttoDryLogic(QtCore.QThread):
 
     def set_B_stable(self, target_t: float) -> float:
         settings = self.field_stability
+        # A stop that came while nothing waited, or that ended an earlier
+        # wait of this scan, is not for this one.
+        self._stop_requested.clear()
         target = self.set_B(target_t)
         return self._wait_for_stability(
             quantity="field",

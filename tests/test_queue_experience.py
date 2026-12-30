@@ -688,11 +688,11 @@ class RealScansRunByTheQueueTests(unittest.TestCase):
         real_write = scan_module._write_json_payload
         calls = []
 
-        def failing_first_write(path, payload):
+        def failing_first_write(path, payload, **options):
             calls.append(path)
             if len(calls) == 1:
                 raise OSError("disk full")  # the first scan's data file
-            return real_write(path, payload)  # recovery file, second scan
+            return real_write(path, payload, **options)  # recovery file, second scan
 
         with mock.patch.object(
             scan_module, "_write_json_payload", failing_first_write

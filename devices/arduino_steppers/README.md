@@ -83,7 +83,7 @@ NUL are rejected without movement. HOME/ZERO do not exist. Firmware does not kno
 objective clearance: do not bypass reviewed ZMeter limits with arbitrary serial
 movement commands. This protocol rejects old single-motor OK PONG firmware and
 relative stepperA commands. Old sources are recoverable in
-[the archive](../../archive/autofocus-legacy-2026-10-18/README.md), not current firmware.
+[the archive](../../archive/legacy-autofocus/README.md), not current firmware.
 
 Distance calibration belongs to the [autofocus Z mapping](../auto_focus/README.md).
 Angle/full steps are native coordinates; no objective-distance ratio is guessed.

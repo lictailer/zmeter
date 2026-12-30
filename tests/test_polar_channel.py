@@ -93,14 +93,14 @@ class PositionTests(PolarCase):
 
     def test_the_move_is_a_straight_line_in_small_steps(self):
         seen = []
-        with mock.patch.object(self.polar, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y))):
+        with mock.patch.object(self.polar, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y)) or [True, True]):
             self.polar.move({"along": 5.0, "across": 0.0, "angle": 90.0})
         self.assertEqual((len(seen), seen[0], seen[-1]), (25, (0.0, 0.2), (0.0, 5.0)))
         seen.clear()
         self.devices["b"].values["A"] = 5.0
         self.configure(angle=90.0)
         self.write(ACROSS, 0.0)
-        with mock.patch.object(self.polar, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y))):
+        with mock.patch.object(self.polar, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y)) or [True, True]):
             self.write(ANGLE, 0.0)
         self.assertEqual((len(seen), seen[-1]), (25, (5.0, 0.0)))
         for x, y in seen:

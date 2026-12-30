@@ -228,6 +228,12 @@ runs, and its points stay NaN until one of its writes completes the pair. A
 scan-range or device-limit refusal of an original channel makes the point NaN
 but does not skip the lower levels, as before.
 
+Since the review of phase 2 every refused target skips the lower levels in the
+same way, also one that a scan range or a device limit refused. Before, the
+lower levels ran at the previous value and their rows and spectra were saved
+under the refused one, although the question before the start and the report at
+the end say that these points are NaN.
+
 ### 9. Safety gate (call 4, PR 16)
 
 `SafetyGate.check(spec, value, source)` in `zcore/safety.py` is the single
@@ -382,6 +388,12 @@ Rules of the artificial channel since U2:
   does not add up during a sweep. The readbacks give `E` when it has no target
   yet, and when ZMeter set an original channel outside the artificial channel
   or its device reconnected since the last write (`ChannelService.output_mark`).
+- `output_mark` does not see a value set on the own panel of an old-style
+  device, nor its reconnect. So the first move of a scan, every move from the
+  window and every write that is not a sweep point compare the kept outputs
+  with a reading when an output has no History. A difference of more than one
+  small step means that something else moved it, and the reading is used. A
+  smaller one counts as noise, so it does not add up from scan to scan.
 - A ramp that starts at a reading does not write the start point back.
 - With an unknown present value, a write of `n` alone is refused; a scan point
   that sets both writes the target without steps, with a warning.
@@ -409,7 +421,8 @@ moves them:
 - Stop, a halt, a disconnect or an error of one output stops the other one
   before its next step. The present values are read again at the next write.
 - Every target passes the safety gate before anything moves. A refused target
-  of one output moves neither (with the small steps, the other one moved).
+  of one output moves neither (with the small steps, the other one moves; the
+  channel then keeps the real position, and the next point starts there).
 - The devices read their start themselves (a declared ramp needs a `get`), so
   an unknown History does not matter here.
 - When a start cannot be read (a read error or timeout, or a device that is

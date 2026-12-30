@@ -7,14 +7,14 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6 import QtCore, QtTest, QtWidgets
+from PyQt6 import QtTest, QtWidgets
 
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import (
     ADDRESS_HORIZONTAL_PADDING,
     ADDRESS_MINIMUM_WIDTH,
     BUSY_TOOLTIP,
-    VisaDiscoveryWorker,
+    VisaDiscoveryController,
     VisaResourceRefresh,
 )
 
@@ -37,21 +37,21 @@ class VisaDiscoveryWorkerTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
-    def test_discovery_occurs_only_when_worker_runs_and_emits_signals(self):
+    def test_discovery_occurs_only_after_refresh_and_emits_signals(self):
         manager = FakeManager()
         runtime = VisaRuntime(manager_factory=lambda: manager)
-        worker = VisaDiscoveryWorker(runtime)
+        controller = VisaDiscoveryController(runtime)
         resources = []
         errors = []
-        finished = []
-        worker.resources.connect(resources.append)
-        worker.error.connect(errors.append)
-        worker.finished.connect(lambda: finished.append(True))
+        controller.resources.connect(resources.append)
+        controller.error.connect(errors.append)
         self.assertEqual(manager.list_calls, 0)
-        worker.run()
+        controller.refresh()
+        deadline = time.monotonic() + 5
+        while controller.busy and time.monotonic() < deadline:
+            QtTest.QTest.qWait(5)
         self.assertEqual(resources, [("GPIB0::1::INSTR",)])
         self.assertEqual(errors, [])
-        self.assertEqual(finished, [True])
         self.assertEqual(manager.list_calls, 1)
 
 

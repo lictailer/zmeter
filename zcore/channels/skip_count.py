@@ -11,9 +11,7 @@ scan moves, itself or with an autoposition run; the report at the end of the
 scan has them.
 
 A channel of an artificial channel that is not swept counts with its present
-value. The count looks at the targets, not at the ramps
-between them: after a target that a scan range refused, the ramp to the next
-one can start outside the range, and that point is refused as well.
+value. The count looks at the targets, not at the ramps between them.
 
 Qt-free.
 """

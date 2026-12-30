@@ -149,8 +149,8 @@ class SessionChannels:
 
     Set by the main window: ``consumer`` (the windows that list channels),
     ``log`` (``log(level, message)`` for the lines of the channel service, from
-    any thread), ``slack_sender`` (the ``default_slack_notification`` channel)
-    and ``stop_requested`` (a force stop, which ends an artificial ramp).
+    any thread) and ``slack_sender`` (the ``default_slack_notification``
+    channel).
     """
 
     def __init__(self, host: ChannelHost, *, bus: EventBus | None = None):
@@ -159,7 +159,8 @@ class SessionChannels:
         self.consumer: CatalogConsumer | None = None
         self.log: Callable[[str, str], None] | None = None
         self.slack_sender: Callable[[object], None] | None = None
-        self.stop_requested = False
+        self._moves_stopped = False  # for every device
+        self._stopped_devices: set[str] = set()
         self._owner_thread = threading.get_ident()
         self._replacing = False
         self._scan_range_limits: Limits = {}
@@ -192,7 +193,7 @@ class SessionChannels:
         self._install(self._build(self._devices), self._devices)
 
     def _linear_channel(self) -> ArtificialChannelPair:
-        return ArtificialChannelPair(
+        channel = ArtificialChannelPair(
             # Set Value of the 2D window. A write through the service (scan,
             # queue, router) reaches the original channels with its own
             # context instead.
@@ -200,14 +201,44 @@ class SessionChannels:
             self.service.read,
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
+            should_abort_ramp=lambda: self._moves_are_stopped(channel),
             **self._output_callbacks(),
         )
+        return channel
 
     def _polar_channel(self) -> PolarChannel:
-        return PolarChannel(
+        channel = PolarChannel(
             lambda value, channel: self.service.write(channel, value, WriteSource.WINDOW).written,
             self.service.read,
+            should_abort_ramp=lambda: self._moves_are_stopped(channel),
             **self._output_callbacks(),
+        )
+        return channel
+
+    # --- a force stop ends the moves of the artificial channels ----------
+
+    def stop_moves(self, devices=None) -> None:
+        """End the moves of the artificial channels that use one of
+        ``devices`` (None: all of them) until ``allow_moves``."""
+        if devices is None:
+            self._moves_stopped = True
+        else:
+            self._stopped_devices = self._stopped_devices | set(devices)
+
+    def allow_moves(self, devices=None) -> None:
+        self._moves_stopped = False
+        self._stopped_devices = set() if devices is None else self._stopped_devices - set(devices)
+
+    def _moves_are_stopped(self, channel) -> bool:
+        if self._moves_stopped:
+            return True
+        stopped = self._stopped_devices
+        if not stopped:
+            return False
+        # A compensated output has no device of its own in the list: any stop.
+        return any(
+            device in stopped or device not in self._devices.equipment
+            for device in map(self.device_of, channel.original_channels)
         )
 
     def _output_callbacks(self) -> dict[str, Callable]:
@@ -217,7 +248,6 @@ class SessionChannels:
             "default_readback": self.default_readback,
             "ramp_together": self._ramp_from_window,
             "declares_ramp": lambda output: self.service.ramps_together([output]),
-            "should_abort_ramp": lambda: self.stop_requested,
             "resolve_device_label": self.device_of,
             "center_devices": self._center_devices,
         }

@@ -394,7 +394,7 @@ class ArtificialTests(GateCase):
 
         def force_stop(value):
             if value > 0.3:
-                lab.channels.stop_requested = True
+                lab.channels.stop_moves()
 
         self.g1.on_write = force_stop
         self.assertIs(lab.write("n", 10.0, scan_point=True).status, WriteStatus.ABORTED)

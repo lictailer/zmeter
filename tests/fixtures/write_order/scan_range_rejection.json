@@ -12,15 +12,7 @@
    "SET_CHANNEL_A value=0.1",
    "GET_CHANNEL_A result=0.100383369",
    "SET_CHANNEL_A value=0.2",
-   "GET_CHANNEL_A result=0.199250003",
-   "SET_CHANNEL_A value=0.1",
-   "GET_CHANNEL_A result=0.0995556455",
-   "SET_CHANNEL_A value=0.2",
-   "GET_CHANNEL_A result=0.200482755",
-   "SET_CHANNEL_A value=0.1",
-   "GET_CHANNEL_A result=0.0994564411",
-   "SET_CHANNEL_A value=0.2",
-   "GET_CHANNEL_A result=0.199760682"
+   "GET_CHANNEL_A result=0.199250003"
   ],
   "mock_device_3": [
    "SET_CHANNEL_A value=-0.5",
@@ -33,6 +25,10 @@
   [
    [
     [
+     null,
+     null
+    ],
+    [
      0.0998761992044,
      0.200071524963
     ],
@@ -41,12 +37,8 @@
      0.199250002939
     ],
     [
-     0.0995556455274,
-     0.200482754624
-    ],
-    [
-     0.0994564411223,
-     0.199760681819
+     null,
+     null
     ]
    ]
   ],

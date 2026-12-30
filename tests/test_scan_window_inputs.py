@@ -406,6 +406,18 @@ class ExplicitSettingInputTests(unittest.TestCase):
         self.assertIn("Points must be a whole number", messages[0])
         self.assertIn("'1; 2'", messages[1])
 
+    def test_the_destinations_of_a_setter_are_those_of_the_sweep_in_use(self):
+        info = copy.deepcopy(ScanInfo["levels"]["level0"]["setters"]["setter0"])
+        info["linear_setting"].update(start=-2.0, end=2.0, mid=0.0, span=4.0, step=1.0, points=5)
+        setter = IndividualSetter(info, {"nidaq_0": ["AO0"]})
+        self.addCleanup(setter.deleteLater)
+        np.testing.assert_allclose(setter.info["destinations"], [-2, -1, 0, 1, 2])
+        setter.linear_setting.end_le.setText("6")
+        setter.linear_setting.end_le.editingFinished.emit()
+        np.testing.assert_allclose(setter.info["destinations"], [-2, 0, 2, 4, 6])
+        setter.explicit_cb.setChecked(True)
+        np.testing.assert_allclose(setter.info["destinations"], setter.explicit_setting.info)
+
 
 SETTERS = {"nidaq_0": ["AO0", "AO1"]}
 GETTERS = {"nidaq_0": ["AI0", "AI1"]}

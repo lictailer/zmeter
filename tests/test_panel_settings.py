@@ -122,6 +122,9 @@ class ManagerTests(SettingsCase):
         self.assertIsNone(self.on_disk("a").get("wait"))
         manager.rename_saved_settings("other", "b")  # the old settings of a name are not taken over
         self.assertIsNone(self.on_disk("b").get("wait"))
+        self.saved.group("devices", "a").set("wait", 4.0)
+        manager.forget_saved_settings("a")
+        self.assertIsNone(self.on_disk("a").get("wait"))
 
 
 class KeithleyTests(SettingsCase):
@@ -148,6 +151,55 @@ class KeithleyTests(SettingsCase):
         off = sent.index(":OUTP OFF")
         self.assertIn(":SENS:CURR:PROT 1e-07", sent[off:sent.index(":OUTP ON", off)])
         self.assertIn(":SENS:VOLT:PROT 200", sent[off:sent.index(":OUTP ON", off)])
+
+    def test_connect_and_disconnect_leave_an_output_that_is_on(self):
+        panel = self.panel()
+        instrument = mock.Mock()
+        instrument.query.side_effect = lambda command: {":SOUR:FUNC?": "VOLT\n"}.get(command, "1\n")
+        panel.logic.k24xxHardware.visa_runtime.open_resource.return_value.resource = instrument
+        panel.logic.initialize("GPIB0::1::INSTR")
+        panel.logic.close()
+        sent = self.sent(instrument)
+        self.assertIn(":SENS:CURR:PROT 1e-05", sent)
+        self.assertEqual([text for text in sent if text.startswith((":OUTP", ":SOUR:"))], [])
+
+    def test_an_output_that_was_off_gets_the_compliance_before_it_is_on(self):
+        panel = self.panel()
+        instrument = mock.Mock()
+        instrument.query.side_effect = lambda command: {":SOUR:FUNC?": "VOLT", ":OUTP?": "0"}.get(command, "1")
+        panel.logic.k24xxHardware.visa_runtime.open_resource.return_value.resource = instrument
+        panel.logic.initialize("GPIB0::1::INSTR")
+        sent = self.sent(instrument)
+        self.assertLess(sent.index(":SENS:CURR:PROT 1e-05"), sent.index(":OUTP ON"))
+
+    def test_close_is_refused_while_a_scan_uses_the_instrument(self):
+        panel = self.panel()
+        panel.is_connected = True
+        with mock.patch.object(panel.logic, "start") as start:
+            panel.stop_scan()
+            self.assertFalse(panel.disconnect_btn.isEnabled())
+            panel.when_close_clicked()
+            start.assert_not_called()
+            panel.start_scan()
+            self.assertTrue(panel.disconnect_btn.isEnabled())
+            panel.when_close_clicked()
+            start.assert_called_once()
+        panel.is_connected = False
+
+    def test_a_ramp_without_a_readable_start_writes_nothing(self):
+        panel = self.panel()
+        instrument = self.connected(panel)
+        instrument.query.return_value = "overflow"
+        instrument.write.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "output was not changed"):
+            panel.logic.set_ramp_source_voltage(1.0)
+        self.assertEqual([text for text in self.sent(instrument) if text.startswith(":SOUR:")], [])
+        errors = []
+        panel.logic.sig_error.connect(errors.append)
+        panel.logic.do_volt, panel.logic.next_pos = True, 1.0
+        panel.logic.run()
+        self.assertEqual(len(errors), 1)
+        self.assertFalse(panel.logic.do_volt)
 
     def test_a_reading_does_not_send_the_compliance(self):
         panel = self.panel()
@@ -275,7 +327,7 @@ class RampStepTests(SettingsCase):
                 channel.apply_config({**config, "ramp_steps": {"step_percent": percent, "wait_ms": 0}})
                 self.assertEqual(channel.to_config()["ramp_steps"], {"step_percent": percent, "wait_ms": 0.0})
                 states = []
-                with mock.patch.object(channel, "_write_original_channel_pair", lambda *args: states.append(args)):
+                with mock.patch.object(channel, "_write_original_channel_pair", lambda *args: states.append(args) or [True, True]):
                     channel.set_channel_value(target, 0.0)
                     states.clear()
                     began = time.monotonic()

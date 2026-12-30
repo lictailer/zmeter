@@ -95,7 +95,7 @@ Do not assume a vendor transport is thread-safe. If a device can also be used by
 
 ## Limits and skipped points
 
-Every write goes through the channel service (`zcore/channels/service.py`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)), whose safety gate refuses a value outside the device limit or the scan range ([hardware_safety.md](hardware_safety.md#ranges-units-and-configuration)); the artificial channel refuses a target outside its own limits. A refused write is a refused `WriteResult`: the setter is not called and the readouts of that point are `NaN`. Only the writes of the point itself count: a refused manual set before a level does not touch the level's points. The pending target of a split artificial pair is dropped at scan start and cleanup (`ChannelService.scan_boundary()`).
+Every write goes through the channel service (`zcore/channels/service.py`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)), whose safety gate refuses a value outside the device limit or the scan range ([hardware_safety.md](hardware_safety.md#ranges-units-and-configuration)); the artificial channel refuses a target outside its own limits. A refused write is a refused `WriteResult`: the setter is not called, the readouts of that point are `NaN`, and the levels below it are skipped, so their data is `NaN` too (unless a level below completes a split artificial pair). Only the writes of the point itself count: a refused manual set before a level does not touch the level's points. The pending target of a split artificial pair is dropped at scan start and cleanup (`ChannelService.scan_boundary()`).
 
 What the operator sees:
 
@@ -113,10 +113,11 @@ Plots of recorded readouts can be added, changed and removed while the scan runs
 
 - Pause blocks the scan worker only at explicit safe checkpoints; it does not undo completed hardware operations.
 - Resume releases the wait condition. The scan first reads the settings of the devices again (up to 15 s, like at the start), because they may have been changed during the pause. The reading is kept with its point number in `setup.snapshots_resume`, and the scan log names what changed since the start.
-- Stop sets the worker stop flag, releases pause, sets the scan stop marker, and calls `force_stop()` only for the captured participating devices.
+- Stop sets the worker stop flag, releases pause, sets the scan stop marker, and then calls `force_stop()` only for the captured participating devices. The flag comes first, so the interrupted point is not read or stored, and an error of a halted device call after it is a warning in the scan log, not a failed scan. Moves of artificial channels end only when they use one of these devices.
+- A move that ended early while nobody stopped this scan (the **Stop** of the Artificial Channel window, or of another scan that uses the same device) ends the scan with an error, not as completed.
 - Pressing Scan during an active run requests stop, finalizes/saves that run, then starts a fresh run.
 - The worker always resets control flags and emits one terminal result, including after error or stop. It does not call device widgets. `Scan` then enters `finalizing` and restores the same captured participating devices on the scan-boundary worker; equipment restart remains an idempotent no-op after application-shutdown intent is reserved.
-- Finish status is logged as completed, stopped/restarted, or error. Finalization is deferred one GUI event-loop turn so Qt-owned widget captures can be encoded as PNG bytes. PowerPoint, JSON, recovery, and backup I/O then consume that immutable snapshot off-thread before the serial advances.
+- Finish status is logged as completed, stopped/restarted, or error. Finalization is deferred one GUI event-loop turn so Qt-owned widget captures can be encoded as PNG bytes. JSON, recovery, backup and PowerPoint I/O, in this order, then consume that immutable snapshot off-thread before the serial advances.
 - Application shutdown seals new work, stops or cancels the active scan boundary, waits for preparation/restore/output finalization (including JSON recovery fallback), and only then starts device teardown.
 
 ## Queue

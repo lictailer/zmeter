@@ -894,13 +894,13 @@ class MainWindow(QtWidgets.QWidget):
         manager = self.device_manager
         if self.shutting_down or manager.shutdown_started:
             return None
-        self.channels.stop_requested = False
+        self.channels.allow_moves(device_ids)
         report = manager.start_after_scan() if device_ids is None else manager.start_after_scan(device_ids)
         self._raise_lifecycle_failures(report)
         return report
 
     def force_stop_equipments(self, device_ids=None):
-        self.channels.stop_requested = True
+        self.channels.stop_moves(device_ids)
         manager = self.device_manager
         report = manager.force_stop_all() if device_ids is None else manager.force_stop_for_scan(device_ids)
         self._raise_lifecycle_failures(report)

@@ -566,21 +566,19 @@ class ScanLogic(QtCore.QThread):
             if self._pause_gate() or self.received_stop:
                 return
 
-            # ADR 006 section 8: the readouts of a point are NaN when one of
-            # its writes was refused. A target the artificial channel itself
-            # refused also skips the lower levels.
+            # ADR 006 section 8: when a write of a point was refused, its
+            # readouts are NaN and the lower levels are skipped: they would
+            # be measured at the previous value.
             self._count_refused(current_level, results)
             refused_groups = [
-                self._coupled_group(result.channel) for result in results if result.refused_by_virtual
+                self._coupled_group(result.channel) for result in results if result.refused
             ]
             written = {result.channel for result in results}
             incomplete = [
                 group for group in incomplete if group in refused_groups or not group & written
             ]
             unreached = list(dict.fromkeys([*refused_groups, *incomplete]))
-            skip_current_point = bool(unreached) or any(
-                result.refused for result in results
-            )
+            skip_current_point = bool(unreached)
 
             if (not skip_current_point) and (not first_success_wait_done) and start_wait_time > 0:
                 time.sleep(start_wait_time)
@@ -695,6 +693,7 @@ class ScanLogic(QtCore.QThread):
         """One "manual set before/after" write. A refused one changes no
         readout, so it is kept for the report at the end of the scan."""
         result = self.channels.write(channel, value, WriteSource.SCAN)
+        self._stop_if_aborted([result])
         if result.refused:
             self.refused_manual_sets.setdefault((channel, value), result.reason)
 
@@ -711,11 +710,10 @@ class ScanLogic(QtCore.QThread):
             names, value, points = result.channel, result.value, 1
             pair = self._swept_pair(result.channel)
             if pair:
-                if result.refused_by_virtual:
-                    group = self._coupled_group(result.channel)
-                    if self._lower_level_completes(group, level_index):
-                        continue
-                    points = self._pair_points_below(pair, level_index)
+                group = self._coupled_group(result.channel)
+                if self._lower_level_completes(group, level_index):
+                    continue
+                points = self._pair_points_below(pair, level_index)
                 names, value = " and ".join(pair), f"{result.channel} = {result.value}"
             refused = self.refused_points.setdefault(
                 names, RefusedPoints(value=value, reason=result.reason)
@@ -949,8 +947,14 @@ class ScanLogic(QtCore.QThread):
         return results
 
     def _stop_if_aborted(self, results):
-        if any(result.status is WriteStatus.ABORTED for result in results):
-            self.received_stop = True
+        """A move that was stopped ends the scan. When nobody stopped this
+        scan (the Stop of the artificial channel window, or of another scan
+        that uses the same device) that is an error, not a complete scan."""
+        for result in results:
+            if result.status is WriteStatus.ABORTED:
+                if not self.received_stop:
+                    raise RuntimeError(f"the move of {result.channel} was stopped ({result.reason})")
+                return
 
     def generate_file_for_save(self):
         """
@@ -988,6 +992,7 @@ class ScanLogic(QtCore.QThread):
         when the scan completes or is interrupted.
         """
         terminal_error = None
+        stop_error = None
         try:
             # Start recursive scanning from the outermost level
             self.channels.scan_boundary()
@@ -995,8 +1000,13 @@ class ScanLogic(QtCore.QThread):
             self.looping(self.max_level)
         except Exception as exc:
             error_message = f"{type(exc).__name__}: {exc}"
-            terminal_error = error_message
-            self.sig_scan_error.emit(error_message)
+            if self.received_stop:
+                # Stop halts the devices, and a halted device can refuse the
+                # call in progress: the scan was stopped, it did not fail.
+                stop_error = error_message
+            else:
+                terminal_error = error_message
+                self.sig_scan_error.emit(error_message)
         finally:
             # Ensure proper cleanup regardless of how scan ends
             self.reset_flags()
@@ -1011,6 +1021,7 @@ class ScanLogic(QtCore.QThread):
                 terminal_signal.emit(
                     {
                         "error": terminal_error,
+                        "error_after_stop": stop_error,
                         "participating_device_ids": tuple(
                             self.participating_device_ids
                         ),

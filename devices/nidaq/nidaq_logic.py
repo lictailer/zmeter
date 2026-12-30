@@ -24,6 +24,7 @@ class NIDAQLogic(QtCore.QThread):
         QtCore.QThread.__init__(self)
         self.daq = NIDAQHardWare()
         self.dev_name = ""
+        self.readback_AO = {}
         self.reset_flags()
         self.accumuate_time = 0.1
         self.is_initialized = False
@@ -60,7 +61,10 @@ class NIDAQLogic(QtCore.QThread):
             ch = "/" + self.dev_name + "/" + ch
             self.daq.setup_single_AO_task(ch)
         self.next_channel = "AO0"
-        self.target_AO = {channel: 0.0 for channel in self.AO_channels}
+        # The value last written and the one last read back of each output.
+        # None or missing: not since this connect.
+        self.target_AO = dict.fromkeys(self.AO_channels)
+        self.readback_AO = {}
         self.hold_AO = {
             channel: 0.0 for channel in self.AO_channels
         }  # used for coupled channels like rotator
@@ -106,6 +110,12 @@ class NIDAQLogic(QtCore.QThread):
 
     def set_AO1(self, val):
         self.setup_AO("AO1", val)
+
+    def present_AO(self, channel):
+        """The value last written since the connect, else the last reading,
+        else None."""
+        written = self.target_AO[channel]
+        return self.readback_AO.get(channel) if written is None else written
 
     def assign_AO_target(self, channel, val):
         self.target_AO[channel] = val
@@ -174,6 +184,7 @@ class NIDAQLogic(QtCore.QThread):
         """Read output ``ch`` back through its wired AI (see AO_READBACK_MAP)."""
         ai = self.AO_READBACK_MAP[ch]
         read = self.daq.read_mult_AI_task("/" + self.dev_name + "/" + ai, self.accumulate_count_num)
+        self.readback_AO[ch] = float(read)
         self.sig_new_read.emit([ch, read])
         return read
 

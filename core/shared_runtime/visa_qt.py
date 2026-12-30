@@ -1,4 +1,4 @@
-"""Qt worker/controller for off-UI-thread VISA listing.
+"""Qt controller for off-UI-thread VISA listing.
 
 Nothing here lists by itself: a listing starts only when the user presses
 "Refresh VISA" (or code calls ``VisaDiscoveryController.refresh()``).
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from PyQt6 import QtCore, QtWidgets
 
+from .job_thread import JobThread
 from .visa import VisaRuntime
 
 
@@ -19,26 +20,6 @@ BUSY_TOOLTIP = "Listing VISA addresses; available again when the listing ends."
 
 
 _retained_controllers: set["VisaDiscoveryController"] = set()
-
-
-class VisaDiscoveryWorker(QtCore.QObject):
-    resources = QtCore.pyqtSignal(tuple)
-    error = QtCore.pyqtSignal(str)
-    finished = QtCore.pyqtSignal()
-
-    def __init__(self, runtime: VisaRuntime, query: str = "?*::INSTR") -> None:
-        super().__init__()
-        self.runtime = runtime
-        self.query = query
-
-    @QtCore.pyqtSlot()
-    def run(self) -> None:
-        try:
-            self.resources.emit(self.runtime.list_resources(self.query))
-        except Exception as exc:
-            self.error.emit(str(exc))
-        finally:
-            self.finished.emit()
 
 
 class VisaDiscoveryController(QtCore.QObject):
@@ -58,8 +39,7 @@ class VisaDiscoveryController(QtCore.QObject):
             raise ValueError("VISA discovery timeout must be a positive integer")
         self.runtime = runtime
         self.timeout_ms = timeout_ms
-        self._thread: QtCore.QThread | None = None
-        self._worker: VisaDiscoveryWorker | None = None
+        self._thread: JobThread | None = None
         self._busy = False
         self._timed_out = False
         self._detached = False
@@ -81,34 +61,15 @@ class VisaDiscoveryController(QtCore.QObject):
     def refresh(self) -> bool:
         if self.busy:
             return False
-        thread = QtCore.QThread(self)
-        worker = VisaDiscoveryWorker(self.runtime)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.resources.connect(self._forward_resources)
-        worker.error.connect(self._forward_error)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
+        thread = JobThread(self.runtime.list_resources, self)
         thread.finished.connect(self._finished)
-        thread.finished.connect(thread.deleteLater)
         self._thread = thread
-        self._worker = worker
         self._busy = True
         self._timed_out = False
         self.busy_changed.emit(True)
         thread.start()
         self._timeout_timer.start(self.timeout_ms)
         return True
-
-    @QtCore.pyqtSlot(tuple)
-    def _forward_resources(self, resources: tuple[str, ...]) -> None:
-        if not self._timed_out:
-            self.resources.emit(resources)
-
-    @QtCore.pyqtSlot(str)
-    def _forward_error(self, message: str) -> None:
-        if not self._timed_out:
-            self.error.emit(message)
 
     @QtCore.pyqtSlot()
     def _on_timeout(self) -> None:
@@ -134,10 +95,16 @@ class VisaDiscoveryController(QtCore.QObject):
 
     @QtCore.pyqtSlot()
     def _finished(self) -> None:
+        thread = self._thread
         self._timeout_timer.stop()
+        if not self._timed_out:
+            if thread.error is None:
+                self.resources.emit(thread.value)
+            else:
+                self.error.emit(str(thread.error))
+        thread.deleteLater()
         self._busy = False
         self._thread = None
-        self._worker = None
         self.busy_changed.emit(False)
         _retained_controllers.discard(self)
         if self._detached:

@@ -5,7 +5,6 @@ from functools import partial
 import json
 import re
 import time
-import traceback
 import sys
 
 import numpy as np
@@ -24,6 +23,7 @@ from .scan_recipe import unpack_recipe
 import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
+from .shared_runtime.job_thread import JobThread
 from zcore import watchdog
 from zcore.channels.skip_count import count_skipped_points
 from .scan_hooks import ScanFinished
@@ -128,29 +128,8 @@ class _ScanJSONEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-class _BoundaryWorker(QtCore.QObject):
-    done = QtCore.pyqtSignal()
-
-    def __init__(self, operation):
-        super().__init__()
-        self._operation = operation
-        self.outcome = None
-
-    @QtCore.pyqtSlot()
-    def run(self):
-        try:
-            self.outcome = _BoundaryOutcome(value=self._operation())
-        except Exception as exc:
-            self.outcome = _BoundaryOutcome(
-                error=exc,
-                traceback_text=traceback.format_exc(),
-            )
-        finally:
-            self.done.emit()
-
-
-def _write_json_payload(path, payload):
-    with open(path, "w", encoding="utf-8") as json_file:
+def _write_json_payload(path, payload, mode="w"):
+    with open(path, mode, encoding="utf-8") as json_file:
         # Compact: array getters make the data large, and indentation
         # nearly triples the file size.
         json.dump(payload, json_file, cls=_ScanJSONEncoder, separators=(",", ":"))
@@ -283,35 +262,74 @@ def _write_recovery_payload(snapshot, messages):
         )
 
 
+def _write_new_json(path, payload):
+    """Write ``payload`` to ``path``, or to the first free ``name_1``,
+    ``name_2``, ... Returns the path. Making the file is the check whether
+    the name is free, so two scans that end together never share one."""
+    folder, name = os.path.split(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    name_part, extension = os.path.splitext(name)
+    count = 0
+    while True:
+        candidate = path if not count else os.path.join(folder, f"{name_part}_{count}{extension}")
+        try:
+            _write_json_payload(candidate, payload, mode="x")
+            return candidate
+        except FileExistsError:
+            count += 1
+
+
 def _persist_scan_outputs(snapshot):
     """Persist one immutable completion snapshot without touching Qt widgets."""
     messages = []
     timings = []
     json_path = snapshot.json_path
     resolved_json_name = snapshot.json_name
-    if json_path is not None:
+    # The data first: PowerPoint can take long, or wait for an answer.
+    started = time.perf_counter()
+    json_written = False
+    if json_path is None:
+        messages.append(
+            ("WARNING", "Manual save canceled by user; writing recovery JSON.")
+        )
+        _write_recovery_payload(snapshot, messages)
+    else:
         try:
-            folder, selected_name = os.path.split(json_path)
-            resolved_json_name = selected_name or snapshot.json_name
-            candidate = json_path
-            count = 1
-            while os.path.exists(candidate):
-                name_part, extension = os.path.splitext(resolved_json_name)
-                candidate = os.path.join(
-                    folder, f"{name_part}_{count}{extension}"
-                )
-                count += 1
-            json_path = candidate
-            resolved_json_name = os.path.basename(candidate)
+            json_path = _write_new_json(json_path, snapshot.json_payload)
+            resolved_json_name = os.path.basename(json_path)
+            messages.append(("INFO", f"Manual save succeeded: {json_path}"))
+            json_written = True
         except Exception as exc:
-            json_path = None
             messages.append(
-                (
-                    "ERROR",
-                    "Primary JSON path preparation failed; writing recovery JSON: "
-                    f"{type(exc).__name__}: {exc}",
-                )
+                ("ERROR", f"Manual save failed: {type(exc).__name__}: {exc}")
             )
+            _write_recovery_payload(snapshot, messages)
+    timings.append(("JSON write", time.perf_counter() - started))
+
+    if json_path is not None and json_written:
+        started = time.perf_counter()
+        if os.path.exists("Z:\\"):
+            if snapshot.backup_dir:
+                try:
+                    os.makedirs(snapshot.backup_dir, exist_ok=True)
+                    backup_target = os.path.join(
+                        snapshot.backup_dir, os.path.basename(json_path)
+                    )
+                    shutil.copy2(json_path, backup_target)
+                    messages.append(("INFO", f"JSON backup succeeded: {backup_target}"))
+                except Exception as exc:
+                    messages.append(
+                        (
+                            "WARNING",
+                            f"JSON backup failed: {type(exc).__name__}: {exc}",
+                        )
+                    )
+            else:
+                messages.append(("WARNING", "JSON backup skipped: backup path is empty."))
+        else:
+            messages.append(("WARNING", "JSON backup skipped: drive Z: not found."))
+        timings.append(("JSON backup copy", time.perf_counter() - started))
 
     if snapshot.ppt_path:
         ppt_written = False
@@ -375,52 +393,6 @@ def _persist_scan_outputs(snapshot):
         else:
             messages.append(("WARNING", "PPT backup skipped: drive Z: not found."))
         timings.append(("PPT backup copy", time.perf_counter() - started))
-
-    started = time.perf_counter()
-    json_written = False
-    if json_path is None:
-        messages.append(
-            ("WARNING", "Manual save canceled by user; writing recovery JSON.")
-        )
-        _write_recovery_payload(snapshot, messages)
-    else:
-        try:
-            json_folder = os.path.dirname(json_path)
-            if json_folder:
-                os.makedirs(json_folder, exist_ok=True)
-            _write_json_payload(json_path, snapshot.json_payload)
-            messages.append(("INFO", f"Manual save succeeded: {json_path}"))
-            json_written = True
-        except Exception as exc:
-            messages.append(
-                ("ERROR", f"Manual save failed: {type(exc).__name__}: {exc}")
-            )
-            _write_recovery_payload(snapshot, messages)
-    timings.append(("JSON write", time.perf_counter() - started))
-
-    if json_path is not None and json_written:
-        started = time.perf_counter()
-        if os.path.exists("Z:\\"):
-            if snapshot.backup_dir:
-                try:
-                    os.makedirs(snapshot.backup_dir, exist_ok=True)
-                    backup_target = os.path.join(
-                        snapshot.backup_dir, os.path.basename(json_path)
-                    )
-                    shutil.copy2(json_path, backup_target)
-                    messages.append(("INFO", f"JSON backup succeeded: {backup_target}"))
-                except Exception as exc:
-                    messages.append(
-                        (
-                            "WARNING",
-                            f"JSON backup failed: {type(exc).__name__}: {exc}",
-                        )
-                    )
-            else:
-                messages.append(("WARNING", "JSON backup skipped: backup path is empty."))
-        else:
-            messages.append(("WARNING", "JSON backup skipped: drive Z: not found."))
-        timings.append(("JSON backup copy", time.perf_counter() - started))
 
     return _OutputJobResult(
         tuple(messages),
@@ -566,7 +538,6 @@ class Scan(QtWidgets.QWidget):
         self._scan_state = "idle"
         self._last_start_error = None
         self._boundary_thread = None
-        self._boundary_worker = None
         self._boundary_completion = None
         self._runtime_activity_reservation = None
         self._participating_device_ids = ()
@@ -690,33 +661,26 @@ class Scan(QtWidgets.QWidget):
         if active is not None and active.isRunning():
             raise RuntimeError("scan boundary worker is already running")
 
-        thread = QtCore.QThread(self)
-        worker = _BoundaryWorker(operation)
-        worker.moveToThread(thread)
+        thread = JobThread(operation, self)
         self._boundary_thread = thread
-        self._boundary_worker = worker
         self._boundary_completion = completion
-        thread.started.connect(worker.run)
-        worker.done.connect(thread.quit)
-        worker.done.connect(worker.deleteLater)
         thread.finished.connect(self._boundary_job_finished)
         thread.start()
 
     @QtCore.pyqtSlot()
     def _boundary_job_finished(self):
-        worker = self._boundary_worker
-        outcome = None if worker is None else worker.outcome
-        completion = self._boundary_completion
         thread = self._boundary_thread
-        self._boundary_worker = None
+        completion = self._boundary_completion
         self._boundary_thread = None
         self._boundary_completion = None
-        if thread is not None:
-            thread.deleteLater()
-        if outcome is None:
+        if thread is not None and thread.done:
+            outcome = _BoundaryOutcome(thread.value, thread.error, thread.traceback_text)
+        else:
             outcome = _BoundaryOutcome(
                 error=RuntimeError("scan boundary worker returned no outcome")
             )
+        if thread is not None:
+            thread.deleteLater()
         if completion is not None:
             completion(outcome)
 
@@ -904,7 +868,7 @@ class Scan(QtWidgets.QWidget):
             self._show_message(saved_notice)
 
 
-    def scan_finished(self, _terminal_result=None):
+    def scan_finished(self, terminal_result=None):
         # Every point is recorded by now; draw them all (hidden pages too)
         # before the plots are captured for the PPT, JSON and Slack.
         self.flush_live_display()
@@ -931,6 +895,9 @@ class Scan(QtWidgets.QWidget):
 
         if self._run_error_message:
             self._log_error(f"Error summary: {self._run_error_message}")
+        after_stop = (terminal_result or {}).get("error_after_stop")
+        if after_stop:
+            self._log_warning(f"After Stop a device call ended with: {after_stop}")
 
         if self._finalize_outputs_scheduled:
             self._log_warning("Scan finalize already scheduled; skipping duplicate finish handling.")
@@ -1913,26 +1880,18 @@ class Scan(QtWidgets.QWidget):
 
     def _request_logic_stop(self):
         """Request a clean stop from ScanLogic, including paused state."""
-        force_stop_error = None
-        try:
-            self.main_window.force_stop_equipments(
-                self._participating_device_ids
-            )
-        except Exception as exc:
-            # Always tell ScanLogic to stop even when a device's best-effort
-            # force-stop callback reports a failure.
-            force_stop_error = exc
-
+        # ScanLogic first: halting the devices takes time, and until ScanLogic
+        # knows of the stop it takes a halted ramp as a reached target and an
+        # error of a halted device as a failed scan.
         if hasattr(self.logic, "request_stop"):
             self.logic.request_stop()
         else:
             self.logic.received_stop = True
             if hasattr(self.logic, "received_pause"):
                 self.logic.received_pause = False
-
         self.logic.stop_scan = True
-        if force_stop_error is not None:
-            raise force_stop_error
+
+        self.main_window.force_stop_equipments(self._participating_device_ids)
 
     _START_SEALED = "Not started: ZMeter is closing."
     _RESTART_AFTER_SAVING = (
