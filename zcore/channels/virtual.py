@@ -44,7 +44,9 @@ class VirtualChannel(Protocol):
     # Optional, for a channel that passes its value on to one device channel
     # (the compensated channels): ``writes_to``, its full name, whose History
     # it shares, and ``requested_value(value, ctx)``, the request that gives
-    # ``value`` on that channel.
+    # ``value`` on that channel. A channel that adds something to the value
+    # (a compensated target) has ``device_value(value, ctx)``, the value that
+    # goes to that channel, and ``write_lock``, held while it is written.
 
 
 class UndeclaredDependencyError(RuntimeError):
@@ -101,6 +103,17 @@ class VirtualContext:
         if not result.written:
             self.unfinished.append(result)
         return result
+
+    def ramp_together(self, targets, *, should_stop=None, on_step=None) -> list[WriteResult] | None:
+        """``ChannelService.ramp_together`` over dependencies; None when they
+        cannot ramp together."""
+        for name in targets:
+            self._declared(name)
+        results = self._service.ramp_together(
+            targets, self.source, should_stop=should_stop, on_step=on_step, dependency=True
+        )
+        self.unfinished.extend(result for result in results or () if not result.written)
+        return results
 
     # --- the outcome of this write --------------------------------------
 

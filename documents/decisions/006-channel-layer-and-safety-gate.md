@@ -364,6 +364,42 @@ Rules of the artificial channel since U2:
 - A compensated target as an original channel is read back without the
   correction (`requested_value`), so the calculated `n` and `E` stay right.
 
+### 14. Two outputs that ramp together (phase 2 U3)
+
+Before U3 an artificial channel moved in small steps, one every 20 ms. Each
+step was a write of its own, so a device with a ramp threshold took it as a
+small move: with 0.2 V steps up to about 9 V/s reached a keithley2450 whose
+declared rate was 1 V/s.
+
+When both original channels are scan controls with a declared ramp (or
+compensated targets of such controls), `ChannelService.ramp_together` now
+moves them:
+
+- Time of each output = distance / its declared rate. The longer time is used
+  for both, so the slower output keeps its rate and the other one is slowed.
+  Both start and arrive together on a straight line.
+- The threshold of each driver is compared with the whole move. Only when
+  both distances are within their thresholds is the move one write each.
+- Step `k` starts when both outputs have written step `k - 1`. A slow
+  instrument makes the whole move slower, never a step larger.
+- Stop, a halt, a disconnect or an error of one output stops the other one
+  before its next step. The present values are read again at the next write.
+- Every target passes the safety gate before anything moves. A refused target
+  of one output moves neither (with the small steps, the other one moved).
+- The devices read their start themselves (a declared ramp needs a `get`), so
+  an unknown History does not matter here. A start that cannot be read is an
+  error, and neither output moves.
+
+`zcore/ramp_group.py` holds the shared plan; every driver call still runs on
+its own Runner. Two moves that share a device take turns. Every other pair (an
+old-style device, or only one declared ramp) keeps the small steps unchanged.
+A compensated target whose correction depends on the other output also keeps
+them.
+
+One move of the artificial channel runs at a time; another write waits for it.
+**Set** in the window runs on its own thread and becomes **Stop** until the
+move ends. The channel list cannot change during a move.
+
 ## Relation to earlier ADRs
 
 - ADR 003 decision 4 (two-tier limits) is implemented by the gate of PR 16.

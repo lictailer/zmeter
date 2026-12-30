@@ -38,6 +38,9 @@ Behaviors that make the Runner safe for real instruments (phase 1, PR 5):
   No readback is compared per step. A move within the ramp's ``threshold``
   of the read start value is one write. A ramp that is stopped returns
   ``Result.cancelled`` with the last written value;
+* ``Operation.ramp_together`` ramps outputs in step with other Runners
+  (``zcore/ramp_group.py``): the same start, limit and history rules, but the
+  steps come from the group's plan;
 * ``cancel()`` stops a ramp or a stable wait in progress at its next step;
   ``force_stop()`` also calls ``stop_hardware()`` on the caller's thread
   without queueing, drops every queued operation, and then applies the
@@ -86,6 +89,7 @@ from .events import (
     StateChanged,
     ValueChanged,
 )
+from .ramp_group import Leg, RampGroup
 from .results import Result
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -163,6 +167,11 @@ class Kind(str, Enum):
     DISCONNECT = "disconnect"
     SAFE = "safe"  # write the declared safe values, then read everything again
     ARRAY_INFO = "array_info"  # current shape and axis values of an ArrayParameter
+    RAMP_TOGETHER = "ramp_together"  # ramp parameters in step with other Runners
+
+
+# Kinds that move or change the instrument: a halt drops the queued ones.
+WRITE_KINDS = frozenset({Kind.SET, Kind.SET_MANY, Kind.CALL, Kind.RAMP_TOGETHER})
 
 
 def _check_timeout(timeout):
@@ -222,6 +231,17 @@ class Operation:
         return cls(Kind.SET_MANY, None, pairs, source=source, timeout=timeout)
 
     @classmethod
+    def ramp_together(cls, values, group: RampGroup, index: int, *, source, timeout=None):
+        """Ramp the parameters ``{name: target}`` as member ``index`` of
+        ``group``. Each of them must declare a ramp."""
+        pairs = tuple(dict(values).items())
+        if not pairs:
+            raise ValueError("ramp_together needs at least one value")
+        for name, _value in pairs:
+            _check_name(name)
+        return cls(Kind.RAMP_TOGETHER, None, pairs, args=(group, index), source=source, timeout=timeout)
+
+    @classmethod
     def call(cls, name, *args, source, timeout=None):
         _check_name(name)
         return cls(Kind.CALL, name, args=args, source=source, timeout=timeout)
@@ -260,6 +280,8 @@ class Operation:
             return f"set {self.name}={self.value!r}"
         if self.kind is Kind.SET_MANY:
             return "set " + ", ".join(f"{name}={value!r}" for name, value in self.value)
+        if self.kind is Kind.RAMP_TOGETHER:
+            return "ramp together " + ", ".join(f"{name}={value!r}" for name, value in self.value)
         if self.kind is Kind.CALL:
             return f"{self.name}({', '.join(repr(arg) for arg in self.args)})"
         if self.kind is Kind.CONNECT:
@@ -769,6 +791,11 @@ class Runner:
         parameter = self._spec.parameters.get(name)
         return parameter is not None and parameter.is_settable
 
+    def ramps(self, name) -> bool:
+        """True when ``name`` is a parameter that declares a ramp."""
+        parameter = self._spec.parameters.get(name)
+        return parameter is not None and parameter.is_settable and parameter.ramp is not None
+
     def _note_written(self, name, value):
         with self._lock:
             self._written[name] = value
@@ -890,15 +917,14 @@ class Runner:
         """
         if threading.get_ident() == self._thread.ident:
             raise RuntimeError("Runner.halt() cannot be called from the Runner's own thread")
-        writes = (Kind.SET, Kind.SET_MANY, Kind.CALL)
         with self._lock:
             self._halted = True
             self._cancel_locked(reason)
             resolved = self._cancel_queued_locked(
-                lambda op: op.kind in writes, f"cancelled: {reason}"
+                lambda op: op.kind in WRITE_KINDS, f"cancelled: {reason}"
             )
             running = self._running
-            moving = running is not None and running.operation.kind in writes
+            moving = running is not None and running.operation.kind in WRITE_KINDS
             attached = self._link in (_CONNECTED, DeviceState.CONNECTING.value)
             self._outbox.append(self._log(WARNING, f"Halt ({reason}): outputs kept, scan writes refused"))
         self._resolve(resolved)
@@ -1359,7 +1385,7 @@ class Runner:
                     self._unknown, self._unknown_reason = True, message
                 if job.operation.kind is Kind.SET:
                     self._forget_locked([job.operation.name])
-                elif job.operation.kind is Kind.SET_MANY:
+                elif job.operation.kind in (Kind.SET_MANY, Kind.RAMP_TOGETHER):
                     self._forget_locked([name for name, _value in job.operation.value])
                 self._outbox.append(self._log(WARNING, message))
                 resolved.append((job, Result.timeout(message)))
@@ -1396,6 +1422,7 @@ class Runner:
             Kind.DISCONNECT: self._do_disconnect,
             Kind.SAFE: self._do_safe,
             Kind.ARRAY_INFO: self._do_array_info,
+            Kind.RAMP_TOGETHER: self._do_ramp_together,
         }[operation.kind]
         if operation.kind not in (Kind.GET, Kind.ARRAY_INFO):
             # A write, an action or a lifecycle step can change what the
@@ -1576,6 +1603,12 @@ class Runner:
                 return self._cancel_reason or "cancelled"
         return None
 
+    def _ramp_start(self, parameter):
+        start = self._invoke(parameter.get)
+        if not (_is_number(start) and math.isfinite(start)):
+            raise ValueError(f"driver returned {start!r} as the start value, not a finite number")
+        return start
+
     def _ramp_rate(self, parameter):
         rate = parameter.ramp.rate
         if isinstance(rate, str):
@@ -1627,9 +1660,7 @@ class Runner:
         written value)."""
         operation = job.operation
         try:
-            start = self._invoke(parameter.get)
-            if not (_is_number(start) and math.isfinite(start)):
-                raise ValueError(f"driver returned {start!r} as the start value, not a finite number")
+            start = self._ramp_start(parameter)
             rate = self._ramp_rate(parameter)
             threshold = self._ramp_threshold(parameter)
         except Exception as exc:
@@ -1687,6 +1718,86 @@ class Runner:
                         max(0.0, began + interval - time.monotonic()),
                     )
         return _Outcome(Result.ok(last), [ValueChanged(self.name, name, last, source.value)])
+
+    def _do_ramp_together(self, job):
+        """This device's part of a ``RampGroup`` move. Whatever ends it early
+        also stops the other members, before their next step
+        (``RampGroup.attach``)."""
+        operation = job.operation
+        group, index = operation.args
+        refusal = self._not_connected(operation) or self._admission(operation)
+        if refusal:
+            return refusal
+        targets = {}
+        for name, value in operation.value:
+            parameter = self._settable.get(name)
+            if not isinstance(parameter, Parameter) or parameter.ramp is None:
+                return self._rejection(operation, f"{name!r} declares no ramp")
+            ok, checked = check_write(parameter, value)
+            if not ok:
+                return self._rejection(operation, f"{name}: {checked}")
+            targets[name] = checked
+        try:
+            legs = {}
+            for name, target in targets.items():
+                parameter = self._settable[name]
+                legs[name] = Leg(
+                    self._ramp_start(parameter),
+                    target,
+                    self._ramp_rate(parameter),
+                    parameter.ramp.interval,
+                    self._ramp_threshold(parameter),
+                )
+        except Exception as exc:
+            return self._failure(operation, exc)
+        group.join(index, {(index, name): leg for name, leg in legs.items()})
+        last = {name: leg.start for name, leg in legs.items()}
+        source = operation.source.value
+        step = 0
+        while step == 0 or step < group.steps:
+            step += 1
+            stop = group.wait_turn(
+                step, lambda: self._stop_reason(job), lambda: self._touch(job)
+            )
+            if stop is not None:
+                with self._lock:
+                    self._stopped_ramps.update(last)
+                message = f"Ramp of {', '.join(last)} stopped at {last!r} ({stop})"
+                events = [ValueChanged(self.name, name, value, source) for name, value in last.items()]
+                return _Outcome(
+                    Result.cancelled(value=last, reason=message), [*events, self._log(WARNING, message)]
+                )
+            began = time.monotonic()
+            for name, leg in legs.items():
+                parameter = self._settable[name]
+                value = group.value(leg, step)
+                value = round(value) if parameter.dtype is int else float(value)
+                if value == last[name] and step < group.steps:
+                    continue
+                ok, checked = check_write(parameter, value)
+                if not ok and not _toward_limits(parameter, leg.start, value):
+                    return self._rejection(operation, f"ramp step {step}: {name}: {checked}")
+                try:
+                    self._invoke(parameter.set, value)
+                except Exception as exc:
+                    self._forget(name)
+                    outcome = self._failure(operation, exc)
+                    outcome.result = Result.failed(
+                        f"{outcome.result.reason} at ramp step {step} (last written {last[name]!r})"
+                    )
+                    return outcome
+                last[name] = value
+                self._note_written(name, value)
+                with self._lock:
+                    self._outbox.append(Progress(self.name, name, value, step / group.steps))
+            self._touch(job)
+            self._flush()
+            group.wrote(
+                index, step, began, {(index, name): value for name, value in last.items()}
+            )
+        return _Outcome(
+            Result.ok(last), [ValueChanged(self.name, name, value, source) for name, value in last.items()]
+        )
 
     # --- safe values (worker thread) ---
 

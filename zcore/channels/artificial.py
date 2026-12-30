@@ -19,14 +19,19 @@ channel keeps the last target of the other one, so readback noise does not add
 up during a sweep; that target is taken from the readback only when there is
 none yet, or when something else moved an original channel since.
 
+Two original channels that both declare a ramp move together at their own rates
+(``ChannelService.ramp_together``, phase 2 U3). Any other pair is moved in the
+small steps of ``_build_artificial_ramp_waypoints``.
+
 Qt-free.
 """
 
 import math
 import threading
 import time
-from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
@@ -70,6 +75,11 @@ class ArtificialChannelPair:
     window). ``readback(output, source)``, ``output_mark(output)`` and
     ``default_readback(output)`` are those of ``ChannelService`` and
     ``SessionChannels``; without them an original channel is its own readback.
+    ``ramp_together(targets, should_stop=, on_step=)`` is that of
+    ``ChannelService``; without it every move is made in small steps.
+
+    One move runs at a time; another write waits for it. ``moving`` tells that
+    one runs, ``stop()`` ends it.
     """
 
     RAMP_DIVISOR = 100
@@ -129,6 +139,7 @@ class ArtificialChannelPair:
         readback: Callable[[str, str], float] | None = None,
         output_mark: Callable[[str], object] | None = None,
         default_readback: Callable[[str], str] | None = None,
+        ramp_together: Callable[..., list | None] | None = None,
     ):
         self.events = EventBus()
         self._write_channel = write_channel
@@ -136,6 +147,10 @@ class ArtificialChannelPair:
         self._readback_cb = readback or (lambda _output, source: read_channel(source))
         self._output_mark_cb = output_mark or (lambda _output: None)
         self._default_readback_cb = default_readback or (lambda output: output)
+        self._ramp_together_cb = ramp_together
+        self._move_lock = threading.RLock()
+        self._moving = False
+        self._stop_move = threading.Event()
         self._reading_lock = threading.Lock()
         self._shared_reading = None  # (time, artificial values, names still to serve)
         self._should_abort_ramp_cb = should_abort_ramp
@@ -384,6 +399,29 @@ class ArtificialChannelPair:
         self._update_artificial_limits()
         return dict(self.equations)
 
+    @property
+    def moving(self) -> bool:
+        return self._moving
+
+    def stop(self) -> None:
+        """End the move in progress at its next step; the outputs stay there."""
+        self._stop_move.set()
+
+    @contextmanager
+    def _one_move(self):
+        """One move at a time. A move inside a move (``set_channel_value``) is
+        part of it."""
+        with self._move_lock:
+            if self._moving:
+                yield
+                return
+            self._stop_move.clear()
+            self._moving = True
+            try:
+                yield
+            finally:
+                self._moving = False
+
     def set_artificial_channel_values(
         self,
         artificial_channel_x_value: float,
@@ -391,6 +429,12 @@ class ArtificialChannelPair:
         is_scan_write: bool = False,
         ctx: VirtualContext | None = None,
     ) -> dict[str, Any]:
+        with self._one_move():
+            return self._move_to(
+                artificial_channel_x_value, artificial_channel_y_value, is_scan_write, ctx
+            )
+
+    def _move_to(self, artificial_channel_x_value, artificial_channel_y_value, is_scan_write, ctx):
         target_x = float(artificial_channel_x_value)
         target_y = float(artificial_channel_y_value)
         self.events.publish(ArtificialTargetChanged(
@@ -426,6 +470,14 @@ class ArtificialChannelPair:
                 "reason": "original_limit_exceeded",
                 "state": dict(self.state),
             }
+
+        together = self._ramp_original_channels(
+            (target_x, target_y), (target_original_x, target_original_y), is_scan_write, ctx
+        )
+        if together is not None:
+            if together.get("applied") and not is_scan_write:
+                self._log_applied(target_x, target_y, target_original_x, target_original_y)
+            return together
 
         self._find_present_values(ctx)
         start_x = self._commanded_artificial_values[self.artificial_channel_x_name]
@@ -523,18 +575,76 @@ class ArtificialChannelPair:
 
         self._sync_scan_target_to_commanded()
         if not is_scan_write:
-            self._emit_log(
-                "INFO",
-                "[ArtificialChannelLogic] Applied artificial target "
-                f"{self.artificial_channel_x_name}={target_x:.6f}, "
-                f"{self.artificial_channel_y_name}={target_y:.6f}; mapped to "
-                f"{self.original_channel_x_name}={target_original_x:.6f}, "
-                f"{self.original_channel_y_name}={target_original_y:.6f}.",
-            )
+            self._log_applied(target_x, target_y, target_original_x, target_original_y)
         return {
             "skipped": False,
             "state": dict(self.state),
         }
+
+    def _log_applied(self, target_x, target_y, original_x, original_y) -> None:
+        self._emit_log(
+            "INFO",
+            "[ArtificialChannelLogic] Applied artificial target "
+            f"{self.artificial_channel_x_name}={target_x:.6f}, "
+            f"{self.artificial_channel_y_name}={target_y:.6f}; mapped to "
+            f"{self.original_channel_x_name}={original_x:.6f}, "
+            f"{self.original_channel_y_name}={original_y:.6f}.",
+        )
+
+    def _ramp_original_channels(self, targets, originals, is_scan_write, ctx) -> dict[str, Any] | None:
+        """Move the two original channels together at the ramps of their
+        devices; None when they cannot (the caller steps instead). The devices
+        read where they are, so no present value is needed here."""
+        ramp = self._ramp_together_cb if ctx is None else ctx.ramp_together
+        if ramp is None:
+            return None
+        self._drop_shared_reading()
+        try:
+            results = ramp(
+                dict(zip(self.original_channels, originals)),
+                should_stop=self._should_abort_ramp,
+                on_step=self._show_step,
+            )
+        except Exception as exc:
+            self._forget_commanded_values()
+            error = RuntimeError(
+                f"Failed to write original channels '{self.original_channel_x_name}'/"
+                f"'{self.original_channel_y_name}': {exc}"
+            )
+            self._emit_log("ERROR", f"[ArtificialChannelLogic] {error}")
+            raise error from exc
+        if results is None:
+            return None
+        refused = [result for result in results if result.refused]
+        if refused:
+            # Nothing moved. The channel service reports the refusal of a
+            # write that has a context.
+            if not is_scan_write:
+                self._sync_scan_target_to_commanded()
+            if ctx is None:
+                self._emit_log(
+                    "WARNING",
+                    f"[ArtificialChannelLogic] Skip set: {refused[0].channel}="
+                    f"{refused[0].value:.6f}, {refused[0].reason}.",
+                )
+            return {"skipped": False, "refused": refused[0].reason, "state": dict(self.state)}
+        if not all(result.written for result in results):
+            self._forget_commanded_values()  # the next write reads where they are
+            self._emit_log("WARNING", "[ArtificialChannelLogic] Ramp stopped on request.")
+            return {"skipped": False, "aborted": True, "state": dict(self.state)}
+        self._commanded_artificial_values = dict(zip(self.artificial_channels, targets))
+        self._commanded_is_reading = False
+        self._settled_marks = self._output_marks(ctx)
+        self._sync_scan_target_to_commanded()
+        self.state = self._make_state(*targets, *originals)
+        self.events.publish(ArtificialStateChanged(self.state))
+        return {"skipped": False, "applied": True, "state": dict(self.state)}
+
+    def _show_step(self, originals: dict[str, float]) -> None:
+        """One step of ``ramp_together`` is done."""
+        values = tuple(originals[name] for name in self.original_channels)
+        self.state = self._make_state(*self._original_to_artificial_coordinate(*values), *values)
+        self.events.publish(ArtificialStateChanged(self.state))
 
     def set_channel_value(
         self,
@@ -543,8 +653,10 @@ class ArtificialChannelPair:
         is_scan_write: bool = False,
         ctx: VirtualContext | None = None,
     ) -> dict[str, Any]:
-        value = float(value)
+        with self._one_move():
+            return self._set_channel(channel_name, float(value), is_scan_write, ctx)
 
+    def _set_channel(self, channel_name, value, is_scan_write, ctx) -> dict[str, Any]:
         if self.has_artificial_channel(channel_name):
             self._find_present_values(ctx)
             if is_scan_write:
@@ -730,10 +842,10 @@ class ArtificialChannelPair:
     def read_all_channel_values(self, *, adopt: bool = True) -> dict[str, Any]:
         """The Read button: read the two original channels. With ``adopt`` the
         result becomes the present values and targets of the pair (not while a
-        scan runs, whose targets stay)."""
+        scan runs, whose targets stay, nor during a move)."""
         self._drop_shared_reading()
         originals = self._read_original_channels()
-        if adopt:
+        if adopt and not self._moving:
             self._sync_scan_target_to_commanded()
             self._take_as_commanded(originals, self._output_marks())
         if originals is None:
@@ -966,6 +1078,8 @@ class ArtificialChannelPair:
         return math.ceil(value / base) * base
 
     def _should_abort_ramp(self) -> bool:
+        if self._stop_move.is_set():
+            return True
         if self._should_abort_ramp_cb is None:
             return False
         try:
@@ -1103,7 +1217,7 @@ class ArtificialChannel:
             self.name, value, is_scan_write=ctx.scan_point, ctx=ctx
         )
         if answer.get("aborted", False):
-            return ctx.aborted("ramp stopped by a force stop")
+            return ctx.aborted("ramp stopped on request")
         if answer.get("skipped", False):
             reason = answer.get("reason") or "refused"
             return ctx.refusal(f"{REFUSED_BY} the artificial channel: {reason}")

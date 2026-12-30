@@ -1,9 +1,11 @@
 import os
 import sys
 import threading
+import time
 import types
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -461,6 +463,58 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
 
             widget.refresh_readback_choices({"daq": ["AI0"]}, set())
             self.assertEqual((y.name, y.unresolved_name), ("", "daq_AO0"))
+        finally:
+            widget.close()
+
+    def _wait_for_move(self, widget):
+        deadline = time.monotonic() + 10
+        while widget._move_thread is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.005)
+        self.assertIsNone(widget._move_thread)
+
+    def test_set_does_not_block_the_window_and_becomes_stop(self):
+        writes = []
+        reached = threading.Event()
+
+        def write(value, channel):
+            writes.append((channel, value))
+            if len(writes) > 6:
+                reached.set()
+
+        logic = make_logic(write)
+        logic.RAMP_INTER_STEP_DELAY_S = 0.02
+        # The two outputs were set to 0 before, so the move has steps.
+        logic.set_artificial_channel_values(0.0, 0.0)
+        widget = ArtificialChannel2D(logic, {"device_x": ["output"], "device_y": ["output"]})
+        try:
+            text = widget.setvalue_pushButton.text()
+            widget.ACx_setvalue_doubleSpinBox.setValue(1.5)
+            widget.setvalue_pushButton.click()
+            self.assertEqual(widget.setvalue_pushButton.text(), "Stop")
+            self.assertTrue(reached.wait(5))
+            widget.setvalue_pushButton.click()
+            self._wait_for_move(widget)
+            self.assertEqual(widget.setvalue_pushButton.text(), text)
+            self.assertLess(max(value for _channel, value in writes), 1.5)
+            widget.setvalue_pushButton.click()
+            self._wait_for_move(widget)
+            self.assertIn(("device_x_output", 1.5), writes)
+        finally:
+            widget.close()
+
+    def test_a_failed_set_is_reported(self):
+        def write(_value, _channel):
+            raise OSError("VI_ERROR_TMO")
+
+        widget = ArtificialChannel2D(
+            make_logic(write), {"device_x": ["output"], "device_y": ["output"]}
+        )
+        try:
+            with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+                widget.setvalue_pushButton.click()
+                self._wait_for_move(widget)
+            self.assertIn("VI_ERROR_TMO", warning.call_args.args[2])
         finally:
             widget.close()
 

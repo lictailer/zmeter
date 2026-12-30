@@ -1221,6 +1221,7 @@ class MainWindow(QtWidgets.QWidget):
             shutdown_side_effects_started = True
             self.scanlist.shutdown(timeout_ms=timeout_ms)
 
+            self.channels.artificial.stop()  # a Set Value still ramping
             if hasattr(self, "artificial_channel_2d"):
                 self.artificial_channel_2d.close()
             if getattr(self, "shift_compensation_window", None) is not None:
@@ -1333,6 +1334,7 @@ class MainWindow(QtWidgets.QWidget):
             self._shutdown_retry_required = True
             shutdown_side_effects_started = True
             self.scanlist.shutdown(timeout_ms=timeout_ms)
+            self.channels.artificial.stop()  # a Set Value still ramping
             if hasattr(self, "artificial_channel_2d"):
                 self.artificial_channel_2d.close()
             if getattr(self, "shift_compensation_window", None) is not None:

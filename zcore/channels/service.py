@@ -25,14 +25,18 @@ import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack
+from dataclasses import dataclass
 
-from zcore.results import DeviceOperationError, Result
+from zcore.ramp_group import RampGroup
+from zcore.results import DeviceOperationError, Result, Status
 from zcore.runner import ResultFuture
 from zcore.safety import AuditLog, SafetyGate
 
 from .ids import ChannelId, UnknownChannelError
 from .providers import HISTORY, HistoryUnknownError, LegacyProvider, RunnerProvider
 from .results import (
+    NON_FINITE,
     OUTSIDE_DEVICE_LIMIT,
     WriteResult,
     WriteSource,
@@ -62,6 +66,10 @@ class ChannelIOError(Exception):
         super().__init__(f"{operation} {channel}: {type(cause).__name__}: {cause}")
 
 
+# Which result explains why a move of several outputs ended early.
+_RAMP_CAUSE_ORDER = {Status.FAILED: 0, Status.TIMEOUT: 1}
+
+
 def is_nan(value) -> bool:
     """True for a NaN number (a NaN sweep value means "leave this channel");
     False for anything that is not a number."""
@@ -69,6 +77,21 @@ def is_nan(value) -> bool:
         return math.isnan(value)
     except (TypeError, ValueError):
         return False
+
+
+@dataclass(frozen=True)
+class _RampOutput:
+    """An output that can ramp together with others: the channel ``name`` of
+    ``device`` behind it, and the compensated target in front of it, if any."""
+
+    full: str
+    device: str
+    name: str
+    virtual: object | None = None
+
+    @property
+    def device_channel(self) -> str:
+        return f"{self.device}_{self.name}"
 
 
 class ChannelService:
@@ -102,6 +125,7 @@ class ChannelService:
         self._device_providers: list = []
         self._pool: ThreadPoolExecutor | None = None
         self._closed = False
+        self._ramp_locks: dict[str, threading.Lock] = {}
 
     def add_provider(self, provider) -> None:
         """Serve the devices in ``provider.devices()`` (read at every call)
@@ -363,6 +387,150 @@ class ChannelService:
             known = self._provider_for(device).known_history(device, name)
         write = self.record.latest_write(full)
         return known, None if write is None else write.seq
+
+    # --- outputs that ramp together ----------------------------------------
+
+    def ramps_together(self, outputs) -> bool:
+        """True when every one of ``outputs`` is a scan control with a
+        declared ramp, or a compensated target of one."""
+        return self._ramp_outputs(outputs) is not None
+
+    def _ramp_outputs(self, outputs) -> list[_RampOutput] | None:
+        found = []
+        for output in outputs:
+            full = _full(output)
+            try:
+                device, name = self._split(output)
+                provider = self._provider_for(device)
+                virtual = None
+                if isinstance(provider, VirtualProvider):
+                    virtual = provider.channel(name, full)
+                    if getattr(virtual, "device_value", None) is None:
+                        return None
+                    device, name = self._split(virtual.writes_to)
+                    provider = self._provider_for(device)
+            except KeyError:
+                return None
+            if not isinstance(provider, RunnerProvider) or not provider.ramps(device, name):
+                return None
+            found.append(_RampOutput(full, device, name, virtual))
+        channels = [output.device_channel for output in found]
+        if len(set(channels)) < len(channels):
+            return None
+        for output in found:
+            # The correction must not depend on an output that moves with it.
+            others = {channel for channel in channels if channel != output.device_channel}
+            if output.virtual is not None and others & set(output.virtual.depends_on):
+                return None
+        return found
+
+    def ramp_together(
+        self,
+        targets: Mapping[ChannelId | str, float],
+        source: WriteSource = WriteSource.SCAN,
+        *,
+        should_stop: Callable[[], bool] | None = None,
+        on_step: Callable[[dict[str, float]], None] | None = None,
+        dependency: bool = False,
+    ) -> list[WriteResult] | None:
+        """Move several outputs so that they start and arrive together
+        (``zcore/ramp_group.py``), or return None when they cannot
+        (``ramps_together``).
+
+        Every target is checked first: when one is refused, nothing moves and
+        its refusal is the result. ``on_step({output: value})`` follows the
+        move. A stop gives ``aborted`` results; a device error is raised, and
+        the other outputs have stopped too. ``dependency``: part of a virtual
+        write, which reports the outcome itself."""
+        source = WriteSource(source)
+        outputs = self._ramp_outputs(targets)
+        if outputs is None:
+            return None
+        values = {_full(output): float(value) for output, value in targets.items()}
+        with ExitStack() as held:
+            for output in sorted(outputs, key=lambda output: output.device_channel):
+                if output.virtual is not None:
+                    held.enter_context(output.virtual.write_lock)
+            devices = sorted({output.device for output in outputs})
+            with self._lock:
+                locks = [self._ramp_locks.setdefault(device, threading.Lock()) for device in devices]
+            for lock in locks:  # two moves that share devices take turns
+                held.enter_context(lock)
+            try:
+                results = self._ramp_outputs_together(outputs, values, source, should_stop, on_step)
+            except Exception as exc:
+                if not dependency and source is not WriteSource.SCAN:
+                    for full, value in values.items():
+                        self._audit_write(source, full, value, "error", f"{type(exc).__name__}: {exc}")
+                raise
+        if not dependency:
+            for result in results:
+                self._report(result, False)
+        return results
+
+    def _ramp_outputs_together(self, outputs, values, source, should_stop, on_step):
+        device_values, refusals = {}, []
+        for output in outputs:
+            requested = values[output.full]
+            value = requested
+            if output.virtual is not None:
+                ctx = VirtualContext(self, output.full, output.virtual.depends_on, source=source)
+                value = float(output.virtual.device_value(requested, ctx))
+            device_values[output] = value
+            for channel, wanted in ((output.full, requested), (output.device_channel, value)):
+                refusal = self._refused(channel, wanted, source)
+                if refusal is not None:
+                    refusals.append(refusal)
+                    break
+        if refusals:
+            return refusals
+        by_device: dict[str, dict[str, float]] = {}
+        names = {}
+        for output, value in device_values.items():
+            by_device.setdefault(output.device, {})[output.name] = value
+            index = list(by_device).index(output.device)
+            names[index, output.name] = (output.full, value - values[output.full])
+        provider = self._provider_for(outputs[0].device)
+
+        def step(written):
+            on_step({names[key][0]: value - names[key][1] for key, value in written.items()})
+
+        group = RampGroup(
+            len(by_device), on_step=None if on_step is None else step, should_stop=should_stop
+        )
+        with ThreadPoolExecutor(max_workers=len(by_device)) as pool:
+            futures = {
+                device: pool.submit(provider.ramp_together, device, wanted, group, index, source)
+                for index, (device, wanted) in enumerate(by_device.items())
+            }
+        errors = [future.exception() for future in futures.values()]
+        for error in errors:
+            if error is not None:
+                raise error
+        results = {device: future.result() for device, future in futures.items()}
+        if all(result.is_ok for result in results.values()):
+            for output, value in device_values.items():
+                self.record.record_write(output.device_channel, value)
+                if output.virtual is not None:
+                    self.record.record_write(output.full, values[output.full])
+            return [WriteResult.ok(output.full, values[output.full], source) for output in outputs]
+        if group.stop_requested or any(provider.halted(device) for device in by_device):
+            return [
+                WriteResult.aborted(output.full, values[output.full], group.abort_reason, source)
+                for output in outputs
+            ]
+        # The member that ended the move says why; the others only followed.
+        first = min(results, key=lambda device: _RAMP_CAUSE_ORDER.get(results[device].status, 2))
+        raise DeviceOperationError(
+            first, "ramp together " + ", ".join(f"{n}={v!r}" for n, v in by_device[first].items()), results[first]
+        )
+
+    def _refused(self, channel, value, source) -> WriteResult | None:
+        """Why the gate refuses ``value``; a NaN is refused here too."""
+        if is_nan(value):
+            return WriteResult.refusal(channel, value, NON_FINITE, source)
+        device, name = self._split(channel)
+        return self.gate.check(self._provider_for(device).spec(device, name, channel), value, source)
 
     # --- several channels ------------------------------------------------
 

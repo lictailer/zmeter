@@ -171,6 +171,7 @@ class SessionChannels:
             readback=self.service.readback,
             output_mark=self.service.output_mark,
             default_readback=self.default_readback,
+            ramp_together=self._ramp_from_window,
             should_abort_ramp=lambda: self.stop_requested,
             resolve_device_label=self.device_of,
         )
@@ -276,7 +277,8 @@ class SessionChannels:
         """Why the catalog cannot be replaced now; empty when it can."""
         if self._replacing:
             return ("catalog replacement in progress",)
-        found = [*self.host.blockers(), *(() if self.consumer is None else self.consumer.blockers())]
+        moving = ("an artificial channel is moving",) if self.artificial.moving else ()
+        found = [*moving, *self.host.blockers(), *(() if self.consumer is None else self.consumer.blockers())]
         return tuple(dict.fromkeys(found))
 
     def require_idle(self) -> None:
@@ -370,6 +372,9 @@ class SessionChannels:
     def open_audit_log(self, folder) -> None:
         """Record refused writes and writes outside a scan in ``folder``."""
         self.service.audit = AuditLog(folder, on_error=lambda message: self._log("WARNING", message))
+
+    def _ramp_from_window(self, targets, **options):
+        return self.service.ramp_together(targets, WriteSource.WINDOW, **options)
 
     def _send_slack(self, value) -> None:
         if self.slack_sender is not None:
