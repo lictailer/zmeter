@@ -168,6 +168,7 @@ class AutofocusLogic(QtCore.QThread):
                 f"{self.result.status}: measured best Z {self.result.best_position:g}, "
                 f"score {self.result.best_score:g}" + fit_text + "; "
                 + ("selected position applied" if self.result.applied else "final focus-position move not applied")
+                + ("; returned to the starting Z" if self.result.returned_to_start else "")
                 + (f"; saved: {self.last_output_directory}" if record is not None else "")
             )
             return self.result.selected_position if self.result.selected_position is not None else self.result.best_position

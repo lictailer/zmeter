@@ -156,7 +156,8 @@ class FocusEngineTests(unittest.TestCase):
         self.assertIn("Gaussian", result.fit_error)
         self.assertFalse(result.applied)
         self.assertIsNone(result.selected_position)
-        self.assertEqual(axis.position(), result.samples[-1].position)
+        self.assertTrue(result.returned_to_start)
+        self.assertEqual(axis.position(), result.origin)
 
     def test_gaussian_flat_boundary_and_numerical_failure_never_apply(self):
         from unittest import mock
@@ -172,7 +173,7 @@ class FocusEngineTests(unittest.TestCase):
         self.assertEqual(result.status, "fit_failed")
         self.assertIn("no convergence", result.fit_error)
         self.assertFalse(result.applied)
-        self.assertEqual(axis.position(), 10)
+        self.assertEqual(axis.position(), result.origin)
 
     def test_sweep_cancellation_partial_history_and_fit_cancellation(self):
         from unittest import mock
@@ -247,7 +248,7 @@ class FocusEngineTests(unittest.TestCase):
         result = run_focus(axis, source, quick_settings(method="sweep_gaussian"), threading.Event())
         self.assertEqual(result.status, "fit_failed")
         self.assertFalse(result.applied)
-        self.assertEqual(axis.position(), 10)
+        self.assertEqual(axis.position(), result.origin)
 
     def test_default_setup_and_json_round_trip(self):
         settings = AutofocusSettings()
@@ -324,7 +325,7 @@ class FocusEngineTests(unittest.TestCase):
         self.assertEqual(result.status, "max_evaluations")
         self.assertEqual(source.reads, 3)
         self.assertFalse(result.applied)
-        self.assertEqual(axis.current, result.samples[-1].position)
+        self.assertEqual(axis.current, result.origin)
         self.assertTrue(source.closed)
 
     def test_adaptive_quantized_positions_are_not_measured_twice(self):
@@ -1038,7 +1039,7 @@ class FinalOffsetTests(unittest.TestCase):
         axis = FakeAxis()
         source = FakeSource(axis)
         with self.assertRaisesRegex(ValueError, "no final move made"):
-            run_focus(axis, source, quick_settings(final_offset=25), threading.Event())
+            run_focus(axis, source, quick_settings(final_offset=25, bounds_mode="absolute"), threading.Event())
         # The search itself ran; the out-of-limit final target was never commanded.
         self.assertTrue(axis.moves)
         self.assertTrue(all(-20 <= move <= 20 for move in axis.moves))
@@ -1086,6 +1087,190 @@ class FinalOffsetTests(unittest.TestCase):
         self.assertEqual(replace(logic.settings, search=replace(logic.settings.search, final_offset=0.0)), before)
         self.assertIn("Final position offset", panel.status_label.text())
         self.assertEqual(axis.moves, [])
+
+
+class BacklashAxis(FakeAxis):
+    """The readback follows the motor; the stage trails it by up to 1 on either side."""
+
+    slack = 1.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stage = self.current
+
+    def _move_once(self, target, stop):
+        self.stage = min(max(self.stage, target - self.slack), target + self.slack)
+        return super()._move_once(target, stop)
+
+
+class StageSource(FakeSource):
+    def acquire(self, stop):
+        self.reads += 1
+        return self.curve(self.axis.stage)
+
+
+def focus_curve(p):
+    return 2 + 5 * np.exp(-0.5 * ((p - 1.3) / 2) ** 2)
+
+
+SWEEPS = ("sweep_maximum", "sweep_gaussian")
+
+
+class FinalApproachTests(unittest.TestCase):
+    """The last move, the center of a relative search and runs without a usable focus."""
+
+    def test_sweep_returns_to_its_start_before_the_final_move(self):
+        for method in SWEEPS:
+            for offset, turn in ((0, -10), (1.5, -11.5), (-1.5, -10)):
+                with self.subTest(method=method, offset=offset):
+                    axis = FakeAxis()
+                    result = run_focus(axis, FakeSource(axis, focus_curve),
+                                       quick_settings(method=method, final_offset=offset), threading.Event())
+                    self.assertTrue(result.applied)
+                    top = axis.moves.index(max(axis.moves))
+                    last = axis.moves[top + 1:]
+                    down = last.index(min(last))
+                    # Down to the turning point, then only upward to focus + offset.
+                    self.assertAlmostEqual(last[down], turn)
+                    self.assertEqual(last[down:], sorted(last[down:]))
+                    self.assertAlmostEqual(last[-1], result.selected_position + offset)
+
+    def test_backlash_is_removed_only_by_the_approach_from_the_start(self):
+        for method in SWEEPS:
+            for approach, error in ((True, 0), (False, 2)):
+                with self.subTest(method=method, approach=approach):
+                    axis = BacklashAxis()
+                    result = run_focus(axis, StageSource(axis, focus_curve),
+                                       quick_settings(method=method, sweep_points=201, approach_from_start=approach),
+                                       threading.Event())
+                    self.assertTrue(result.applied)
+                    self.assertAlmostEqual(axis.stage, 1.3 + error, delta=0.06)
+
+    def test_other_methods_do_not_go_through_the_start(self):
+        for method in ("grid", "adaptive_brent"):
+            with self.subTest(method=method):
+                moves = []
+                for approach in (True, False):
+                    axis = FakeAxis()
+                    run_focus(axis, FakeSource(axis, focus_curve),
+                              quick_settings(method=method, approach_from_start=approach), threading.Event())
+                    moves.append(axis.moves)
+                self.assertEqual(*moves)
+
+    def test_turning_point_outside_z_limits_is_refused_before_motion(self):
+        search = dict(method="sweep_gaussian", bounds_mode="absolute", absolute_lower=-19, final_offset=-2)
+        axis = FakeAxis()
+        source = FakeSource(axis, focus_curve)
+        with self.assertRaisesRegex(ValueError, "Turning point -21 .*no move made"):
+            run_focus(axis, source, quick_settings(**search), threading.Event())
+        self.assertEqual(axis.moves, [])
+        self.assertFalse(source.prepared)
+        result = run_focus(axis, source, quick_settings(**search, approach_from_start=False), threading.Event())
+        self.assertTrue(result.applied)
+
+    def test_relative_center_is_the_previous_focus_not_the_offset_position(self):
+        for method in ("adaptive_brent", "grid", *SWEEPS):
+            for offset in (3, -3):
+                with self.subTest(method=method, offset=offset):
+                    axis = FakeAxis(origin=1.3 + offset)
+                    for _ in range(3):
+                        result = run_focus(axis, FakeSource(axis, focus_curve),
+                                           quick_settings(method=method, final_offset=offset), threading.Event())
+                        self.assertTrue(result.applied)
+                        self.assertAlmostEqual(result.search_center, 1.3, delta=0.35)
+                        self.assertAlmostEqual(axis.position(), 1.3 + offset, delta=0.35)
+
+    def test_center_ignores_the_offset_for_absolute_bounds_and_without_final_move(self):
+        axis = FakeAxis(origin=4)
+        result = run_focus(axis, FakeSource(axis, focus_curve),
+                           quick_settings(method="sweep_gaussian", bounds_mode="absolute", final_offset=3),
+                           threading.Event())
+        self.assertEqual((result.samples[0].target, result.samples[-1].target), (-10, 10))
+        self.assertIsNone(result.search_center)
+        axis = FakeAxis(origin=4)
+        result = run_focus(axis, FakeSource(axis, focus_curve),
+                           quick_settings(method="sweep_gaussian", move_to_best=False, final_offset=3),
+                           threading.Event())
+        self.assertEqual(result.search_center, 4)
+        self.assertEqual((result.samples[0].target, result.samples[-1].target), (-6, 14))
+
+    def test_run_without_a_focus_returns_so_that_the_next_run_recovers(self):
+        for method in ("adaptive_brent", "grid", *SWEEPS):
+            with self.subTest(method=method):
+                axis = FakeAxis(origin=4.3)
+                settings = quick_settings(method=method, final_offset=3)
+                for curve, status in ((lambda p: 1, "flat_signal"), (lambda p: p, "boundary_peak")):
+                    result = run_focus(axis, FakeSource(axis, curve), settings, threading.Event())
+                    self.assertEqual(result.status, status)
+                    self.assertFalse(result.applied)
+                    self.assertTrue(result.returned_to_start)
+                    self.assertAlmostEqual(axis.position(), 4.3)
+                    self.assertAlmostEqual(result.final_position, 4.3)
+                result = run_focus(axis, FakeSource(axis, focus_curve), settings, threading.Event())
+                self.assertEqual(result.status, "complete")
+                self.assertFalse(result.returned_to_start)
+
+    def test_failed_sweep_restores_the_stage_position_despite_backlash(self):
+        axis = BacklashAxis(origin=0)
+        settings = quick_settings(method="sweep_gaussian")
+        run_focus(axis, StageSource(axis, focus_curve), settings, threading.Event())
+        stage = axis.stage
+        result = run_focus(axis, StageSource(axis, lambda p: 1), settings, threading.Event())
+        self.assertTrue(result.returned_to_start)
+        self.assertAlmostEqual(axis.stage, stage)
+
+    def test_failed_run_without_final_move_stays_at_the_last_position(self):
+        axis = FakeAxis()
+        result = run_focus(axis, FakeSource(axis, lambda p: 1),
+                           quick_settings(method="sweep_gaussian", move_to_best=False), threading.Event())
+        self.assertFalse(result.returned_to_start)
+        self.assertEqual(axis.position(), 10)
+
+    def test_stop_during_the_return_to_the_start_makes_no_further_move(self):
+        stop = threading.Event()
+
+        class StoppedAxis(FakeAxis):
+            def _move_once(self, target, stop_event):
+                if self.moves and target < self.moves[-1]:
+                    stop.set()
+                return super()._move_once(target, stop_event)
+
+        axis = StoppedAxis(origin=-10)
+        settings = quick_settings(method="sweep_gaussian", start_offset=0, stop_offset=20)
+        with self.assertRaises(FocusStopped):
+            run_focus(axis, FakeSource(axis, focus_curve), settings, stop)
+        self.assertEqual(axis.moves[-2:], [10, 0])
+
+    def test_setting_must_be_boolean_and_round_trips(self):
+        with self.assertRaises(ValueError):
+            replace(SearchSettings(), approach_from_start=1).validate()
+        settings = quick_settings(approach_from_start=False)
+        self.assertEqual(AutofocusSettings.from_dict(json.loads(json.dumps(settings.to_dict()))), settings)
+        old = settings.to_dict()
+        del old["search"]["approach_from_start"]
+        self.assertTrue(AutofocusSettings.from_dict(old).search.approach_from_start)
+
+    @unittest.skipIf(QtWidgets is None, "PyQt6 unavailable")
+    def test_panel_checkbox_is_shown_for_sweeps_and_applies_when_clicked(self):
+        from devices.auto_focus.autofocus_logic import AutofocusLogic
+        from devices.auto_focus.autofocus_main import AutofocusMain
+        # Kept on the class so the application outlives the panel cleanup.
+        type(self).app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        logic = AutofocusLogic()
+        logic.apply_settings(quick_settings(method="sweep_gaussian"))
+        panel = AutofocusMain(logic)
+        self.addCleanup(panel.close)
+        self.assertFalse(panel.approach_start.isHidden())
+        self.assertTrue(panel.approach_start.isChecked())
+        panel.approach_start.click()
+        self.assertFalse(logic.settings.search.approach_from_start)
+        self.assertFalse(panel.read_settings().search.approach_from_start)
+        self.assertIn("off, applied", panel.status_label.text())
+        # Loading a setup into the controls does not change the live settings.
+        panel.load_controls(quick_settings())
+        self.assertTrue(panel.approach_start.isChecked())
+        self.assertTrue(panel.approach_start.isHidden())
+        self.assertFalse(logic.settings.search.approach_from_start)
 
 
 if __name__ == "__main__":
