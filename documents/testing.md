@@ -417,6 +417,19 @@ undone), an old preset as one linear entry, two entries in one scan with their
 own limits and refusals, the scan file record, the warning for a shared output,
 and the window offscreen. Not proven: the look of the window on Windows.
 
+The polar artificial channel (phase 2 U5):
+
+```powershell
+python -B -m unittest -v tests.test_polar_channel
+```
+
+It checks positions at 0, 90 and tilted angles with a different scale on each
+output, the refused settings, a center that follows a fake autoposition device,
+three lines with a run before each one through the real scan engine, points
+outside the limits as NaN, the scan file record, and the page offscreen. That a
+good run and a fallback run both give the center is checked in
+`devices/auto_position/tests`. Not proven: any real motion.
+
 The offline scan editor is checked against ZMeter's own code:
 
 ```powershell

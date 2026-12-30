@@ -36,6 +36,7 @@ from zcore.safety import AuditLog, SafetyGate
 
 from .artificial import ARTIFICIAL_DEVICE, ArtificialChannelPair
 from .artificial_set import ArtificialChannels
+from .polar import PolarChannel
 from .catalog import (
     CatalogChanged,
     DeviceCatalogBusyError,
@@ -160,7 +161,9 @@ class SessionChannels:
                 guard=self._guarded_call,
             )
         )
-        self.artificial = ArtificialChannels({"linear": self._linear_channel})
+        self.artificial = ArtificialChannels(
+            {"linear": self._linear_channel, "polar": self._polar_channel}
+        )
         self.service.add_provider(self.artificial.provider)
         self.compensation = ShiftCompensationLogic(value_record=self.service.record)
         for provider in compensation_providers(self.compensation):
@@ -176,13 +179,41 @@ class SessionChannels:
             self.service.read,
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
-            readback=self.service.readback,
-            output_mark=self.service.output_mark,
-            default_readback=self.default_readback,
-            ramp_together=self._ramp_from_window,
-            should_abort_ramp=lambda: self.stop_requested,
-            resolve_device_label=self.device_of,
+            **self._output_callbacks(),
         )
+
+    def _polar_channel(self) -> PolarChannel:
+        return PolarChannel(
+            lambda value, channel: self.service.write(channel, value, WriteSource.WINDOW).written,
+            self.service.read,
+            center_source=self._center_source,
+            compensated_target=self._compensated_target,
+            **self._output_callbacks(),
+        )
+
+    def _output_callbacks(self) -> dict[str, Callable]:
+        return {
+            "readback": self.service.readback,
+            "output_mark": self.service.output_mark,
+            "default_readback": self.default_readback,
+            "ramp_together": self._ramp_from_window,
+            "should_abort_ramp": lambda: self.stop_requested,
+            "resolve_device_label": self.device_of,
+        }
+
+    def _center_source(self, device: str) -> object | None:
+        """The logic of ``device`` when it finds a center (``polar.py``)."""
+        logic = getattr(self._catalog.equipment.get(device), "logic", None)
+        return logic if callable(getattr(logic, "center_point", None)) else None
+
+    def center_devices(self) -> tuple[str, ...]:
+        """The devices a polar channel can take its center from."""
+        return tuple(name for name in self._catalog.equipment if self._center_source(name) is not None)
+
+    def _compensated_target(self, output: str) -> str | None:
+        if output not in self.compensation.published_channels()[1]:
+            return None
+        return f"{TARGET_GROUP}_{output}"
 
     # --- reading --------------------------------------------------------
 

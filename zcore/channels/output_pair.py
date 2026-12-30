@@ -93,6 +93,8 @@ class OutputPairChannel:
     # Scan channels that change where the movers lead without moving. The
     # count of refused points before a scan leaves a sweep of them out.
     settings_channels: tuple[str, ...] = ()
+    # Channels of devices whose writes in the same scan point come first.
+    waits_for: tuple[str, ...] = ()
     _SHARED_STATE_ATTRIBUTES = (
         "original_channels",
         "artificial_channels",
@@ -169,6 +171,10 @@ class OutputPairChannel:
     def _prepare_move(self) -> str:
         """Called before every write of a mover; a reason refuses it."""
         return ""
+
+    def _keeps_targets(self) -> bool:
+        """The commanded values stay although something else moved an output."""
+        return False
 
     def _arrived(self, target: dict[str, float]) -> None:
         """The outputs reached ``target``."""
@@ -428,6 +434,8 @@ class OutputPairChannel:
             raise KeyError(f"Unknown channel '{channel_name}'. Channels that move: {self.movers}.")
         reason = self._prepare_move()
         if reason:
+            if is_scan_write:  # a later write of the scan may complete it
+                self._scan_target_artificial_values[channel_name] = value
             return self._refuse(reason)
         self._find_present_values(ctx)
         known = self._scan_target_artificial_values if is_scan_write else self._commanded_artificial_values
@@ -572,6 +580,10 @@ class OutputPairChannel:
         known = None not in self._commanded_artificial_values.values()
         if known and self._output_marks(ctx) == self._settled_marks:
             return
+        if known and self._keeps_targets():
+            self._present_outputs = self._read_original_channels(ctx)
+            self._settled_marks = self._output_marks(ctx)
+            return
         if known:
             self._emit_log(
                 "INFO",
@@ -660,18 +672,18 @@ class OutputPairChannel:
         write = self._write_channel
         if ctx is not None:
             write = lambda value, channel: ctx.write(channel, value)  # noqa: E731
-        x_device = self._resolve_device_label_for_channel(self.original_channel_x_name)
-        y_device = self._resolve_device_label_for_channel(self.original_channel_y_name)
+        x_device = self._resolve_device_label_for_channel(self.original_channels[0])
+        y_device = self._resolve_device_label_for_channel(self.original_channels[1])
 
         if x_device == y_device:
-            write(original_channel_x_value, self.original_channel_x_name)
-            write(original_channel_y_value, self.original_channel_y_name)
+            write(original_channel_x_value, self.original_channels[0])
+            write(original_channel_y_value, self.original_channels[1])
             return
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [
-                executor.submit(write, original_channel_x_value, self.original_channel_x_name),
-                executor.submit(write, original_channel_y_value, self.original_channel_y_name),
+                executor.submit(write, original_channel_x_value, self.original_channels[0]),
+                executor.submit(write, original_channel_y_value, self.original_channels[1]),
             ]
             for future in futures:
                 future.result()
@@ -713,7 +725,11 @@ class ArtificialChannel:
     def depends_on(self) -> tuple[str, ...]:
         originals = self._pair.original_channels
         readbacks = (self._pair.readback_of(name) for name in originals)
-        return tuple(dict.fromkeys((*originals, *(r for r in readbacks if r and r != HISTORY))))
+        return tuple(
+            dict.fromkeys(
+                (*originals, *(r for r in readbacks if r and r != HISTORY), *self._pair.waits_for)
+            )
+        )
 
     def read(self, ctx: VirtualContext) -> float:
         return self._pair.read_channel_value(self.name, ctx)

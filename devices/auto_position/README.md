@@ -180,6 +180,14 @@ suffix keeps folders distinct. The key is exact in float64 scan data; display it
 with zero decimals when searching. Existing folders are not renamed, settings and
 reference formats are unchanged, and `run_key` is optional additive run metadata.
 
+### Linecuts through the found point
+
+A **Polar** artificial channel can take its center from this device: choose
+**Follow auto_position** in the Artificial Channel window. It must use the same
+two output channels as this map, X first; with Shift Compensation both use the
+compensated targets. After every run, corrected or fallback, the center is the
+commanded point plus the offset set there.
+
 ## Persistence, limits and lifecycle
 
 Each reference bundle contains `reference.json` (schema 1, raw finite map,

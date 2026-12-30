@@ -509,8 +509,8 @@ class ScanLogic(QtCore.QThread):
 
     def looping(self, current_level, incomplete=()):
         """Run one level. ``incomplete``: the coupled groups (artificial
-        channels) whose target the level above could not reach and that this
-        level completes (``_lower_level_completes``). Until a write to such a
+        channels) whose target a level above could not reach and that this
+        level or one below completes (``_lower_level_completes``). Until a write to such a
         group succeeds the outputs are not at the scan's coordinates, so the
         points stay NaN."""
         # Base case
@@ -693,7 +693,7 @@ class ScanLogic(QtCore.QThread):
         """Count the refused writes of one point for the report at the end of
         the scan. The artificial pair is one target, as in the count before
         the scan (``skip_count.py``): a point counts once, under both names. A
-        target that the level below still completes is not final, so the
+        target that a level below still completes is not final, so the
         points below count instead."""
         counted = set()
         for result in results:
@@ -739,13 +739,11 @@ class ScanLogic(QtCore.QThread):
         return math.prod(self.level_target_counts[lowest:level_index])
 
     def _lower_level_completes(self, group, current_level):
-        """True when this level writes one channel of ``group`` and the level
-        below writes another one (a pair split over two levels)."""
-        if current_level <= 0:
-            return False
+        """True when a level below writes another channel of ``group`` than
+        this level (an artificial channel split over several levels)."""
         current = group & set(self.level_setters[current_level])
-        lower = group & set(self.level_setters[current_level - 1])
-        return bool(current and lower) and len(current | lower) > 1
+        lower = group & {name for setters in self.level_setters[:current_level] for name in setters}
+        return bool(lower) and (not current or len(current | lower) > 1)
 
     def store_getter_value(self, level_index, getter_index, value):
         indices_slice = slice(self.max_level, level_index, -1)

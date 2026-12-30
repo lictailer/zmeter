@@ -255,6 +255,16 @@ class AutoPositionLogic(QtCore.QThread):
     # x/y: point commanded by the last positioning run (corrected or fallback).
     def get_x(self): return self._nan(self.commanded_point[0] if self.commanded_point is not None else None)
     def get_y(self): return self._nan(self.commanded_point[1] if self.commanded_point is not None else None)
+    # A polar artificial channel can take its center from here
+    # (zcore/channels/polar.py). Both are the values of this device's own map.
+    def center_outputs(self):
+        """Full names of the X and Y channels of the map."""
+        return tuple(f"{ref.device}_{ref.channel}" for ref in (self.settings.map.x, self.settings.map.y))
+
+    def center_point(self):
+        """The point the last run moved to (corrected or fallback), or None."""
+        return self.commanded_point
+
     # shift/correlation: only for an accepted match; NaN after a fallback/error.
     def get_shift_x(self): return self._nan(getattr(self._complete_result(), "shift_x", None))
     def get_shift_y(self): return self._nan(getattr(self._complete_result(), "shift_y", None))

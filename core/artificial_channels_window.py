@@ -15,7 +15,10 @@ from PyQt6 import QtCore, QtWidgets
 
 from .artificial_channel_2d_main import ArtificialChannel2D
 from .artificial_channel_logic import ArtificialChannelLogic
+from .artificial_page import ArtificialPage
+from .artificial_polar_page import ArtificialPolarPage
 
+PAGES = {"linear": ArtificialChannel2D, "polar": ArtificialPolarPage}
 ENTRY_ROLE = QtCore.Qt.ItemDataRole.UserRole
 
 
@@ -29,7 +32,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         self._setters = channels.control_channels()
         self._getters = channels.readout_channels()
         self._history = channels.catalog.history_channels
-        self.pages: dict[int, ArtificialChannel2D] = {}
+        self.pages: dict[int, ArtificialPage] = {}
 
         self.entry_list = QtWidgets.QListWidget()
         self.entry_list.setToolTip("Double click a name to change it.")
@@ -61,7 +64,10 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(splitter)
 
-        self.new_button.clicked.connect(lambda: self._change(lambda: self._list.create(self._list.types[0])))
+        menu = QtWidgets.QMenu(self.new_button)
+        for kind in self._list.types:
+            menu.addAction(kind.capitalize(), lambda kind=kind: self.create(kind))
+        self.new_button.setMenu(menu)
         self.copy_button.clicked.connect(self._on_copy)
         self.rename_button.clicked.connect(self._on_rename)
         self.delete_button.clicked.connect(self._on_delete)
@@ -80,7 +86,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         return None if item is None else item.data(ENTRY_ROLE)
 
     @property
-    def current_page(self) -> ArtificialChannel2D | None:
+    def current_page(self) -> ArtificialPage | None:
         return self.pages.get(self.selected_id())
 
     def select(self, entry_id: int) -> None:
@@ -123,14 +129,15 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         for button in (self.copy_button, self.rename_button, self.delete_button):
             button.setEnabled(page is not None)
 
-    def _make_page(self, entry) -> ArtificialChannel2D:
-        page = ArtificialChannel2D(
+    def _make_page(self, entry) -> ArtificialPage:
+        page = PAGES[entry.type](
             ArtificialChannelLogic(entry.channel),
             self._setters,
             getter_equipment_info=self._getters,
             history_channels=self._history,
             is_busy=self._is_busy,
             change=self._channels.change_artificial,
+            center_devices=self._channels.center_devices,
         )
         page.logic.setParent(page)
         page.sig_configured.connect(self._show_entries)
@@ -148,6 +155,10 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             return False
         self._show_entries(getattr(entry, "entry_id", None))
         return True
+
+    def create(self, kind: str) -> None:
+        """A new artificial channel of the type ``kind``."""
+        self._change(lambda: self._list.create(kind))
 
     def _on_copy(self) -> None:
         selected = self.selected_id()
@@ -182,6 +193,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         for page in self.pages.values():
             page.refresh_channel_choices(setters)
             page.refresh_readback_choices(getters, history_channels)
+            page.refresh_center_devices()
 
     def drafts(self) -> dict[int, tuple[str, str]]:
         """The output channels chosen on each page, set or not."""
