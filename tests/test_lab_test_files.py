@@ -33,7 +33,7 @@ from core.artificial_linear_page import ArtificialLinearPage
 from core.artificial_channel_logic import ArtificialChannelLogic
 from zcore.channels.artificial import ArtificialChannelPair
 from core.channel_check import catalog_names, find_unresolved, level_problems
-from core.channel_value_record import ChannelValueRecord
+from zcore.channels.value_record import ChannelValueRecord
 from core.device_management.registry import build_default_registry
 from core.queue_files import read_queue
 from core.scan import Scan, read_scan_file
