@@ -284,6 +284,20 @@ class AttoDryLogicTests(unittest.TestCase):
         self.assertEqual(wait_for_stability.call_args.kwargs["poll_interval_s"], 2)
         self.assertEqual(self.logic.field_stability.tolerance, 0.1)
 
+    def test_a_stop_before_a_wait_does_not_end_it(self):
+        with (
+            mock.patch.object(self.logic, "set_B", return_value=1.0),
+            mock.patch.object(self.logic, "set_T", return_value=20.0),
+            mock.patch.object(
+                self.logic,
+                "_wait_for_stability",
+                side_effect=lambda **_: self.logic._stop_requested.is_set(),
+            ),
+        ):
+            for wait, target in ((self.logic.set_B_stable, 1.0), (self.logic.set_T_stable, 20.0)):
+                self.logic.request_stop()
+                self.assertFalse(wait(target))
+
     def test_scan_lifecycle_suspends_then_resumes_monitoring(self):
         self.logic.stop_scan()
         self.assertFalse(self.logic.monitor_enabled)

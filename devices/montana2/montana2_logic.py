@@ -175,6 +175,9 @@ class Montana2Logic(QtCore.QThread):
         assert self.hardware is not None
         assert self.is_connected
 
+        # A Stop that came while nothing waited is not for this wait.
+        self.stable_wait_stop = False
+
         self.hardware.set_platform_target_temperature(target)
         self.sig_platform_target_temperature.emit(target)
 

@@ -171,6 +171,17 @@ class StableWaitTests(unittest.TestCase):
         self.assertIn("Wait till stable interrupted by user.", self.status)
         self.assertFalse(logic.stable_wait_stop)
 
+    def test_a_stop_before_the_wait_does_not_end_it(self):
+        hardware = FakeHardware([30.0] * 200)
+        logic = self.make_logic(hardware)
+        logic.stable_wait_timeout_s = 5
+        logic.stable_wait_stop = True  # the Stop of the scan before, while nothing waited
+
+        logic.set_platform_target_temperature_to_stable(20.0)
+
+        self.assertGreater(hardware.reads, 1)
+        self.assertNotIn("Wait till stable interrupted by user.", self.status)
+
     def test_target_below_3k_is_stable_on_first_reading(self):
         hardware = FakeHardware([4.2])
         logic = self.make_logic(hardware)
