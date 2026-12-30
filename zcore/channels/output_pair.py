@@ -124,7 +124,7 @@ class OutputPairChannel:
         self.events = EventBus()
         self._write_channel = write_channel
         self._read_channel = read_channel
-        self._readback_cb = readback or (lambda _output, source: read_channel(source))
+        self._readback_cb = readback or (lambda _output, source, fresh=False: read_channel(source))
         self._output_mark_cb = output_mark or (lambda _output: None)
         self._default_readback_cb = default_readback or (lambda output: output)
         self._ramp_together_cb = ramp_together
@@ -466,13 +466,15 @@ class OutputPairChannel:
 
     def read_channel_value(self, channel_name: str, ctx: VirtualContext | None = None) -> float:
         """The value of an artificial channel calculated from the readbacks of
-        the two original channels. Without a readback: the last target, NaN
-        when there is none."""
+        the two original channels, NaN when one is unknown. Without a
+        readback: the last target."""
         if channel_name not in self.artificial_channels:
             raise KeyError(
                 f"Unknown channel '{channel_name}'. Artificial channels: {self.artificial_channels}."
             )
         present = self._shared_artificial_reading(channel_name, ctx)
+        if present is None and all(map(self.readback_of, self.original_channels)):
+            return math.nan  # a target is not a reading
         value = (present or self._commanded_artificial_values)[channel_name]
         return math.nan if value is None else float(value)
 
@@ -517,17 +519,21 @@ class OutputPairChannel:
 
     # --- where the original channels are ----------------------------------
 
-    def _read_original_channels(self, ctx: VirtualContext | None = None) -> tuple[float, float] | None:
+    def _read_original_channels(
+        self, ctx: VirtualContext | None = None, *, fresh: bool = False
+    ) -> tuple[float, float] | None:
         """The present values of the two original channels from their
-        readbacks, or None when one of them is unknown."""
+        readbacks, or None when one of them is unknown. ``fresh`` (without a
+        ``ctx``): a History readback asks the instrument too."""
         read = self._readback_cb if ctx is None else ctx.readback
+        options = {"fresh": True} if fresh else {}
         values = []
         for name in self.original_channels:
             source = self.readback_of(name)
             if not source:
                 return None
             try:
-                value = float(read(name, source))
+                value = float(read(name, source, **options))
             except HistoryUnknownError:
                 return None
             except Exception as exc:
@@ -610,11 +616,12 @@ class OutputPairChannel:
         self._settled_marks = marks
 
     def read_all_channel_values(self, *, adopt: bool = True) -> dict[str, Any]:
-        """The Read button: read the two original channels. With ``adopt`` the
+        """The Read button: ask the two instruments, also for a History
+        readback, so a change on a front panel is found. With ``adopt`` the
         result becomes the present values and targets (not while a
         scan runs, whose targets stay, nor during a move)."""
         self._drop_shared_reading()
-        originals = self._read_original_channels()
+        originals = self._read_original_channels(fresh=True)
         if adopt and not self._moving:
             self._sync_scan_target_to_commanded()
             self._take_as_commanded(originals, self._output_marks())

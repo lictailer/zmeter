@@ -143,6 +143,13 @@ class PositionTests(PolarCase):
         self.write(ALONG, 1.0)
         self.assert_outputs(4.0, 0.0)
 
+    def test_a_center_in_the_same_scan_point_is_written_first(self):
+        write_many = self.channels.service.write_many
+        for center in (1.0, 2.0):
+            results = write_many({"artificial_channel": {ALONG: 0.5, CENTER_X: center}}, scan_point=True)
+            self.assertEqual([result.channel for result in results], [CENTER_X, ALONG])
+            self.assert_outputs(center + 0.5, 0.0)
+
     def test_a_target_outside_the_limits_moves_nothing(self):
         self.configure(limits=(-1.0, 1.0))
         result = self.write(ALONG, 5.0)
@@ -195,6 +202,12 @@ class ConfigTests(PolarCase):
             self.configure(outputs=("b_A", "a_A"), follow="autopos")  # x and y swapped
         self.configure(follow="autopos")
 
+    def test_following_needs_a_readback_for_both_outputs(self):
+        with mock.patch.object(self.polar, "default_readback", return_value=""):
+            with self.assertRaisesRegex(ValueError, "choose a readback for both"):
+                self.configure(follow="autopos")
+        self.configure(follow="autopos")
+
     def test_with_shift_compensation_both_use_the_compensated_targets(self):
         self.compensate("c_A", "a_A")
         with self.assertRaisesRegex(ValueError, "Use compensated_target_a_A as the output here and in 'autopos'"):
@@ -227,6 +240,12 @@ class FollowTests(PolarCase):
         self.assert_outputs(3.5, 3.0)
         self.assertEqual(self.channels.service.read(CENTER_X), 3.5)
 
+    def test_the_record_has_the_followed_center(self):
+        record = self.polar.record()
+        self.assertEqual(record["center"], {"x": None, "y": None})
+        self.finder.point = (1.0, 2.0)
+        self.assertEqual(self.polar.record()["center"], {"x": 1.5, "y": 2.0})
+
     def test_the_center_cannot_be_written(self):
         self.finder.point = (0.0, 0.0)
         result = self.write(CENTER_X, 1.0)
@@ -258,7 +277,7 @@ class ScanTests(PolarCase):
         The run moves the outputs; across stays what the scan set."""
         self.configure(follow="autopos", angle=90.0)
         self.finder.finds = [(1.0, 0.0), (2.0, 0.0), (3.0, 1.0)]
-        record, _shared = self.channels.artificial_in_scan([ALONG, ACROSS])
+        record, _shared = self.channels.artificial_in_scan([ALONG, ACROSS], [ALONG, ACROSS])
         x, y = self.scan(
             level([ALONG], [[-1.0, 0.0, 1.0]], ["a_A", "b_A"]),
             level(["autopos_position"], [[1.0]]),
@@ -300,7 +319,7 @@ class ScanTests(PolarCase):
 
     def test_the_record_has_the_settings(self):
         self.configure(center={"x": 0.5, "y": 0.0})
-        record, _shared = self.channels.artificial_in_scan([ALONG])
+        record, _shared = self.channels.artificial_in_scan([ALONG], [ALONG])
         self.scan(level([ALONG], [[0.0, 1.0]], ["a_A"]))
         entry = json.loads(json.dumps(record[0]))
         self.assertEqual((entry["name"], entry["type"]), ("Polar", "polar"))

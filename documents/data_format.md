@@ -19,8 +19,8 @@ The top-level fields are:
 | `comments` | Operator text |
 | `scan_log` | Ordered strings for the current run log |
 | `plots_per_page` | Persisted UI selection, stored as the layout text (`2x1`, `2x2`, `2x4`, `3x3`, `3x4`). A plot count (`4` or `"4"`, as in the scan template and files from other tools) is read as the smallest layout with at least that many plots; any other value leaves the layout shown unchanged |
-| `shift_compensation` | Output files only (since the Shift Compensation feature): the Shift Compensation record written at scan start; see below. Not part of the scan settings and ignored on load |
-| `artificial_channels` | Output files only (since phase 2 U4), and only when the scan uses an artificial channel: a list with one object per artificial channel, taken at scan start. Each has `name`, `type`, `original_channels`, `readbacks` and `original_channel_limits`. Type `linear` adds `artificial_channels` (the scan channel names), `coordinate_pairs` (three original/artificial point pairs), `artificial_channel_limits` and `equations`. Type `polar` (since phase 2 U5) adds `channels` (the scan channel name of `along`, `across`, `angle`, `center_x`, `center_y`), `angle` (degrees) and `center` at scan start, `um_per_volt` (null: lengths in volts), `follow` (`device`, empty for a center set by hand, and `offset`), `formula`, and, in a scan file only, `centers_used`: every center a move of the scan used, in order, as `x`, `y` and the time `since` it was used. Center and offset are in the units of the outputs. The same object without `name` is a config file of the Artificial Channel window; files without `type` or `readbacks` are older and load as `linear` with the default readbacks. Ignored on load of a scan |
+| `shift_compensation` | Output files (since the Shift Compensation feature): the Shift Compensation record written at scan start; see below. Not part of the scan settings |
+| `artificial_channels` | Output files, `autosave.json` and the manual **Save** (since phase 2 U4), and only when the scan uses an artificial channel: a list with one object per artificial channel, taken at scan start. Each has `name`, `type`, `original_channels`, `readbacks` and `original_channel_limits`. Type `linear` adds `artificial_channels` (the scan channel names), `coordinate_pairs` (three original/artificial point pairs), `artificial_channel_limits` and `equations`. Type `polar` (since phase 2 U5) adds `channels` (the scan channel name of `along`, `across`, `angle`, `center_x`, `center_y`), `angle` (degrees) and `center` at scan start (null when the followed device had none yet), `um_per_volt` (null: lengths in volts), `follow` (`device`, empty for a center set by hand, and `offset`), `formula`, and, in a scan file only, `centers_used`: every center a move of the scan used, in order, as `x`, `y` and the time `since` it was used. Center and offset are in the units of the outputs. The same object without `name` is a config file of the Artificial Channel window; files without `type` or `readbacks` are older and load as `linear` with the default readbacks. A loaded file that is saved again without a run keeps its record; a new run replaces it, and scan setting files and saved queues leave it out |
 
 Each level stores ordered `setters`, `setting_method`, ordered `getters`, `setting_array`, `settle_time`, `start_wait_time`, `manual_set_before`, and `manual_set_after`. A fixed level (one axis of an array getter) also stores `fixed_axis: {"channel", "axis", "name", "units"}`; its setter is `none` and its destinations are the axis values (for example wavelengths in nm). Each setter stores its full scan channel, explicit/linear selection, both setting descriptions, and selected destinations. See [scan_engine.md](scan_engine.md) for execution semantics.
 
@@ -76,9 +76,10 @@ that older readers can ignore does not need a bump.
 ## Shift Compensation record and files
 
 Every scan output JSON written by a version with Shift Compensation carries a
-`shift_compensation` object, taken at scan start and added to the output
-snapshot only (the scan's `info` dictionary does not get it, so loading or
-re-saving scan settings never carries a stale record):
+`shift_compensation` object, taken at scan start and added when the file is
+written (since phase 2 U4 also to `autosave.json` and by the manual **Save**).
+Scan setting files and saved queues leave it out, so they never carry a stale
+record:
 
 ```json
 {

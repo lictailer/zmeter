@@ -272,6 +272,16 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(router.writes, [])
             self.assertEqual(path.read_text(), "existing data")
 
+    def test_a_new_reference_clears_the_point_a_polar_channel_follows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logic, _router = self.make_logic(directory)
+            logic.acquire_reference()
+            logic.set_position(1)
+            self.assertIsNotNone(logic.center_point())
+            logic.acquire_reference()
+            self.assertIsNone(logic.center_point())
+            self.assertTrue(np.isnan(logic.get_x()))
+
     def test_rejected_match_falls_back_to_reference_point_then_last_good_point(self):
         with tempfile.TemporaryDirectory() as directory:
             logic, router = self.make_logic(directory)

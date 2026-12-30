@@ -193,7 +193,7 @@ class ScanTests(SetCase):
 
     def test_the_record_holds_the_formula_of_the_entries_in_use(self):
         self.second()
-        record, shared = self.channels.artificial_in_scan([N2, "a_A"])
+        record, shared = self.channels.artificial_in_scan([N2, "a_A"], [N2, "a_A"])
         self.assertEqual([entry["name"] for entry in record], ["Linear 2"])
         self.assertEqual(record[0]["type"], "linear")
         self.assertEqual(record[0]["original_channels"], {"x": "c_A", "y": "d_A"})
@@ -204,9 +204,12 @@ class ScanTests(SetCase):
 
     def test_a_shared_output_is_named(self):
         self.second(x="a_A")
-        _record, shared = self.channels.artificial_in_scan([N, N2])
+        _record, shared = self.channels.artificial_in_scan([N, N2], [N, N2])
         self.assertEqual(shared, ["a_A is moved by Linear and Linear 2"])
-        self.assertEqual(self.channels.artificial_in_scan([N, "c_A"])[1], [])
+        self.assertEqual(self.channels.artificial_in_scan([N, "c_A"], [N, "c_A"])[1], [])
+        # A channel that is only read moves nothing.
+        record, shared = self.channels.artificial_in_scan([N, N2], [N2])
+        self.assertEqual((len(record), shared), (2, []))
 
 
 class WindowTests(SetCase):

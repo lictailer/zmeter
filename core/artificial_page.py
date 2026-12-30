@@ -250,7 +250,7 @@ class ArtificialPage(QtWidgets.QWidget):
         except Exception as exc:
             self.logic.restore_configuration_state(previous, emit_signals=False)
             self._load_from_logic_config()
-            self._log_event("ERROR", f"[ArtificialChannel2D] Set config failed: {exc}")
+            self._log_event("ERROR", f"[ArtificialChannel] Set config failed: {exc}")
             QtWidgets.QMessageBox.warning(self, "Set Config Failed", str(exc))
             return False
 
@@ -260,7 +260,7 @@ class ArtificialPage(QtWidgets.QWidget):
         )
         self._log_event(
             "INFO",
-            f"[ArtificialChannel2D] Configuration applied: {'/'.join(self.logic.artificial_channels)} "
+            f"[ArtificialChannel] Configuration applied: {'/'.join(self.logic.artificial_channels)} "
             f"mapped to {'/'.join(self.logic.original_channels)}.",
         )
         # Nothing was written; show where the two outputs are now.
@@ -272,7 +272,7 @@ class ArtificialPage(QtWidgets.QWidget):
         try:
             state = self.logic.read_all_channel_values(adopt=not self._is_busy())
         except Exception as exc:
-            self._log_event("WARNING", f"[ArtificialChannel2D] {exc}")
+            self._log_event("WARNING", f"[ArtificialChannel] {exc}")
             return False
         unknown = [
             name for name in self.logic.original_channels if isinstance(state[name], str)
@@ -280,7 +280,7 @@ class ArtificialPage(QtWidgets.QWidget):
         if unknown:
             self._log_event(
                 "WARNING",
-                f"[ArtificialChannel2D] The present value of {' and '.join(unknown)} is unknown. "
+                f"[ArtificialChannel] The present value of {' and '.join(unknown)} is unknown. "
                 "Choose a readback channel, then press Set in config.",
             )
         return not unknown
@@ -290,7 +290,7 @@ class ArtificialPage(QtWidgets.QWidget):
             state = self.logic.state
             self._log_event(
                 "INFO",
-                "[ArtificialChannel2D] Read "
+                "[ArtificialChannel] Read "
                 + ", ".join(
                     f"{name}={self._format_value(state[name])}"
                     for name in (*self.logic.original_channels, *self.logic.artificial_channels)
@@ -307,18 +307,19 @@ class ArtificialPage(QtWidgets.QWidget):
             return
         if self.logic.moving:
             self._log_event(
-                "WARNING", "[ArtificialChannel2D] Not set: a scan or queue write is moving these channels."
+                "WARNING", "[ArtificialChannel] Not set: a scan or queue write is moving these channels."
             )
             return
         target = self._chosen_target()
         self._log_event(
             "INFO",
-            "[ArtificialChannel2D] Requested artificial target "
+            "[ArtificialChannel] Requested artificial target "
             + ", ".join(f"{name}={value:.6f}" for name, value in target.items())
             + ".",
         )
         self._set_value_text = self.setvalue_pushButton.text()
         self.setvalue_pushButton.setText("Stop")
+        self.readvalue_pushButton.setEnabled(False)
         self._move_thread = threading.Thread(
             target=self._move, args=(target,), name="artificial-set-value", daemon=True
         )
@@ -339,14 +340,15 @@ class ArtificialPage(QtWidgets.QWidget):
         self._move_thread.join()
         self._move_thread = None
         self.setvalue_pushButton.setText(self._set_value_text)
+        self.readvalue_pushButton.setEnabled(True)
         if failure:
-            self._log_event("ERROR", f"[ArtificialChannel2D] Set value failed: {failure}")
+            self._log_event("ERROR", f"[ArtificialChannel] Set value failed: {failure}")
             QtWidgets.QMessageBox.warning(self, "Set Value Failed", failure)
 
     def _on_save_config_clicked(self):
         file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
-            "Save Artificial Channel 2D Config",
+            "Save Artificial Channel Config",
             "",
             "JSON Files (*.json);;All Files (*)",
         )
@@ -360,15 +362,15 @@ class ArtificialPage(QtWidgets.QWidget):
             with open(file_path, "w", encoding="utf-8") as handle:
                 json.dump(config, handle, indent=2)
         except Exception as exc:
-            self._log_event("ERROR", f"[ArtificialChannel2D] Save config failed: {exc}")
+            self._log_event("ERROR", f"[ArtificialChannel] Save config failed: {exc}")
             return
 
-        self._log_event("INFO", f"[ArtificialChannel2D] Config saved to '{file_path}'.")
+        self._log_event("INFO", f"[ArtificialChannel] Config saved to '{file_path}'.")
 
     def _on_load_config_clicked(self):
         file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
-            "Load Artificial Channel 2D Config",
+            "Load Artificial Channel Config",
             "",
             "JSON Files (*.json);;All Files (*)",
         )
@@ -389,17 +391,17 @@ class ArtificialPage(QtWidgets.QWidget):
                 raise ValueError(f"original channel(s) not available: {missing}")
             self._show_config(config)
         except Exception as exc:
-            self._log_event("ERROR", f"[ArtificialChannel2D] Load config failed: {exc}")
+            self._log_event("ERROR", f"[ArtificialChannel] Load config failed: {exc}")
             self._load_from_logic_config()
             return
 
         if not self._on_set_config_clicked():
             self._log_event(
                 "ERROR",
-                "[ArtificialChannel2D] Load config failed: imported values could not be applied.",
+                "[ArtificialChannel] Load config failed: imported values could not be applied.",
             )
             return
-        self._log_event("INFO", f"[ArtificialChannel2D] Config loaded from '{file_path}'.")
+        self._log_event("INFO", f"[ArtificialChannel] Config loaded from '{file_path}'.")
 
     @staticmethod
     def _format_value(value):

@@ -171,12 +171,13 @@ class ArtificialChannels:
             {"name": entry.name, **entry.channel.record()} for entry in self.used_by(scan_channels)
         ]
 
-    def shared_outputs(self, scan_channels) -> list[str]:
-        """One sentence for each output channel that several of the artificial
-        channels used by a scan move."""
+    def shared_outputs(self, scan_channels, device_channel=str) -> list[str]:
+        """One sentence for each output that several of the artificial channels
+        set by a scan (``scan_channels``) move. ``device_channel(output)``
+        gives the raw output behind a compensated one."""
         owners: dict[str, list[str]] = {}
         for entry in self.used_by(scan_channels):
-            for output in entry.channel.original_channels:
+            for output in map(device_channel, entry.channel.original_channels):
                 owners.setdefault(output, []).append(entry.name)
         return [
             f"{output} is moved by {' and '.join(names)}"

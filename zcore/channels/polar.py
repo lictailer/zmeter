@@ -10,7 +10,8 @@ grows counter-clockwise. With ``s`` the micrometers per volt of each output::
 
 Writing ``along``, ``across`` or ``angle`` moves at once. The center is in the
 units of the outputs. A new center moves nothing; the next of these writes
-uses it, with the values the other two were set to last.
+uses it, with the values the other two were set to last. In one scan point the
+center is written first.
 
 The center is set by hand (``center_x``, ``center_y``), or follows a device
 that finds it, plus a fixed offset. Such a device has
@@ -114,6 +115,10 @@ class PolarChannel(OutputPairChannel):
             [tuple(limits[axis]) for axis in "xy"],
             [str(readbacks.get(axis) or "") for axis in "xy"],
         )
+        if device and not all(map(self.readback_of, outputs)):
+            # Every run of the device moves the outputs, so the next move must
+            # find out where they are to go there in small steps.
+            raise ValueError(f"To follow '{device}', choose a readback for both output channels.")
         self.artificial_channels = names
         self.angle = _finite(config.get("angle", 0.0), "angle")
         self.center = _pair(config.get("center") or {}, 0.0)
@@ -148,9 +153,12 @@ class PolarChannel(OutputPairChannel):
 
     def record(self) -> dict[str, Any]:
         """``to_config`` plus ``centers_used``, which this object fills while
-        the scan runs: each center a move used, in order."""
+        the scan runs: each center a move used, in order. ``center`` is the
+        one the next write would use, null when a followed device has none
+        yet."""
         self._centers_used = []
-        return {**self.to_config(), "centers_used": self._centers_used}
+        center = dict(zip("xy", self.present_center() or (None, None)))
+        return {**self.to_config(), "center": center, "centers_used": self._centers_used}
 
     # --- the center -----------------------------------------------------------
 
