@@ -278,6 +278,11 @@ Made precise by ramps, stops and polling (phase 1, PR 5, `zcore/runner.py`):
   connect, whoever wrote it, without a queue entry or a driver call (phase 2
   U2, [ADR 006](006-channel-layer-and-safety-gate.md) section 13). A
   parameter not written yet is read once.
+- `Operation.ramp_together(values, group, index)` ramps parameters in step
+  with other Runners (phase 2 U3, ADR 006 section 14). It obeys the same
+  limit checks, cancellation, deadline and history rules as a single ramp;
+  the rate and threshold are the declared ones, the steps come from the
+  group.
 - `wait_stable(name)` runs on the caller's thread and reads through the
   queue, so the device stays free between readings. Every reading must lie
   within the tolerance of a target (by default the last value written

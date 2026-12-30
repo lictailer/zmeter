@@ -683,6 +683,12 @@ class ShiftCompensationLogic:
         mappings = [m for m in self._published_mappings() if m.target_set == target_set]
         return float(value) - self._target_correction(mappings, ctx)
 
+    def compensated_value(self, target_set: str, value: float, ctx: VirtualContext) -> float:
+        """What a request of ``value`` writes to ``target_set`` now."""
+
+        mappings = [m for m in self._published_mappings() if m.target_set == target_set]
+        return float(value) + self._target_correction(mappings, ctx)
+
     def write_target(self, target_set: str, value: float, ctx: VirtualContext) -> WriteResult:
         """Setter of ``compensated_target_<target_set>``."""
 
@@ -811,6 +817,13 @@ class CompensatedTarget:
 
     def requested_value(self, value, ctx: VirtualContext) -> float:
         return self._logic.requested_target(self._target, value, ctx)
+
+    def device_value(self, value, ctx: VirtualContext) -> float:
+        return self._logic.compensated_value(self._target, value, ctx)
+
+    @property
+    def write_lock(self) -> threading.Lock:
+        return self._logic._lock_for_target(self._target)
 
     def write(self, value, ctx: VirtualContext) -> WriteResult:
         return self._logic.write_target(self._target, value, ctx)

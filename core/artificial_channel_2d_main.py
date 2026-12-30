@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from copy import deepcopy
 from typing import Callable
 
@@ -14,6 +15,9 @@ from .nested_menu import NestedMenu
 
 
 class ArtificialChannel2D(QtWidgets.QWidget):
+    # The move of Set Value ended; the text says what failed ("" when nothing).
+    sig_move_ended = QtCore.pyqtSignal(str)
+
     def __init__(
         self,
         logic: ArtificialChannelLogic,
@@ -37,6 +41,7 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         self._on_config_applied = on_config_applied
         self._is_busy = is_busy or (lambda: False)
         self._available_original_channels: set[str] = set()
+        self._move_thread: threading.Thread | None = None
 
         self._install_nested_menus(
             setter_equipment_info, getter_equipment_info or {}, history_channels
@@ -181,6 +186,7 @@ class ArtificialChannel2D(QtWidgets.QWidget):
     def _connect_signals(self):
         self.setconfig_pushButton.clicked.connect(self._on_set_config_clicked)
         self.setvalue_pushButton.clicked.connect(self._on_set_value_clicked)
+        self.sig_move_ended.connect(self._on_move_ended)
         self.readvalue_pushButton.clicked.connect(self._on_read_clicked)
         for output, readback in self._output_menus():
             output.menu_chosen.connect(
@@ -393,6 +399,16 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             )
 
     def _on_set_value_clicked(self):
+        """Move to the target. A ramp takes as long as the devices need, so
+        it runs on its own thread, and the button is Stop meanwhile."""
+        if self._move_thread is not None:
+            self.logic.stop()
+            return
+        if self.logic.moving:
+            self._log_event(
+                "WARNING", "[ArtificialChannel2D] Not set: a scan or queue write is moving these channels."
+            )
+            return
         target_x = self.ACx_setvalue_doubleSpinBox.value()
         target_y = self.ACy_setvalue_doubleSpinBox.value()
         self._log_event(
@@ -401,11 +417,31 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             f"{self.logic.artificial_channel_x_name}={target_x:.6f}, "
             f"{self.logic.artificial_channel_y_name}={target_y:.6f}.",
         )
+        self._set_value_text = self.setvalue_pushButton.text()
+        self.setvalue_pushButton.setText("Stop")
+        self._move_thread = threading.Thread(
+            target=self._move, args=(target_x, target_y), name="artificial-set-value", daemon=True
+        )
+        self._move_thread.start()
+
+    def _move(self, target_x: float, target_y: float) -> None:
+        failure = ""
         try:
             self.logic.set_artificial_channel_values(target_x, target_y)
         except Exception as exc:
-            self._log_event("ERROR", f"[ArtificialChannel2D] Set value failed: {exc}")
-            QtWidgets.QMessageBox.warning(self, "Set Value Failed", str(exc))
+            failure = str(exc) or type(exc).__name__
+        try:
+            self.sig_move_ended.emit(failure)
+        except RuntimeError:  # the window is gone (application shutdown)
+            pass
+
+    def _on_move_ended(self, failure: str) -> None:
+        self._move_thread.join()
+        self._move_thread = None
+        self.setvalue_pushButton.setText(self._set_value_text)
+        if failure:
+            self._log_event("ERROR", f"[ArtificialChannel2D] Set value failed: {failure}")
+            QtWidgets.QMessageBox.warning(self, "Set Value Failed", failure)
 
     def _get_current_config_for_save(self) -> dict:
         coordinate_pairs = []

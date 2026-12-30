@@ -185,7 +185,10 @@ class Ramp:
     ``threshold`` (optional) is a distance in parameter units, a number or the
     name of another readable numeric parameter, like ``rate``. A write whose
     distance from the read start value is at most the threshold is one write,
-    without steps. ``None`` (the default) and ``0`` always step."""
+    without steps. ``None`` (the default) and ``0`` always step.
+
+    Outputs that ramp together (``zcore/ramp_group.py``) use the same rate and
+    threshold; the one that needs less time goes slower than its rate."""
 
     rate: float | str
     interval: float = 0.05

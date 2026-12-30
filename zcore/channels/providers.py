@@ -180,6 +180,36 @@ class RunnerProvider:
             raise DeviceOperationError(runner.name, operation.describe(), result)
         return result.value
 
+    def ramps(self, device: str, name: str) -> bool:
+        """True for a scan control that declares a ramp."""
+        return name in self._setters().get(device, {}) and self._runners()[device].ramps(name)
+
+    def ramp_together(self, device: str, values: Mapping[str, Any], group, index: int, source: WriteSource):
+        """Run the part of ``device`` in a ``RampGroup`` move and return the
+        Runner's ``Result``; the other members see how it ended."""
+        runner = self._runners()[device]
+        operation = Operation.ramp_together(values, group, index, source=RUNNER_SOURCES[WriteSource(source)])
+
+        def run():
+            future = runner.submit(operation, Priority.SCAN)
+            group.attach(index, future)
+            result = future.result()
+            if result.status is Status.TIMEOUT and index in group.reading:
+                group.cannot_read(index)
+            return result
+
+        try:
+            return self._guard(device, run)
+        except Exception as exc:  # the device manager refused the call
+            if not runner.is_connected:
+                group.cannot_read(index)
+            group.abort(f"{device}: {exc}")
+            raise
+
+    def halted(self, device: str) -> bool:
+        """A scan Stop or force stop ended the writes of ``device``."""
+        return self._runners()[device].halted
+
     def has_history(self, device: str, name: str) -> bool:
         """Scan controls with a value have a History; a trigger has none."""
         runner = self._runners()[device]

@@ -97,10 +97,10 @@ class GateLab:
     """Gates ``g1`` and ``g2`` with ``n = V1 + V2`` and ``E = V1 - V2`` over
     ``channel`` of each. ``old`` adds plain devices by name."""
 
-    def __init__(self, test, *, channel="V", limits=(-20.0, 20.0), old=None):
+    def __init__(self, test, *, channel="V", limits=(-20.0, 20.0), old=None, gates=("g1", "g2")):
         self.drivers = {}
         devices = {}
-        for name in ("g1", "g2"):
+        for name in gates:
             device = Gate(GateDriver())
             self.drivers[name] = device.driver
             devices[name] = RunnerDevice(device, name)
