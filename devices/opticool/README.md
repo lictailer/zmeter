@@ -21,7 +21,9 @@ The hardware prints a warning for temperatures outside 1.5–350 K but still sen
 
 ## Stable waits and lifecycle
 
-Temperature wait exits on vendor `Stable`, a 50-sample standard-deviation threshold below 0.0001 K, or a user abort. Field wait exits on vendor `Holding` or abort. Neither loop has an overall timeout in current logic.
+Field wait finishes when the vendor status is `Holding` and the readback is within 0.002 T of the target, both for 1 s without a break. Temperature wait finishes when the status is `Stable` and the readback is within 0.05 K or 0.5 % of the target (the larger one), both for 1 s; a 50-sample standard deviation below 0.0001 K also finishes it, but only inside that range. The readback check is needed because the status can still describe the previous setpoint right after a set command.
+
+If the status stays settled away from the target for 60 s, for example because the command was refused, the wait raises an error, which stops a running scan. A user abort ends either wait. There is no overall timeout: a temperature that never enters the range and never reports `Stable` waits until abort. The limits are constants at the top of `opticool_logic.py`.
 
 The widget runs jobs in a `QThread` and exposes an abort button for stable waits; the manager maps that abort request to force-stop. There are no `start_scan` or `stop_scan` hooks. `terminate_dev` waits up to two seconds and then disconnects; it does not guarantee a long wait has stopped. These are accepted registration limitations.
 
@@ -31,4 +33,4 @@ Agents must not load/use the vendor API to connect, set temperature/field, wait,
 
 Hardware-independent syntax check: `python -B -m py_compile devices/opticool/opticool_hardware.py devices/opticool/opticool_logic.py devices/opticool/opticool_main.py`. It does not prove that pythonnet or the vendor DLL can load.
 
-**User-executed hardware test:** with the OptiCool in a known safe state, confirm the vendor application and emergency procedures; connect and read temperature/field without changing them; set each target equal to its current readback; exercise and abort both stable-wait paths; make only lab-approved small temperature and field changes inside configured rate/limit bounds; terminate; and verify the instrument remains in the intended holding state. Do not use the current software warning as a temperature interlock.
+**User-executed hardware test:** with the OptiCool in a known safe state, confirm the vendor application and emergency procedures; connect and read temperature/field without changing them; set each target equal to its current readback; exercise and abort both stable-wait paths; check that each stable wait ends only after the ramp, once at the highest field normally used, and increase `FIELD_TOLERANCE_T` if a correct field is reported as "not at the target"; make only lab-approved small temperature and field changes inside configured rate/limit bounds; terminate; and verify the instrument remains in the intended holding state. Do not use the current software warning as a temperature interlock.

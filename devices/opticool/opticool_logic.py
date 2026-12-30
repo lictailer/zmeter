@@ -4,6 +4,16 @@ import time
 import numpy as np
 
 
+# A stable wait finishes when the reading is this close to the target and the
+# OptiCool has reported a settled status for HOLD_TIME_S without a break.
+FIELD_TOLERANCE_T = 0.002
+TEMPERATURE_TOLERANCE_K = 0.05
+TEMPERATURE_TOLERANCE_FRACTION = 0.005  # used when larger than the value above
+HOLD_TIME_S = 1.0
+# Settled away from the target for this long means the setpoint was not taken.
+WRONG_VALUE_TIMEOUT_S = 60.0
+
+
 class OptiCool_Logic(QtCore.QThread):
 
     # Read-only getters recorded by setup capture at scan start and end.
@@ -94,6 +104,10 @@ class OptiCool_Logic(QtCore.QThread):
         )
         wait_start = time.monotonic()
         read_arr = np.zeros(50)
+        tolerance_k = max(
+            TEMPERATURE_TOLERANCE_K, TEMPERATURE_TOLERANCE_FRACTION * abs(target_k)
+        )
+        near_since = away_since = None
         try:
             while True:
                 [status, val, temperature_status_string] = self.hardware.get_temperature()
@@ -109,20 +123,31 @@ class OptiCool_Logic(QtCore.QThread):
                     )
                     break
 
-                if temperature_status_string in ["Stable"]:
+                now = time.monotonic()
+                near = abs(val - target_k) <= tolerance_k
+                stable = temperature_status_string == "Stable"
+                near_since = (near_since or now) if stable and near else None
+                away_since = (away_since or now) if stable and not near else None
+
+                if near_since is not None and now - near_since >= HOLD_TIME_S:
                     elapsed_s = time.monotonic() - wait_start
                     self.sig_status.emit(
                         "Temperature stable reached at "
                         f"{val:.5f} K in {elapsed_s:.1f} s."
                     )
                     break
-                elif np.std(read_arr) < 0.0001:
+                elif near and np.std(read_arr) < 0.0001:
                     elapsed_s = time.monotonic() - wait_start
                     self.sig_status.emit(
                         "Temperature considered stable by std threshold in "
                         f"{elapsed_s:.1f} s."
                     )
                     break
+                elif away_since is not None and now - away_since >= WRONG_VALUE_TIMEOUT_S:
+                    raise RuntimeError(
+                        f"Temperature is stable at {val:.5f} K, "
+                        f"not at the target {target_k:.5f} K."
+                    )
                 time.sleep(0.1)
         finally:
             self.abort_stable_wait_requested = False
@@ -150,6 +175,7 @@ class OptiCool_Logic(QtCore.QThread):
         self.set_field(target_t)
         self.sig_status.emit(f"Waiting for field to stabilize at {target_t:.6f} T...")
         wait_start = time.monotonic()
+        near_since = away_since = None
         try:
             while True:
                 [status, val, field_status_string] = self.hardware.get_field()
@@ -163,13 +189,24 @@ class OptiCool_Logic(QtCore.QThread):
                     )
                     break
 
-                if field_status_string == "Holding":
+                now = time.monotonic()
+                near = abs(val / 10000 - target_t) <= FIELD_TOLERANCE_T
+                holding = field_status_string == "Holding"
+                near_since = (near_since or now) if holding and near else None
+                away_since = (away_since or now) if holding and not near else None
+
+                if near_since is not None and now - near_since >= HOLD_TIME_S:
                     elapsed_s = time.monotonic() - wait_start
                     self.sig_status.emit(
                         "Field stable reached at "
                         f"{val/10000:.6f} T in {elapsed_s:.1f} s."
                     )
                     break
+                elif away_since is not None and now - away_since >= WRONG_VALUE_TIMEOUT_S:
+                    raise RuntimeError(
+                        f"Field is holding at {val/10000:.6f} T, "
+                        f"not at the target {target_t:.6f} T."
+                    )
                 time.sleep(0.01)
         finally:
             self.abort_stable_wait_requested = False
