@@ -147,7 +147,7 @@ class Lab:
             resolve_device_label=lambda _channel: "g",
         )
         self.pair.RAMP_INTER_STEP_DELAY_S = 0.0
-        self.service.add_provider(artificial_provider(self.pair))
+        self.service.add_provider(artificial_provider(lambda: [self.pair]))
         return self.pair
 
 

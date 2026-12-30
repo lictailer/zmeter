@@ -329,7 +329,7 @@ class GroupedCallTests(unittest.TestCase):
         service = devices.service()
         pair = FakeArtificialPair()
         pair.answer = {"aborted": True}
-        service.add_provider(artificial_provider(pair))
+        service.add_provider(artificial_provider(lambda: [pair]))
         results = service.write_many(
             {
                 "artificial_channel": {

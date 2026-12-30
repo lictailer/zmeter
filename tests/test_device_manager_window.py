@@ -1252,7 +1252,7 @@ class CatalogAfterEnterTests(AfterEnterTestCase):
     catalog: the artificial channel's Set config still works."""
 
     def set_artificial_config(self, main, x, y):
-        window = main.artificial_channel_2d
+        window = main.artificial_channels_window.current_page
         window.ocx_nested_menu.set_chosen_one(x)
         window.ocy_nested_menu.set_chosen_one(y)
         shown = []
@@ -1260,7 +1260,7 @@ class CatalogAfterEnterTests(AfterEnterTestCase):
             applied = window._on_set_config_clicked()
         self.assertEqual(shown, [])
         self.assertTrue(applied)
-        self.assertEqual(main.artificial_channel_logic.original_channels, (x, y))
+        self.assertEqual(main.artificial_channels_window.current_page.logic.original_channels, (x, y))
 
     def states(self):
         return {record.device_id: record.state.value for record in self.start.manager.snapshot().records}

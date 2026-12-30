@@ -99,7 +99,7 @@ class FakeChannelService(ChannelService):
     ):
         super().__init__(_FunctionProvider(devices, write, read), record=record)
         if artificial is not None:
-            self.add_provider(artificial_provider(getattr(artificial, "pair", artificial)))
+            self.add_provider(artificial_provider(lambda: [getattr(artificial, "pair", artificial)]))
         if compensation is not None:
             for provider in compensation_providers(compensation):
                 self.add_provider(provider)

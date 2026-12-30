@@ -15,6 +15,13 @@ from .nested_menu import NestedMenu
 
 
 class ArtificialChannel2D(QtWidgets.QWidget):
+    """The page of one linear artificial channel (n and E over two outputs).
+
+    ``change(mutate)`` runs ``mutate()``, which installs a new configuration,
+    and undoes it when it is refused (``SessionChannels.change_artificial``).
+    """
+
+    sig_configured = QtCore.pyqtSignal()  # Set Config was applied
     # The move of Set Value ended; the text says what failed ("" when nothing).
     sig_move_ended = QtCore.pyqtSignal(str)
 
@@ -22,23 +29,19 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         self,
         logic: ArtificialChannelLogic,
         setter_equipment_info: dict,
-        on_config_preflight: Callable[..., None] | None = None,
-        on_config_applied: Callable[[], None] | None = None,
         parent: QtWidgets.QWidget | None = None,
         *,
         getter_equipment_info: dict | None = None,
         history_channels=(),
         is_busy: Callable[[], bool] | None = None,
+        change: Callable[[Callable[[], None]], object] | None = None,
     ):
         super().__init__(parent)
         uic.loadUi("core/ui/artificial_channel_2D.ui", self)
-        self.setWindowFlag(QtCore.Qt.WindowType.Window, True)
-        self.setWindowModality(QtCore.Qt.WindowModality.NonModal)
 
         self.logic = logic
         configure_device_log(self.log_plainTextEdit)
-        self._on_config_preflight = on_config_preflight
-        self._on_config_applied = on_config_applied
+        self._change = change or (lambda mutate: mutate())
         self._is_busy = is_busy or (lambda: False)
         self._available_original_channels: set[str] = set()
         self._move_thread: threading.Thread | None = None
@@ -50,7 +53,6 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         self._load_from_logic_config()
         self._update_target_labels(self.logic.state)
         self._update_state_labels(self.logic.state)
-        self.setWindowTitle("artificial channel 2D")
         self._append_log(
             "INFO",
             "Artificial channel ready: "
@@ -182,6 +184,15 @@ class ArtificialChannel2D(QtWidgets.QWidget):
 
         self._channel_choices = deepcopy(channel_choices)
         self._available_original_channels = available_channels
+
+    def chosen_outputs(self) -> tuple[str, str]:
+        menus = (self.ocx_nested_menu, self.ocy_nested_menu)
+        return tuple(menu.name or menu.unresolved_name for menu in menus)
+
+    def choose_outputs(self, outputs: tuple[str, str]) -> None:
+        self.ocx_nested_menu.set_chosen_one(outputs[0])
+        self.ocy_nested_menu.set_chosen_one(outputs[1])
+        self._refresh_readback_choices()
 
     def _connect_signals(self):
         self.setconfig_pushButton.clicked.connect(self._on_set_config_clicked)
@@ -319,27 +330,20 @@ class ArtificialChannel2D(QtWidgets.QWidget):
 
         previous_logic_state = self.logic.capture_configuration_state()
         try:
-            if self._on_config_preflight is not None:
-                self._on_config_preflight(
+            self._change(
+                lambda: self.logic.apply_configuration(
                     original_channel_x_name=original_channel_x_name,
                     original_channel_y_name=original_channel_y_name,
                     artificial_channel_x_name=artificial_channel_x_name,
                     artificial_channel_y_name=artificial_channel_y_name,
+                    coordinate_pairs=coordinate_pairs,
+                    original_channel_x_limits=x_limits,
+                    original_channel_y_limits=y_limits,
+                    original_channel_x_readback=self.ocx_readback_menu.name,
+                    original_channel_y_readback=self.ocy_readback_menu.name,
+                    emit_signals=False,
                 )
-            self.logic.apply_configuration(
-                original_channel_x_name=original_channel_x_name,
-                original_channel_y_name=original_channel_y_name,
-                artificial_channel_x_name=artificial_channel_x_name,
-                artificial_channel_y_name=artificial_channel_y_name,
-                coordinate_pairs=coordinate_pairs,
-                original_channel_x_limits=x_limits,
-                original_channel_y_limits=y_limits,
-                original_channel_x_readback=self.ocx_readback_menu.name,
-                original_channel_y_readback=self.ocy_readback_menu.name,
-                emit_signals=False,
             )
-            if self._on_config_applied is not None:
-                self._on_config_applied()
         except Exception as exc:
             self.logic.restore_configuration_state(
                 previous_logic_state,
@@ -366,6 +370,7 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         )
         # Nothing was written; show where the two outputs are now.
         self._show_present_values()
+        self.sig_configured.emit()
         return True
 
     def _show_present_values(self) -> bool:
@@ -443,67 +448,6 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             self._log_event("ERROR", f"[ArtificialChannel2D] Set value failed: {failure}")
             QtWidgets.QMessageBox.warning(self, "Set Value Failed", failure)
 
-    def _get_current_config_for_save(self) -> dict:
-        coordinate_pairs = []
-        for original_xy, artificial_xy in self.logic.coordinate_pairs:
-            coordinate_pairs.append(
-                [
-                    [float(original_xy[0]), float(original_xy[1])],
-                    [float(artificial_xy[0]), float(artificial_xy[1])],
-                ]
-            )
-
-        original_x_limits = self.logic.original_channel_limits[
-            self.logic.original_channel_x_name
-        ]
-        original_y_limits = self.logic.original_channel_limits[
-            self.logic.original_channel_y_name
-        ]
-        artificial_x_limits = self.logic.artificial_channel_limits[
-            self.logic.artificial_channel_x_name
-        ]
-        artificial_y_limits = self.logic.artificial_channel_limits[
-            self.logic.artificial_channel_y_name
-        ]
-
-        return {
-            "original_channels": {
-                "x": self.logic.original_channel_x_name,
-                "y": self.logic.original_channel_y_name,
-            },
-            "readbacks": {
-                axis: self.logic.readback_of(name)
-                for axis, name in zip("xy", self.logic.original_channels)
-            },
-            "artificial_channels": {
-                "x": self.logic.artificial_channel_x_name,
-                "y": self.logic.artificial_channel_y_name,
-            },
-            "coordinate_pairs": coordinate_pairs,
-            "original_channel_limits": {
-                "x": [float(original_x_limits[0]), float(original_x_limits[1])],
-                "y": [float(original_y_limits[0]), float(original_y_limits[1])],
-            },
-            "artificial_channel_limits": {
-                "x": [float(artificial_x_limits[0]), float(artificial_x_limits[1])],
-                "y": [float(artificial_y_limits[0]), float(artificial_y_limits[1])],
-            },
-            "equations": {
-                "forward_x": self.logic.equations.get(
-                    self.logic.artificial_channel_x_name, "Unknown"
-                ),
-                "forward_y": self.logic.equations.get(
-                    self.logic.artificial_channel_y_name, "Unknown"
-                ),
-                "inverse_x": self.logic.inverse_equations.get(
-                    self.logic.original_channel_x_name, "Unknown"
-                ),
-                "inverse_y": self.logic.inverse_equations.get(
-                    self.logic.original_channel_y_name, "Unknown"
-                ),
-            },
-        }
-
     def _on_save_config_clicked(self):
         file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
@@ -517,7 +461,7 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             file_path = f"{file_path}.json"
 
         try:
-            config = self._get_current_config_for_save()
+            config = self.logic.to_config()
             with open(file_path, "w", encoding="utf-8") as handle:
                 json.dump(config, handle, indent=2)
         except Exception as exc:
@@ -540,6 +484,10 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             with open(file_path, "r", encoding="utf-8") as handle:
                 config = json.load(handle)
 
+            # Files saved before phase 2 U4 have no type: they are linear.
+            kind = config.get("type", self.logic.type)
+            if kind != self.logic.type:
+                raise ValueError(f"this is a {kind} artificial channel, not a {self.logic.type} one.")
             original_channels = config["original_channels"]
             artificial_channels = config["artificial_channels"]
             coordinate_pairs_raw = config["coordinate_pairs"]

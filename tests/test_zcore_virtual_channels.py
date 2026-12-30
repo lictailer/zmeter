@@ -74,7 +74,7 @@ class ArtificialLab(Lab):
         self.pair.RAMP_INTER_STEP_DELAY_S = 0.0
         self.events = []
         self.pair.events.subscribe(self.events.append)
-        self.service.add_provider(artificial_provider(self.pair))
+        self.service.add_provider(artificial_provider(lambda: [self.pair]))
 
     def write(self, name, value, **options):
         with redirect_stdout(io.StringIO()):

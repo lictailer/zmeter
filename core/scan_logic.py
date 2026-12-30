@@ -507,12 +507,12 @@ class ScanLogic(QtCore.QThread):
             ]
         )
 
-    def looping(self, current_level, pair_incomplete=False):
-        """Run one level. ``pair_incomplete``: the level above wrote one
-        channel of a coupled pair, its target was refused, and this level
-        writes the other channel (``_lower_level_completes_artificial_pair``).
-        Until such a write succeeds the outputs are not at the scan's
-        coordinates, so the points stay NaN."""
+    def looping(self, current_level, incomplete=()):
+        """Run one level. ``incomplete``: the coupled groups (artificial
+        channels) whose target the level above could not reach and that this
+        level completes (``_lower_level_completes``). Until a write to such a
+        group succeeds the outputs are not at the scan's coordinates, so the
+        points stay NaN."""
         # Base case
         if current_level == -1:
             return
@@ -561,11 +561,15 @@ class ScanLogic(QtCore.QThread):
             # its writes was refused. A target the artificial channel itself
             # refused also skips the lower levels.
             self._count_refused(current_level, results)
-            skip_by_artificial = any(result.refused_by_virtual for result in results)
-            if pair_incomplete and not skip_by_artificial:
-                pair_incomplete = not self._writes_coupled_channel(results)
-            skip_by_artificial = skip_by_artificial or pair_incomplete
-            skip_current_point = skip_by_artificial or any(
+            refused_groups = [
+                self._coupled_group(result.channel) for result in results if result.refused_by_virtual
+            ]
+            written = {result.channel for result in results}
+            incomplete = [
+                group for group in incomplete if group in refused_groups or not group & written
+            ]
+            unreached = list(dict.fromkeys([*refused_groups, *incomplete]))
+            skip_current_point = bool(unreached) or any(
                 result.refused for result in results
             )
 
@@ -624,12 +628,8 @@ class ScanLogic(QtCore.QThread):
                 ]
             )
 
-            continue_lower_scan = (
-                not skip_by_artificial
-                or self._lower_level_completes_artificial_pair(current_level)
-            )
-            if continue_lower_scan:
-                self.looping(current_level - 1, skip_by_artificial)
+            if all(self._lower_level_completes(group, current_level) for group in unreached):
+                self.looping(current_level - 1, unreached)
 
             average_changed_getter_indices = []
             for getter_index, getter_spec in enumerate(self.level_getter_specs[current_level]):
@@ -703,7 +703,8 @@ class ScanLogic(QtCore.QThread):
             pair = self._swept_pair(result.channel)
             if pair:
                 if result.refused_by_virtual:
-                    if self._lower_level_completes_artificial_pair(level_index):
+                    group = self._coupled_group(result.channel)
+                    if self._lower_level_completes(group, level_index):
                         continue
                     points = self._pair_points_below(pair, level_index)
                 names, value = " and ".join(pair), f"{result.channel} = {result.value}"
@@ -718,11 +719,17 @@ class ScanLogic(QtCore.QThread):
         """The channels of the artificial pair of ``channel`` that this scan
         writes, or an empty tuple when it belongs to no pair."""
         swept = {name for setters in self.level_setters for name in setters}
+        group = self._coupled_group(channel)
+        return tuple(sorted(group & swept)) if len(group) > 1 else ()
+
+    def _coupled_group(self, channel):
+        """The full names of the channels that form one target with
+        ``channel`` (an artificial pair), itself included."""
         for group in self.channels.coupled_groups():
-            names = sorted(member.full for member in group)
+            names = frozenset(member.full for member in group)
             if channel in names:
-                return tuple(name for name in names if name in swept)
-        return ()
+                return names
+        return frozenset({channel})
 
     def _pair_points_below(self, pair, level_index):
         """How many points of the lowest level that writes the pair one point
@@ -731,34 +738,14 @@ class ScanLogic(QtCore.QThread):
         lowest = min(i for i, setters in enumerate(self.level_setters) if set(pair) & set(setters))
         return math.prod(self.level_target_counts[lowest:level_index])
 
-    def _lower_level_completes_artificial_pair(self, current_level):
-        """True when this level writes one channel of the artificial pair and
-        the level below writes the other (a pair split over two levels)."""
+    def _lower_level_completes(self, group, current_level):
+        """True when this level writes one channel of ``group`` and the level
+        below writes another one (a pair split over two levels)."""
         if current_level <= 0:
             return False
-
-        current_setters = set(self.level_setters[current_level])
-        lower_setters = set(self.level_setters[current_level - 1])
-        for group in self.channels.coupled_groups():
-            names = sorted(channel.full for channel in group)
-            if len(names) != 2:
-                continue
-            first_channel, second_channel = names
-            if (
-                first_channel in current_setters and second_channel in lower_setters
-            ) or (
-                second_channel in current_setters and first_channel in lower_setters
-            ):
-                return True
-        return False
-
-    def _writes_coupled_channel(self, results):
-        """True when one of ``results`` is a write to a channel of a coupled
-        pair."""
-        coupled = {
-            channel.full for group in self.channels.coupled_groups() for channel in group
-        }
-        return any(result.channel in coupled for result in results)
+        current = group & set(self.level_setters[current_level])
+        lower = group & set(self.level_setters[current_level - 1])
+        return bool(current and lower) and len(current | lower) > 1
 
     def store_getter_value(self, level_index, getter_index, value):
         indices_slice = slice(self.max_level, level_index, -1)

@@ -148,10 +148,11 @@ class VirtualProvider:
 
     ``channels()`` returns ``{name: VirtualChannel}``; it is read at every
     call, because a configuration change can rename or replace them.
-    ``coupled``: the channels form one point together (the artificial pair);
-    ``preview(targets)`` then tells which targets it would refuse and where
-    they put its original channels (``zcore/channels/skip_count.py``).
-    ``reset()`` is called at scan start and end.
+    ``groups()`` returns ``[(names, preview), ...]``: channels that form one
+    point together (an artificial pair). ``preview(targets)``, or None, tells
+    which targets the group would refuse and where they put its original
+    channels (``zcore/channels/skip_count.py``). ``reset()`` is called at scan
+    start and end.
     """
 
     origin = Origin.VIRTUAL
@@ -161,14 +162,12 @@ class VirtualProvider:
         device: str,
         channels: Callable[[], Mapping[str, VirtualChannel]],
         *,
-        coupled: bool = False,
-        preview: Callable | None = None,
+        groups: Callable[[], list[tuple[tuple[str, ...], Callable | None]]] | None = None,
         reset: Callable[[], None] | None = None,
     ):
         self.device = device
         self._channels = channels
-        self._coupled = bool(coupled)
-        self.preview = preview
+        self._groups = groups or (lambda: [])
         self._reset = reset
 
     def devices(self) -> tuple[str, ...]:
@@ -189,10 +188,14 @@ class VirtualProvider:
             self._reset()
 
     def coupled_groups(self) -> tuple[frozenset[ChannelId], ...]:
-        names = tuple(self._channels())
-        if not self._coupled or len(names) < 2:
-            return ()
-        return (frozenset(ChannelId(self.device, name) for name in names),)
+        return tuple(group for group, _preview in self.coupled_previews())
+
+    def coupled_previews(self) -> tuple[tuple[frozenset[ChannelId], Callable | None], ...]:
+        return tuple(
+            (frozenset(ChannelId(self.device, name) for name in names), preview)
+            for names, preview in self._groups()
+            if len(names) > 1
+        )
 
     def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
         return self.channel(name, full).spec

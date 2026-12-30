@@ -31,7 +31,7 @@ class ArtificialChannelWriteOutsideAScanTests(unittest.TestCase):
         self.artificial = FakeArtificialPair()
         setters = {"artificial_channel": {"n": lambda value: None}}
         self.service = ChannelService(LegacyProvider(lambda: setters, dict))
-        self.service.add_provider(artificial_provider(self.artificial))
+        self.service.add_provider(artificial_provider(lambda: [self.artificial]))
         self.addCleanup(self.service.close)
 
     def test_written_value_is_recorded_as_before(self):
@@ -94,7 +94,7 @@ class ShiftCompensationWithAnArtificialSourceTests(unittest.TestCase):
         self.service = ChannelService(
             LegacyProvider(lambda: setters, lambda: getters)
         )
-        self.service.add_provider(artificial_provider(self.artificial))
+        self.service.add_provider(artificial_provider(lambda: [self.artificial]))
         self.addCleanup(self.service.close)
 
         self.logic = ShiftCompensationLogic(value_record=self.service.record)

@@ -7,8 +7,8 @@ signals are now events on ``events`` (``ArtificialTargetChanged``,
 ``ArtificialStateChanged`` and ``zcore.events.LogEntry``); the Qt adapter in
 ``core`` re-emits them for the 2D window.
 
-``artificial_provider(pair)`` publishes the two channels to the channel
-service. The pair writes its two original channels through the context of the
+``artificial_provider`` publishes the channels of every pair of the session
+(``artificial_set.py``) to the channel service. The pair writes its two original channels through the context of the
 write (``VirtualContext``), so those writes pass the same checks as any other
 write. The limits of the two original channels stay the pair's own limit.
 
@@ -81,6 +81,8 @@ class ArtificialChannelPair:
     One move runs at a time; another write waits for it. ``moving`` tells that
     one runs, ``stop()`` ends it.
     """
+
+    type = "linear"
 
     RAMP_DIVISOR = 100
     RAMP_INTER_STEP_DELAY_S = 0.02
@@ -250,6 +252,67 @@ class ArtificialChannelPair:
                 }
             )
         return dict(self.state)
+
+    def rename_channels(self, names) -> None:
+        """Other names for the artificial channels; the rest stays."""
+        config = self.to_config()
+        config["artificial_channels"] = dict(zip("xy", names))
+        self.apply_config(config)
+
+    def to_config(self) -> dict[str, Any]:
+        """The configuration as JSON data: the config file of the window, and
+        the record of a scan file."""
+
+        def pair(values):
+            return [float(values[0]), float(values[1])]
+
+        return {
+            "type": self.type,
+            "original_channels": dict(zip("xy", self.original_channels)),
+            "readbacks": {
+                axis: self.readback_of(name) for axis, name in zip("xy", self.original_channels)
+            },
+            "artificial_channels": dict(zip("xy", self.artificial_channels)),
+            "coordinate_pairs": [
+                [pair(original), pair(artificial)] for original, artificial in self.coordinate_pairs
+            ],
+            "original_channel_limits": {
+                axis: pair(self.original_channel_limits[name])
+                for axis, name in zip("xy", self.original_channels)
+            },
+            "artificial_channel_limits": {
+                axis: pair(self.artificial_channel_limits[name])
+                for axis, name in zip("xy", self.artificial_channels)
+            },
+            "equations": {
+                "forward_x": self.equations[self.artificial_channel_x_name],
+                "forward_y": self.equations[self.artificial_channel_y_name],
+                "inverse_x": self.inverse_equations[self.original_channel_x_name],
+                "inverse_y": self.inverse_equations[self.original_channel_y_name],
+            },
+        }
+
+    def apply_config(self, config: dict[str, Any], *, emit_signals: bool = False) -> None:
+        """Install ``to_config`` data. Files saved before phase 2 U2 have no
+        readbacks (the default ones are used), before U4 no type."""
+        original, artificial = config["original_channels"], config["artificial_channels"]
+        limits = config["original_channel_limits"]
+        readbacks = config.get("readbacks") or {}
+        pairs = config["coordinate_pairs"]
+        if len(pairs) != 3:
+            raise ValueError("coordinate_pairs must contain exactly 3 pairs.")
+        self.apply_configuration(
+            str(original["x"]),
+            str(original["y"]),
+            str(artificial["x"]),
+            str(artificial["y"]),
+            tuple(tuple((float(x), float(y)) for x, y in pair) for pair in pairs),
+            tuple(limits["x"]),
+            tuple(limits["y"]),
+            original_channel_x_readback=str(readbacks.get("x") or ""),
+            original_channel_y_readback=str(readbacks.get("y") or ""),
+            emit_signals=emit_signals,
+        )
 
     def _emit_log(self, level: str, message: str) -> None:
         print(message)
@@ -1235,13 +1298,22 @@ class ArtificialChannel:
         return ctx.ok()
 
 
-def artificial_provider(pair: ArtificialChannelPair) -> VirtualProvider:
-    """The pair as the channel service's ``artificial_channel`` device. The
-    names are read at every call, because Set Config can change them."""
+def artificial_provider(channels: Callable[[], list]) -> VirtualProvider:
+    """The scan channels of ``channels()`` (``ArtificialChannelPair`` objects)
+    as the channel service's ``artificial_channel`` device. Read at every call,
+    because Set Config can rename them and the list can change."""
+
+    def reset():
+        for channel in channels():
+            channel.forget_pending_target()
+
     return VirtualProvider(
         ARTIFICIAL_DEVICE,
-        lambda: {name: ArtificialChannel(pair, name) for name in pair.artificial_channels},
-        coupled=True,
-        preview=pair.preview,
-        reset=pair.forget_pending_target,
+        lambda: {
+            name: ArtificialChannel(channel, name)
+            for channel in channels()
+            for name in channel.artificial_channels
+        },
+        groups=lambda: [(tuple(channel.artificial_channels), channel.preview) for channel in channels()],
+        reset=reset,
     )

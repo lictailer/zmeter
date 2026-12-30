@@ -74,7 +74,7 @@ class ManualSetThroughTheRealChannelServiceTests(unittest.TestCase):
             LegacyProvider(lambda: setters, dict),
             gate=SafetyGate(lambda: {("gate", "V"): (0.0, 5.0)}),
         )
-        self.service.add_provider(artificial_provider(self.artificial))
+        self.service.add_provider(artificial_provider(lambda: [self.artificial]))
         self.addCleanup(self.service.close)
         self.logic = ManualSetLogic(_ServiceMainWindow(self.service))
 

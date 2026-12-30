@@ -454,7 +454,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
             self.assertEqual(widget.ACx_currentvalue_label.text(), "0.750000")
             self.assertEqual(widget.ACy_currentvalue_label.text(), "0.250000")
             self.assertEqual(
-                widget._get_current_config_for_save()["readbacks"], {"x": HISTORY, "y": "daq_AO0"}
+                widget.logic.to_config()["readbacks"], {"x": HISTORY, "y": "daq_AO0"}
             )
             values["daq_AO0"] = 0.5
             widget.readvalue_pushButton.click()

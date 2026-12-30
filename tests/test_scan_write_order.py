@@ -183,7 +183,7 @@ class WriteOrderCases(unittest.TestCase):
             simulator.connect(f"MOCK::{label}")
             simulator.set_channel("A", 0.0)
             simulator.set_channel("B", 0.0)
-        self.window.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.window.artificial_channels_window.current_page.logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
     def _close_window(self):
         if not self.window._session_shutdown_complete:
@@ -198,7 +198,7 @@ class WriteOrderCases(unittest.TestCase):
     # --- set-ups used by several cases ---------------------------------
 
     def configure_artificial(self):
-        logic = self.window.artificial_channel_logic
+        logic = self.window.artificial_channels_window.current_page.logic
         logic.apply_configuration(
             ORIGINAL_X,
             ORIGINAL_Y,
