@@ -173,6 +173,15 @@ python -B -m unittest -v tests.test_zcore_session_channels tests.test_mainwindow
 - `tests.test_running_work` proves (experience update part 3, items 3.3 and 3.4): the running work reaches the outputs of an artificial channel, the source and target of a compensated one and the channels a device such as autofocus moves itself; an artificial channel, a mapping and a scan range that the running scan uses cannot change and all others can; a refused change does not touch a channel that the scan moves; a channel that only listed scans use can go, with one line that names them, and such a scan does not start; the menus of a running scan follow when it ends.
 - Does not prove: adding a real instrument on Windows (bench check after phase 2 call 4).
 
+### The config folder
+
+```powershell
+python -B -m unittest -v tests.test_saved_config
+```
+
+- Hardware: none. Temporary folders only; no test reads or writes `config/` of the repository.
+- Proves (experience update part 3, item 4.1): Save All Config and the next start give the same artificial channels, mappings and scan channels, and nothing is written to a device; missing channels are named and stay in the files; a broken file is one line and leaves the defaults; a setting is saved at each change, a default is left out, and an unreadable settings file is kept beside the new one.
+
 ### Registry expectations
 
 ```powershell

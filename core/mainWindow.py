@@ -4,6 +4,8 @@ from functools import partial
 
 from PyQt6 import QtWidgets, uic, QtCore, QtGui
 
+from zcore.channels.saved_config import load_channels, save_channels
+from zcore.saved_settings import SavedSettings
 from zcore.channels.catalog import (
     CatalogChanged,
     DeviceCatalogBusyError,
@@ -58,6 +60,7 @@ class MainWindow(QtWidgets.QWidget):
         device_config_path=None,
         device_manager_window=None,
         write_log_dir=None,
+        saved_settings=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/mainwindow.ui", self)
@@ -102,6 +105,22 @@ class MainWindow(QtWidgets.QWidget):
                 self.backup_main_path, os.path.basename(os.getcwd())
             )
             self.backup_Path.setPlainText(default_backup_path)
+        # ``zcore/saved_settings.py``; without one nothing is kept (tests).
+        self.saved_settings = saved_settings or SavedSettings()
+        self.saved_settings.report = partial(self.log_system_message, "ERROR")
+        if self.saved_settings.problem:
+            self.log_system_message("WARNING", self.saved_settings.problem)
+        window_settings = self.saved_settings.group("main_window")
+        for box, key in (
+            (self.save_info_path, "data_path"),
+            (self.ppt_path, "ppt_path"),
+            (self.backup_Path, "backup_path"),
+        ):
+            default = box.toPlainText()
+            box.setPlainText(str(window_settings.get(key, default)))
+            box.textChanged.connect(
+                lambda box=box, key=key, default=default: window_settings.set(key, box.toPlainText(), default)
+            )
 
         self.device_manager = device_manager
         # The channel service, the safety gate and the channel catalog, owned
@@ -168,6 +187,9 @@ class MainWindow(QtWidgets.QWidget):
         self.slack_panel = SlackPanel(
             self.slack_notifier, self.slack_token_store, parent=self
         )
+        email_edit = self.slack_panel.email_edit
+        email_edit.setText(str(window_settings.get("slack_email", "")))
+        email_edit.textChanged.connect(lambda text: window_settings.set("slack_email", text, ""))
         self.slack_label = QtWidgets.QLabel("Slack")
         self.gridLayout.addWidget(self.slack_label, 4, 0)
         self.gridLayout.addWidget(self.slack_panel, 4, 1)
@@ -220,6 +242,39 @@ class MainWindow(QtWidgets.QWidget):
         self._session_events = QtEventBridge(device_session.bus, parent=self)
         self._session_events.event.connect(self._on_session_event)
         self._configure_device_manager_shutdown_hooks()
+        self._setup_save_config_button()
+
+    def _setup_save_config_button(self):
+        """**Save All Config**, and what it saved before (item 4.1)."""
+        folder = self.saved_settings.folder
+        self.save_config_button = QtWidgets.QPushButton("Save All Config")
+        self.save_config_button.setToolTip(
+            f"Save the artificial channels, the Shift Compensation mappings and the scan ranges in {folder}. "
+            "They load by themselves at the next start."
+        )
+        self.save_config_button.setEnabled(folder is not None)
+        self.save_config_button.clicked.connect(self.save_all_config)
+        self.open_button_layout.addWidget(self.save_config_button)
+        if folder is None:
+            return
+        loaded, problems = load_channels(self.channels, folder)
+        self.artificial_channels_window.show_entries()
+        if loaded:
+            self.log_system_message("INFO", f"Loaded from config: {'; '.join(loaded)}.")
+        for problem in problems:
+            self.log_system_message("WARNING", problem)
+
+    def save_all_config(self) -> bool:
+        """Write the config folder; the outcome is one line in the log."""
+        folder = self.saved_settings.folder
+        try:
+            saved = save_channels(self.channels, folder)
+            self.device_session.save(self.device_config_path)
+        except Exception as exc:  # a full disk, a folder that is read-only
+            self.log_system_message("ERROR", f"Config not saved in {folder}: {exc}")
+            return False
+        self.log_system_message("INFO", f"Config saved in {folder}: {saved}, scan ranges.")
+        return True
 
     # The channels of the session, as the scan windows read them.
 

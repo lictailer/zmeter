@@ -33,12 +33,13 @@ import json
 import math
 import os
 import re
-import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+
+from .atomic_file import write_text
 
 SCHEMA_VERSION = 1
 
@@ -407,22 +408,7 @@ def dumps_device_config(config: DeviceConfig) -> str:
 def save_device_config(config: DeviceConfig, path: str | os.PathLike) -> None:
     """Write ``config`` atomically: a temporary file in the same folder, then
     one rename. On any error the previous file is left as it was."""
-    path = Path(path)
-    text = dumps_device_config(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    write_text(path, dumps_device_config(config))
 
 
 # --- known addresses ----------------------------------------------------

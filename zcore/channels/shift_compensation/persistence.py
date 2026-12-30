@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from typing import Iterable
 
+from ...atomic_file import write_text
 from .logic import Mapping, now_text
 
 SET_FORMAT = "zmeter.shift_compensation_set"
@@ -34,26 +34,10 @@ def build_set_payload(mappings: Iterable[Mapping]) -> dict:
 
 
 def save_set(path: str | os.PathLike, mappings: Iterable[Mapping]) -> dict:
-    """Write the set atomically (temporary file, then replace)."""
+    """Write the set as one step (``zcore/atomic_file.py``)."""
 
     payload = build_set_payload(mappings)
-    path = os.fspath(path)
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    handle, temp_path = tempfile.mkstemp(
-        prefix=".shift_compensation_", suffix=".json", dir=folder
-    )
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2)
-            stream.write("\n")
-        os.replace(temp_path, path)
-    except BaseException:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
-        raise
+    write_text(path, json.dumps(payload, indent=2) + "\n")
     return payload
 
 
