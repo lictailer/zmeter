@@ -445,8 +445,7 @@ class ArrayScanUiTests(unittest.TestCase):
         return [w for _i, w in self.scan.all_level_setting._iter_level_widgets()]
 
     def choose(self, level_index, channel):
-        widget = self.level_widgets()[level_index]
-        widget.when_combobox_changed(SimpleNamespace(name=channel))
+        self.scan.all_level_setting.set_getter(level_index, channel, True)
         self.app.processEvents()
 
     def test_picking_and_removing_an_array_getter(self):
@@ -462,13 +461,15 @@ class ArrayScanUiTests(unittest.TestCase):
         self.assertEqual(len(widgets), 3)
         self.assertTrue(widgets[0].is_fixed)
         self.assertFalse(widgets[0].master_add_one_pb.isEnabled())
-        self.assertTrue(widgets[0].record_clean_pb.isEnabled())
+        self.assertTrue(widgets[0].getters_pb.isEnabled())
         self.assertIn("fixed", widgets[0].groupBox.title())
         # Array getters are offered on the innermost user level only.
-        outer_menu = self.scan.all_level_setting._build_getter_menu_for_level(2)
-        self.assertNotIn("spectrum", outer_menu["cam"])
-        inner_menu = self.scan.all_level_setting._build_getter_menu_for_level(1)
-        self.assertIn("spectrum", inner_menu["cam"])
+        def blocked(level_index):
+            cam = self.scan.all_level_setting.getter_groups(level_index)[0]
+            return {choice.text: choice.blocked for choice in cam.choices}
+
+        self.assertIn("innermost level", blocked(2)["spectrum"])
+        self.assertEqual(blocked(1)["spectrum"], "")
         # The last user level cannot be deleted under fixed levels... but an
         # outer one can, and the fixed levels stay.
         self.scan.all_level_setting.delete_level()
@@ -476,8 +477,8 @@ class ArrayScanUiTests(unittest.TestCase):
         self.scan.all_level_setting.delete_level()
         self.assertEqual(len(self.scan.info["levels"]), 2)
 
-        # Clean on the fixed level removes the getter and its fixed level.
-        self.level_widgets()[0].when_clean_clicked()
+        # Clear all on the fixed level removes the getter and its fixed level.
+        self.scan.all_level_setting.clear_getters(0)
         self.app.processEvents()
         levels = self.scan.info["levels"]
         self.assertEqual(len(levels), 1)

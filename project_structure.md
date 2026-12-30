@@ -48,6 +48,7 @@ The default start opens the Device Manager with `config/device_config.json` (ADR
 | `core/shared_runtime/` | Lazy typed VISA/Kinesis ownership, leases, VISA discovery watchdog/retention, diagnostics, shutdown, fake injection, and local vendor manifests |
 | `core/shared_runtime/vendor/thorlabs_kinesis/` | Tracked, manifest-verified Kinesis 1.14.58.26351 runtime and setup instructions |
 | `core/all_level.py`, `core/individual_setter.py`, `core/brakets.py` | Scan-level/setter editing and setting-array construction; locked fixed levels for array getters |
+| `core/getter_popup.py` | The popup that chooses the getters of one level (phase 2 U6). It only shows `GetterGroup` objects and reports ticks; `AllLevelSetting` in `core/all_level.py` builds the groups and changes the levels. Tests: `tests/test_getter_popup.py` |
 | `core/array_getters.py`, `core/array_levels.py` | Array getters: the `ARRAY_GETTERS` declaration (`ArrayGetter`, at most 2 axes), the `ArrayCatalog` the main window provides, shape validation, and the fixed-level sync with level/average/plot-token renumbering; see `documents/scan_engine.md#array-getters` |
 | `core/all_plot_settings.py`, `core/all_plots.py` | Plot configuration and presentation |
 | `core/scan_messages.py` | The scan window's one-line message line (`MessageLine`, visible on every tab, elided with the full text as tooltip) and the plain sentences it shows for refused clicks, load failures, scan errors and the scan end; `tests/test_scan_window_messages.py`, `tests/test_scan_window_inputs.py` |

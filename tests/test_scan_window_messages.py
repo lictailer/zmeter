@@ -762,13 +762,13 @@ class FixedLevelTooltipTests(unittest.TestCase):
 
         expected = (
             "Locked: this level is an axis of the array getter andor_0_image. "
-            "To edit it, remove that getter with the menu next to Record or with Clean."
+            "To edit it, untick that getter with the Getters button."
         )
         for widget in (level.master_add_one_pb, level.settle_time_spinbox, setter):
             self.assertFalse(widget.isEnabled())
             self.assertEqual(widget.toolTip(), expected)
-        self.assertTrue(level.record_clean_pb.isEnabled())
-        self.assertEqual(level.record_clean_pb.toolTip(), "")
+        self.assertTrue(level.getters_pb.isEnabled())
+        self.assertEqual(level.getters_pb.toolTip(), "Choose what this level records.")
 
         del level.individual_level_info[FIXED_AXIS_KEY]
         level.apply_fixed_lock()

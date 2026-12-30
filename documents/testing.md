@@ -430,6 +430,17 @@ outside the limits as NaN, the scan file record, and the page offscreen. That a
 good run and a fallback run both give the center is checked in
 `devices/auto_position/tests`. Not proven: any real motion.
 
+The getter popup of the scan window (phase 2 U6):
+
+```powershell
+python -B -m unittest -v tests.test_getter_popup
+```
+
+It clicks the real popup offscreen: tick order, Clear all, averages, missing
+channels, array getters (blocked with the reason, added, removed), the popup of
+a fixed level, and that the other plots keep their channels when a getter is
+removed. Not proven: the look and the place of the popup on Windows.
+
 The offline scan editor is checked against ZMeter's own code:
 
 ```powershell
