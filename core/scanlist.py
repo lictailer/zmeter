@@ -2271,6 +2271,9 @@ class ScanList(QtWidgets.QWidget):
         for item in items[added:]:
             item.deleteLater()
         self._log_info(f"Queue loaded: {folder} ({added} of {len(items)} items added).")
+        for saved in saved_items:
+            for note in saved.get("notes", ()):
+                self._log_warning(f"{os.path.basename(saved['path'])}: {note}")
         remaining = queue_uses(
             [self._queue_payload(item) for item in items[:added]],
             catalog_names(self.setter_equipment_info),

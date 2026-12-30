@@ -237,7 +237,7 @@ var ZM = (function () {
   "use strict";
 
   const VERSION = "1";
-  const FORMAT_VERSION = 2;                         // core/scan_file_info.py
+  const FORMAT_VERSION = 3;                         // core/scan_file_info.py RECIPE_FORMAT_VERSION
   const QUEUE_FILE = "queue.json";                  // core/queue_files.py
   const QUEUE_FORMAT = "zmeter_queue";
   const QUEUE_VERSION = 1;
@@ -524,7 +524,7 @@ var ZM = (function () {
 
   function newLevel() {
     return {
-      setters: { setter0: newSetter() }, setting_method: "", getters: [], setting_array: [],
+      setters: { setter0: newSetter() }, setting_method: "", getters: [],
       settle_time: 0, start_wait_time: 0, manual_set_before: [], manual_set_after: []
     };
   }
@@ -556,11 +556,43 @@ var ZM = (function () {
     });
   }
 
-  function readSetter(setter, place) {
+  // core/scan_recipe.py _complete_setter: start, end and points win over the
+  // other values of a linear sweep; notes gets a sentence when they disagree.
+  function completeLinear(setter, place, notes) {
+    const linear = setter.linear_setting;
+    const scale = Math.max(Math.abs(linear.start), Math.abs(linear.end));
+    const expected = newLinear(linear.start, linear.end, linear.points);
+    const wrong = [];
+    ["step", "mid", "span"].forEach(function (key) {
+      const value = expected[key];
+      const size = key === "step" ? Math.abs : function (number) { return number; };
+      if (!isNumber(linear[key])) {
+        linear[key] = value;
+      } else if (Math.abs(size(linear[key]) - size(value)) > 1e-6 * Math.abs(value) + 1e-12 * scale &&
+          !(key === "step" && linear.points === 1)) {
+        linear[key] = value;
+        wrong.push(key);
+      }
+    });
+    if (Array.isArray(linear.destinations) && !samePoints(linear.destinations, expected.destinations, scale)) {
+      wrong.push("the list of points");
+    }
+    if (wrong.length && !setter.explicit) {
+      notes.push(place + ": " + wrong.join(" and ") + " did not fit start, end and points. Start, end and points are used.");
+    }
+    linear.destinations = expected.destinations;
+  }
+
+  function samePoints(stored, points, scale) {
+    return stored.length === points.length && points.every(function (value, index) {
+      return Math.abs(stored[index] - value) <= 1e-6 * Math.abs(value) + 1e-9 * scale;
+    });
+  }
+
+  function readSetter(setter, place, notes) {
     if (!isObject(setter)) throw new Error(place + " is not a setter");
     setter.channel = String(setter.channel === undefined || setter.channel === null ? "none" : setter.channel);
     setter.explicit = Boolean(setter.explicit);     // Qt check boxes store 2
-    setter.explicit_setting = numberList(setter.explicit_setting);
     const linear = isObject(setter.linear_setting) ? setter.linear_setting : {};
     if (!isNumber(linear.start) || !isNumber(linear.end)) {
       if (!setter.explicit) throw new Error(place + " has no start and end");
@@ -569,11 +601,9 @@ var ZM = (function () {
     }
     if (!isNumber(linear.points)) linear.points = Array.isArray(linear.destinations) ? linear.destinations.length : 1;
     linear.points = Math.max(1, Math.round(linear.points));
-    if (!isNumber(linear.span)) linear.span = linear.end - linear.start;
-    if (!isNumber(linear.mid)) linear.mid = (linear.start + linear.end) / 2;
-    if (!isNumber(linear.step)) linear.step = linear.points > 1 ? linear.span / (linear.points - 1) : 0;
-    linear.destinations = linspace(linear.start, linear.end, linear.points);
     setter.linear_setting = linear;
+    completeLinear(setter, place, notes);
+    setter.explicit_setting = has(setter, "explicit_setting") ? numberList(setter.explicit_setting) : [linear.start, linear.end];
     setter.destinations = setterValues(setter).slice();
     return setter;
   }
@@ -592,7 +622,7 @@ var ZM = (function () {
   }
 
   // core/scan.py read_scan_file and load_info, without the measured data.
-  // Returns {info, hadData}; throws with a readable message.
+  // Returns {info, hadData, notes}; throws with a readable message.
   function readScan(text) {
     let info;
     try {
@@ -621,11 +651,12 @@ var ZM = (function () {
     info.scan_log = [];
     delete info.setup;
     restoreNan(info);
+    const notes = [];
     info.levels = keyed(levelList(info.levels).map(function (level, index) {
       const place = "level" + index;
       if (!isObject(level) || !isObject(level.setters)) throw new Error(place + " has no setters");
       level.setters = keyed(setterList(level).map(function (setter, position) {
-        return readSetter(setter, place + " setter " + LETTERS[position]);
+        return readSetter(setter, place + " setter " + LETTERS[position], notes);
       }), "setter");
       level.setting_method = typeof level.setting_method === "string" ? level.setting_method : "";
       level.getters = realGetters(level);
@@ -643,10 +674,10 @@ var ZM = (function () {
     info.name = String(info.name === undefined || info.name === null ? "" : info.name);
     info.comments = typeof info.comments === "string" ? info.comments : "";
     info.plots_per_page = plotLayout(info.plots_per_page) || "2x2";
-    return { info: info, hadData: hadData };
+    return { info: info, hadData: hadData, notes: notes };
   }
 
-  // core/scan.py setting_payload and stamp_scan_payload
+  // core/scan.py setting_payload and core/scan_recipe.py pack_recipe
   function scanPayload(info, asPlainNumbers) {
     const mark = asPlainNumbers ? function (value) { return value; } : floats;
     const out = {
@@ -657,14 +688,16 @@ var ZM = (function () {
       if (!has(out, key) && key !== "setup") out[key] = clone(info[key]);
     });
     out.levels = keyed(levelList(out.levels).map(function (level) {
-      const rows = levelArray(level);
+      delete level.setting_array;
       setterList(level).forEach(function (setter) {
         const linear = setter.linear_setting;
-        setter.destinations = mark(setterValues(setter).slice());
-        setter.explicit_setting = mark(setter.explicit_setting);
+        delete setter.destinations;
+        delete linear.destinations;
+        delete linear.span;
+        if (setter.explicit) setter.explicit_setting = mark(setter.explicit_setting);
+        else delete setter.explicit_setting;
         Object.keys(linear).forEach(function (key) { if (key !== "points") linear[key] = mark(linear[key]); });
       });
-      level.setting_array = mark(rows);
       level.getters = level.getters.length ? level.getters : ["none"];
       level.settle_time = mark(level.settle_time);
       level.start_wait_time = mark(level.start_wait_time);
@@ -675,8 +708,8 @@ var ZM = (function () {
       });
       return level;
     }), "level");
-    out.data = {};
-    out.scan_log = [];
+    delete out.data;
+    delete out.scan_log;
     if (has(out, "questionnaire")) {
       if (isObject(out.questionnaire) && out.questionnaire.enabled) {
         out.questionnaire = { enabled: true, record: null };
@@ -766,7 +799,6 @@ var ZM = (function () {
     level.start_wait_time = 0;
     level.manual_set_before = [];
     level.manual_set_after = [];
-    level.setting_array = [values.slice()];
     level[FIXED] = { channel: array.channel, axis: axis, name: array.axes[axis], units: array.units };
     return level;
   }
@@ -1645,7 +1677,8 @@ var ZM = (function () {
           rows: Math.min(6, Math.max(2, Math.ceil(scan.comments.length / 110))), "data-key": "comments",
           onchange: (event) => editScan((copy) => { copy.comments = event.target.value; })
         }, scan.comments)),
-        item.source ? h("p", { class: "muted" }, `Opened from ${item.source}${item.hadData ? ". It is a finished scan: only its settings are used here, not the measured data." : ""}`) : null),
+        item.source ? h("p", { class: "muted" }, `Opened from ${item.source}${item.hadData ? ". It is a finished scan: only its settings are used here, not the measured data." : ""}`) : null,
+        (item.notes || []).map((note) => h("p", { class: "muted" }, note))),
       problemLists(info),
       list.map((level, index) => levelCard(scan, list, index)),
       h("div", {}, h("button", { class: "add", "data-key": "add-level", onclick: () => editLevels((levels) => levels.concat(ZM.newLevel())) },
@@ -2178,8 +2211,8 @@ var ZM = (function () {
     say(`System loaded: ${plural(Object.keys(system.setterNames).length, "setter channel")}, ${plural(Object.keys(system.getterNames).length, "getter channel")}.${missing ? ` ${plural(missing, "channel")} in the opened files ${missing === 1 ? "is" : "are"} not in it.` : ""}`);
   }
   async function readScanFile(file) {
-    const { info, hadData } = ZM.readScan(await file.text());
-    return { scan: info, hadData, source: file.name };
+    const { info, hadData, notes } = ZM.readScan(await file.text());
+    return { scan: info, hadData, notes, source: file.name };
   }
   async function readScanFiles(files) {
     const items = [];

@@ -18,6 +18,7 @@ from core import scan_file_info
 from core.scan import _write_json_payload, read_scan_file
 from core.scan_file_info import (
     MANIFEST_NAME,
+    RECIPE_FORMAT_VERSION,
     SCAN_FORMAT_VERSION,
     read_software_info,
     scan_format_version,
@@ -212,7 +213,7 @@ class StampTests(unittest.TestCase):
         self.assertIs(stamped["data"], data)
 
     def test_format_version_of_loaded_files(self):
-        self.assertEqual(SCAN_FORMAT_VERSION, 2)
+        self.assertEqual((SCAN_FORMAT_VERSION, RECIPE_FORMAT_VERSION), (2, 3))
         self.assertEqual(scan_format_version({}), 1)
         self.assertEqual(scan_format_version({"format_version": 1}), 1)
         # v1.0-beta.5 already wrote format_version 2 into scans that ran.
@@ -222,7 +223,7 @@ class StampTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scan_format_version({"format_version": bad})
         with self.assertRaisesRegex(ValueError, "newer ZMeter"):
-            scan_format_version({"format_version": SCAN_FORMAT_VERSION + 1})
+            scan_format_version({"format_version": RECIPE_FORMAT_VERSION + 1})
 
 
 class ScanFileRoundTripTests(_TempRoot):
@@ -258,7 +259,7 @@ class ScanFileRoundTripTests(_TempRoot):
         self.assertIn("setup", info)
 
     def test_newer_file_is_refused(self):
-        newer = dict(LEGACY_SCAN, format_version=SCAN_FORMAT_VERSION + 1)
+        newer = dict(LEGACY_SCAN, format_version=RECIPE_FORMAT_VERSION + 1)
         path = self.write("newer.json", json.dumps(newer))
         with self.assertRaisesRegex(ValueError, "newer ZMeter"):
             read_scan_file(path)

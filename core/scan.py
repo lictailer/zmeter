@@ -18,7 +18,8 @@ from .array_getters import EMPTY_CATALOG
 from .array_levels import array_channels, remap_plots
 from .channel_check import catalog_names, count_text, find_unresolved
 from .construct_scan_coordinates import Construct
-from .scan_file_info import scan_format_version, stamp_scan_payload
+from .scan_file_info import scan_format_version, stamp_recipe, stamp_scan_payload
+from .scan_recipe import unpack_recipe
 import os, shutil
 from .append_to_ppt import add_slide_with_png_bytes, add_slide_with_qpixmap
 from .setup_capture import runtime as setup_runtime
@@ -180,8 +181,12 @@ def _restore_nan(value):
     return value
 
 
-def read_scan_file(path):
+def read_scan_file(path, notes=None):
     """Read a scan data or setting JSON; the string "NaN" becomes np.nan.
+
+    A file without data gets back what a recipe leaves out
+    (``core/scan_recipe.py``). ``notes`` is a list that receives a sentence
+    for each linear sweep whose values disagreed.
 
     A file without ``format_version`` is read as version 1. A file with a
     newer version than this ZMeter supports raises ``ValueError``.
@@ -191,6 +196,10 @@ def read_scan_file(path):
     if not isinstance(info, dict):
         raise ValueError("Loaded file did not contain a scan dictionary.")
     scan_format_version(info)
+    if not info.get("data"):
+        found = unpack_recipe(info)
+        if notes is not None:
+            notes.extend(found)
     return info
 
 
@@ -2346,7 +2355,7 @@ class Scan(QtWidgets.QWidget):
 
     def when_save_setting_clicked(self):
         """Save the scan configuration, without data, to a file the operator picks."""
-        payload = stamp_scan_payload(self.setting_payload())
+        payload = stamp_recipe(self.setting_payload())
 
         default_name = f"{SCAN_SETTING_PREFIX}{self.info.get('name') or 'scan'}.json"
         fileName, _ = QFileDialog.getSaveFileName(
@@ -2397,8 +2406,9 @@ class Scan(QtWidgets.QWidget):
             self._log_warning("Load canceled by user.", persist_current_run=False)
             return
 
+        notes = []
         try:
-            loaded_info = read_scan_file(fileName)
+            loaded_info = read_scan_file(fileName, notes)
         except Exception as e:
             self._log_error(
                 f"Load failed: {type(e).__name__}: {e}",
@@ -2418,6 +2428,8 @@ class Scan(QtWidgets.QWidget):
             return
         try:
             self.load_info(loaded_info, fileName)
+            for note in notes:
+                self._notify(note)
         except Exception as e:
             self._log_error(
                 f"Load failed: {type(e).__name__}: {e}",

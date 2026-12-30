@@ -23,7 +23,7 @@ import re
 import shutil
 
 from .scan import _write_json_payload, read_scan_file
-from .scan_file_info import stamp_scan_payload
+from .scan_file_info import stamp_recipe
 
 QUEUE_FILE = "queue.json"
 QUEUE_FORMAT = "zmeter_queue"
@@ -56,7 +56,7 @@ def save_queue(folder, items):
         entries = []
         for position, item in enumerate(items, start=1):
             if "scan" in item:
-                payload = stamp_scan_payload(item["scan"])
+                payload = stamp_recipe(item["scan"])
                 file_name = f"{position:0{width}d}_{_file_stem(payload.get('name'))}.json"
                 _write_json_payload(os.path.join(temporary, file_name), payload)
                 entries.append({"scan": file_name})
@@ -76,7 +76,8 @@ def save_queue(folder, items):
 def read_queue(folder):
     """Read a saved queue in its saved order.
 
-    Returns {"scan": info, "path": file} and {"manual_set": {...}} items.
+    Returns {"scan": info, "path": file, "notes": sentences} and
+    {"manual_set": {...}} items; the notes are those of ``read_scan_file``.
     Raises if queue.json or any scan file is missing or malformed.
     """
     with open(os.path.join(folder, QUEUE_FILE), "r", encoding="utf-8") as file:
@@ -92,7 +93,8 @@ def read_queue(folder):
     for entry in queue.get("items", []):
         if "scan" in entry:
             path = os.path.join(folder, entry["scan"])
-            items.append({"scan": read_scan_file(path), "path": path})
+            notes = []
+            items.append({"scan": read_scan_file(path, notes), "path": path, "notes": notes})
         elif "manual_set" in entry:
             manual_set = entry["manual_set"]
             items.append(

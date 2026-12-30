@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6 import QtWidgets
 
 from core.all_level import IndividualLevel
-from core.scan import Scan, scan_setting_payload
+from core.scan import Scan, read_scan_file, scan_setting_payload
 from core.scan_info import ScanInfo
 from tests.test_scan_persistence import _PersistenceMainWindow
 
@@ -168,17 +168,17 @@ class ScanSettingFileTests(unittest.TestCase):
             default_path, os.path.join(str(self.output_root), "scan_setting_gate_sweep.json")
         )
         saved = json.loads(target.read_text(encoding="utf-8"))
-        self.assertEqual(saved["format_version"], 2)
+        self.assertEqual(saved["format_version"], 3)
         self.assertIn("source", saved["software"])
-        self.assertEqual(saved["data"], {})
-        self.assertEqual(saved["scan_log"], [])
-        self.assertNotIn("setup", saved)
+        for left_out in ("data", "scan_log", "setup"):
+            self.assertNotIn(left_out, saved)
         self.assertEqual(saved["questionnaire"], {"enabled": True, "record": None})
         self.assertEqual(saved["comments"], "reuse me")
         self.assertEqual(saved["name"], "gate_sweep")
         self.assertEqual(saved["levels"].keys(), levels_before.keys())
         self.assertEqual(
-            saved["levels"]["level0"]["setters"], levels_before["level0"]["setters"]
+            read_scan_file(target)["levels"]["level0"]["setters"]["setter0"]["linear_setting"],
+            levels_before["level0"]["setters"]["setter0"]["linear_setting"],
         )
         # The in-memory scan keeps its data, and no sidecar or recovery file is made.
         self.assertIn("level0_result", self.scan.info["data"])

@@ -5,8 +5,11 @@ manual save, autosave, scan setting files and the scan files of a saved queue)
 carries two top-level fields:
 
 ``format_version``
-    Integer version of the scan JSON layout, ``SCAN_FORMAT_VERSION``. A file
-    without it was written before this field existed and is read as version 1.
+    Integer version of the scan JSON layout: ``SCAN_FORMAT_VERSION`` for a
+    file with the whole scan dictionary, ``RECIPE_FORMAT_VERSION`` for a scan
+    setting file and the scans of a saved queue (``core/scan_recipe.py``). A
+    file without it was written before this field existed and is read as
+    version 1.
     Version 2 began with v1.0-beta.5, whose setup capture added the ``setup``
     and ``questionnaire`` keys and wrote ``format_version: 2`` into scans that
     ran; from this module on every written scan file carries the field.
@@ -25,9 +28,13 @@ import json
 import re
 from pathlib import Path
 
+from .scan_recipe import pack_recipe
+
 # 1: no format_version key (before v1.0-beta.5).
 # 2: v1.0-beta.5 and later (setup capture keys; stamped on every write).
 SCAN_FORMAT_VERSION = 2
+# 3: recipes without the values that ZMeter calculates (phase 2 U7).
+RECIPE_FORMAT_VERSION = 3
 
 MANIFEST_NAME = "deployment-manifest.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +143,12 @@ def software_info() -> dict:
     return copy.deepcopy(_cached_software_info)
 
 
+def stamp_recipe(payload: dict) -> dict:
+    """A scan without data as it is written: smaller, format 3, with the
+    software. ``payload`` itself is not changed."""
+    return {**stamp_scan_payload(pack_recipe(payload)), "format_version": RECIPE_FORMAT_VERSION}
+
+
 def stamp_scan_payload(payload: dict) -> dict:
     """Return a shallow copy of ``payload`` with the current format and software.
 
@@ -157,25 +170,27 @@ def scan_format_version(info: dict) -> int:
     """Format version of a loaded scan dictionary; files without one are 1.
 
     Raises ``ValueError`` for a version this ZMeter cannot read: not a
-    positive integer, or newer than ``SCAN_FORMAT_VERSION``.
+    positive integer, or newer than ``RECIPE_FORMAT_VERSION``.
     """
     version = info.get("format_version", 1)
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise ValueError(f"Invalid scan format_version: {version!r}")
-    if version > SCAN_FORMAT_VERSION:
+    if version > RECIPE_FORMAT_VERSION:
         raise ValueError(
             f"This file uses scan format_version {version}, written by a newer "
             f"ZMeter; this version reads up to format_version "
-            f"{SCAN_FORMAT_VERSION}. Update ZMeter to open it."
+            f"{RECIPE_FORMAT_VERSION}. Update ZMeter to open it."
         )
     return version
 
 
 __all__ = [
     "MANIFEST_NAME",
+    "RECIPE_FORMAT_VERSION",
     "SCAN_FORMAT_VERSION",
     "read_software_info",
     "scan_format_version",
     "software_info",
+    "stamp_recipe",
     "stamp_scan_payload",
 ]

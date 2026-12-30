@@ -77,8 +77,11 @@ other repository documents and agents must follow.
    `format_version` and `software` in phase 0. A missing value is read as 1.
    The phase 0 value is 2, not 1: v1.0-beta.5 already writes
    `format_version: 2` into scans that ran (setup capture), so lab files with
-   2 exist. Key renames in files happen once, together with
-   `format_version: 3`; readers accept every older version and old files stay
+   2 exist. Since phase 2 U7 recipes (scan setting files and the scans of a
+   saved queue) are written with `format_version: 3`, without the values that
+   ZMeter calculates; finished data files stay at 2, because analysis scripts
+   read `setting_array` and `destinations`. Key renames in files happen once,
+   together with `format_version: 4`; readers accept every older version and old files stay
    readable.
 6. **Naming.** `documents/naming.md` is the naming reference. New code uses the
    new names; old names are replaced in stages and persisted keys change last.
