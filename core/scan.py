@@ -1,6 +1,7 @@
 import datetime as _dt
 import copy
 from dataclasses import dataclass
+from functools import partial
 import json
 import re
 import time
@@ -463,6 +464,7 @@ class Scan(QtWidgets.QWidget):
 
         
         self.main_window=main_window
+        self._followed_panels = []
         self.finished = False
         self.setter_equipment_info = setter_equipment_info
         self.getter_equipment_info = getter_equipment_info
@@ -644,6 +646,7 @@ class Scan(QtWidgets.QWidget):
         if state not in {"idle", "preparing", "running", "finalizing"}:
             raise ValueError(f"unknown scan state: {state}")
         self._scan_state = state
+        self._follow_panel_changes(state == "running")
         # The watchdog follows a scan from "preparing" until it is idle again
         # and logs it when nothing moves for 30 minutes (zcore/watchdog.py).
         key = id(getattr(self, "logic", self))
@@ -653,6 +656,25 @@ class Scan(QtWidgets.QWidget):
             info = getattr(self, "info", None)
             label = info.get("name") if isinstance(info, dict) else None
             watchdog.scan_progress(key, label=label or "scan", state=state)
+
+    def _follow_panel_changes(self, follow):
+        """While the scan runs, write every change made on a device panel to
+        its log, with the number of points done so far."""
+        for signal, slot in self._followed_panels:
+            signal.disconnect(slot)
+        self._followed_panels = []
+        if not follow:
+            return
+        panels = getattr(self.main_window, "equips", None) or {}
+        for name, panel in panels.items():
+            signal = getattr(panel, "panel_changed", None)
+            if signal is not None:
+                slot = partial(self._log_panel_change, name)
+                signal.connect(slot)
+                self._followed_panels.append((signal, slot))
+
+    def _log_panel_change(self, device, change):
+        self._log_info(f"{device} {change} at point {self.logic.completed_points}")
 
     def _start_boundary_job(self, operation, completion):
         active = self._boundary_thread

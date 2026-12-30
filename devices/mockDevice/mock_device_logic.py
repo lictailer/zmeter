@@ -27,6 +27,8 @@ class MockDeviceLogic(QtCore.QThread):
     sig_connected = QtCore.pyqtSignal(object)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_last_set_A = QtCore.pyqtSignal(object)
     sig_last_set_B = QtCore.pyqtSignal(object)
     sig_last_read_A = QtCore.pyqtSignal(object)
@@ -223,6 +225,7 @@ class MockDeviceLogic(QtCore.QThread):
             return
         try:
             action()
+            self.sig_panel_job.emit(job_name, value)
         except Exception:
             pass
 

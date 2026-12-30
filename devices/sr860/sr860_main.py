@@ -7,6 +7,8 @@ import pyqtgraph as pg
 
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
+from zui.panel_changes import add_paused_label, forward_panel_jobs
+
 from .sr860_logic import SR860_Logic
 
 
@@ -19,6 +21,8 @@ class SR860(QtWidgets.QWidget):
     that simply *pass*es so UI connections still resolve.
     """
 
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
     stop_signal = QtCore.pyqtSignal()
     start_signal = QtCore.pyqtSignal()
     SCAN_QUIESCE_TIMEOUT_MS = 2_000
@@ -107,6 +111,14 @@ class SR860(QtWidgets.QWidget):
         self.logic.sig_is_changing.connect(self.update_status)
         self.logic.sig_connected.connect(self._handle_connection_status)
         self.logic.sig_log.connect(self._handle_logic_log)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self, {
+            "set_time_constant": self.time_constant_comboBox,
+            "set_sensitivity": self.sensitivity_comboBox,
+            "set_ref_input": self.ext_ref_comboBox,
+            "set_voltage_input_coupling": self.input_coupling_comboBox,
+            "set_signal_input_config": self._input_config_text,
+        })
         self.logic.sig_input_shield.connect(self.update_input_shield)
         self.logic.sig_dc_level.connect(self.update_dc_level)
         self.logic.sig_dc_level_mode.connect(self.update_dc_level_mode)
@@ -221,6 +233,7 @@ class SR860(QtWidgets.QWidget):
             self.monitor_enabled and self.timer.isActive()
         )
         self._scan_active = True
+        self.scan_label.show()
         self.logic.scan_admission_closed = True
         self.stop_timer()
 
@@ -240,6 +253,7 @@ class SR860(QtWidgets.QWidget):
         if not self._scan_active:
             return
         self._scan_active = False
+        self.scan_label.hide()
         if self._scan_monitor_was_active and self.logic.connected:
             self.start_timer()
         self._scan_monitor_was_active = False
@@ -543,6 +557,13 @@ class SR860(QtWidgets.QWidget):
         self.logic.setpoint_current_input_range = self.current_range_comboBox.currentText()
         self.logic.job = "set_signal_input_config"
         self.logic.start()
+
+    def _input_config_text(self):
+        return (
+            f"{self.input_config_comboBox.currentText()}, "
+            f"voltage range {self.voltage_range_comboBox.currentText()}, "
+            f"current range {self.current_range_comboBox.currentText()}"
+        )
 
     def update_signal_input_config(self, idx):
         self.input_config_comboBox.blockSignals(True)

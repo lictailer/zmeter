@@ -411,15 +411,12 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(box.commands[-1], "W10022001")
         self.assertTrue(logic.terminate_dev())
 
-    def test_scan_boundary_locks_panel_changes_but_not_channels(self):
+    def test_scan_boundary(self):
         logic, box = self.logic()
         logic.stop_scan()
         self.assertTrue(logic.scan_active)
         with self.assertRaises(BreakoutError):
             logic.publish_book(ConfigBook(), "")
-        with self.assertRaises(BreakoutError):
-            logic.float_all()
-        self.assertFalse(logic.submit_panel_change(logic.apply_mask, 0))
         self.assertEqual(logic.set_config(1), 1)    # The scan itself still switches.
         logic.force_stop()
         before = len(box.commands)
@@ -593,24 +590,37 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.logic.book.numbers(), [1, 2])
         self.assertTrue(panel.terminate_dev())
 
-    def test_scan_locks_panel_changes(self):
+    def test_relays_can_be_changed_during_a_scan(self):
         panel = self.panel()
         self.connect(panel)
+        changes = []
+        panel.panel_changed.connect(changes.append)
         panel.live_matrix.cells[1, 1].click()
         panel.stop_scan()
         APP.processEvents()
-        self.assertFalse(panel.apply_button.isEnabled())
-        self.assertFalse(panel.float_button.isEnabled())
+        self.assertFalse(panel.disconnect_button.isEnabled())
+        # The saved table gives the scan's config channel its meaning.
         self.assertFalse(panel.save_button.isEnabled())
-        self.assertFalse(panel.apply_staged())
         self.assertFalse(panel.save_file(str(Path(self.directory.name) / "x.json")))
-        panel.start_scan()
-        APP.processEvents()
+        panel._set_busy(True)  # a relay call of the scan does not grey the panel
         self.assertTrue(panel.apply_button.isEnabled())
-        self.assertNotIn("F", self.box.commands)
-        self.assertTrue(panel.float_all())
+        self.assertTrue(panel.apply_staged())
+        wait_for(lambda: not panel.logic.isRunning())
+        self.assertTrue(panel.float_all())  # after its question, see confirm()
         wait_for(lambda: not panel.logic.isRunning())
         self.assertEqual(self.box.commands[-1], "F")
+        APP.processEvents()
+        self.assertEqual(changes[-1], "float all")
+        self.assertTrue(changes[0].startswith("relays changed to mask 0x"), changes)
+        # A stop of the scan stays in force for a panel click.
+        panel.force_stop()
+        before = len(self.box.commands)
+        panel.logic.submit(panel.logic.write_row, 1, 1)
+        wait_for(lambda: not panel.logic.isRunning())
+        self.assertEqual(len(self.box.commands), before)
+        panel.start_scan()
+        APP.processEvents()
+        self.assertTrue(panel.disconnect_button.isEnabled())
         self.assertTrue(panel.terminate_dev())
 
     def test_change_summary_orders_close_before_open(self):

@@ -2,12 +2,16 @@ import numpy as np
 import PyDAQmx as Daq
 from PyDAQmx import Task
 import ctypes
+import threading
 import time
 
 
 class NIDAQHardWare:
 
     def __init__(self):
+        # One task at a time: the scan and the panel use the card from
+        # different threads, and two AI tasks cannot run together.
+        self._io_lock = threading.RLock()
         self._clock_task = None
         self._counter_tasks = []
         # when not using a second clock channel as reference
@@ -47,12 +51,13 @@ class NIDAQHardWare:
 
     def get_sample_count(self, wait_time: float):
         if not self._sample_counter_task is None:
-            task = self._sample_counter_task
-            Daq.DAQmxStartTask(task)
-            time.sleep(wait_time)
-            Daq.DAQmxReadCounterScalarU32(task, 10.0, self.sample_count, None)
-            Daq.DAQmxStopTask(task)
-            rate = self.p_sample_count.contents.value / wait_time
+            with self._io_lock:
+                task = self._sample_counter_task
+                Daq.DAQmxStartTask(task)
+                time.sleep(wait_time)
+                Daq.DAQmxReadCounterScalarU32(task, 10.0, self.sample_count, None)
+                Daq.DAQmxStopTask(task)
+                rate = self.p_sample_count.contents.value / wait_time
             return rate
         else:
             print("sample counter is not setup yet, can't get count")
@@ -191,7 +196,8 @@ class NIDAQHardWare:
             print(f"AO{physical_channel} already started")
 
     def write_single_AO_task(self, physical_channel, AO_value):
-        self._AO_dict[physical_channel].WriteAnalogScalarF64(True, 10.0, AO_value, None)
+        with self._io_lock:
+            self._AO_dict[physical_channel].WriteAnalogScalarF64(True, 10.0, AO_value, None)
 
     def close_single_AO_task(self, physical_channel):
         if self._AO_dict[physical_channel] is not None:
@@ -278,18 +284,19 @@ class NIDAQHardWare:
         """
         data = np.zeros((accumalte_num), dtype=np.float64)
         sampsPerChanRead = Daq.int32()
-        task = self._AI_dict[physical_channel]
-        task.StartTask()
-        task.ReadAnalogF64(
-            accumalte_num,
-            10.0,
-            Daq.DAQmx_Val_GroupByChannel,
-            data,
-            accumalte_num,
-            Daq.byref(sampsPerChanRead),
-            None,
-        )
-        task.StopTask()
+        with self._io_lock:
+            task = self._AI_dict[physical_channel]
+            task.StartTask()
+            task.ReadAnalogF64(
+                accumalte_num,
+                10.0,
+                Daq.DAQmx_Val_GroupByChannel,
+                data,
+                accumalte_num,
+                Daq.byref(sampsPerChanRead),
+                None,
+            )
+            task.StopTask()
         return data[0:accumalte_num].mean()
 
     def close_single_AI_task(self, physical_channel):

@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from typing import Optional, List, Tuple, Union
 
@@ -48,6 +49,9 @@ class HP34401A_Hardware:
             timeout: Communication timeout in milliseconds
         """
         self._address = address
+        # One exchange with the instrument at a time: the scan and the panel
+        # use it from different threads.
+        self._io_lock = threading.RLock()
         self._timeout = timeout or self.DEFAULT_TIMEOUT
         self.visa_runtime = visa_runtime or VisaRuntime()
         self._visa_lease: VisaResourceLease | None = None
@@ -90,7 +94,8 @@ class HP34401A_Hardware:
         
         logging.debug(f"→ {command}")
         try:
-            self._vi.write(command)
+            with self._io_lock:
+                self._vi.write(command)
         except Exception as e:
             raise HP34401AError(f"Failed to write command '{command}': {e}")
     
@@ -109,7 +114,8 @@ class HP34401A_Hardware:
         
         for attempt in range(self.MAX_RETRY_ATTEMPTS):
             try:
-                response = self._vi.query(command).strip() # type: ignore
+                with self._io_lock:
+                    response = self._vi.query(command).strip() # type: ignore
                 logging.debug(f"← {response}")
                 return response
             except Exception as e:

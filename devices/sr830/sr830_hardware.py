@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 
 from core.shared_runtime.visa import VisaResourceLease, VisaRuntime
@@ -15,6 +16,9 @@ class SR830_Hardware:
     def __init__(self, address=None, visa_runtime: VisaRuntime | None = None):
         self._address = None
         self._vi = None
+        # One exchange with the instrument at a time: the scan and the panel
+        # use it from different threads.
+        self._io_lock = threading.RLock()
         self.visa_runtime = visa_runtime or VisaRuntime()
         self._visa_lease: VisaResourceLease | None = None
         self._visa_owner = f"SR830v2:{id(self):x}"
@@ -39,7 +43,8 @@ class SR830_Hardware:
         if self._vi is None:
             raise RuntimeError("SR830 VISA resource is not connected.")
         logging.debug(f"-> {cmd}")
-        self._vi.write(cmd)
+        with self._io_lock:
+            self._vi.write(cmd)
 
     def _query(self, cmd: str) -> str:
         if self._vi is None:
@@ -49,7 +54,8 @@ class SR830_Hardware:
         last_error = None
         for _ in range(3):
             try:
-                return self._vi.query(cmd).strip()
+                with self._io_lock:
+                    return self._vi.query(cmd).strip()
             except Exception as exc:
                 last_error = exc
                 time.sleep(0.01)

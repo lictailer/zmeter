@@ -1,7 +1,21 @@
+import functools
 import math
+import threading
 import time
 
 from core.shared_runtime.visa import VisaResourceLease, VisaRuntime
+
+
+def _one_at_a_time(method):
+    """Run the commands of ``method`` without commands of another thread (the
+    scan or the panel) between them."""
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.io_lock:
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 class Keithly24xxHardware():
@@ -9,6 +23,9 @@ class Keithly24xxHardware():
     NPLC_MAX = 10.0
 
     def __init__(self, visa_runtime: VisaRuntime | None = None):
+        # Held for one command sequence; the logic also takes it around a
+        # sense function and the reading that needs it.
+        self.io_lock = threading.RLock()
         self.visa_runtime = visa_runtime or VisaRuntime()
         self._visa_lease: VisaResourceLease | None = None
         self._visa_owner = f"Keithley24xx:{id(self):x}"
@@ -28,19 +45,24 @@ class Keithly24xxHardware():
         self._visa_lease = lease
         self.inst=inst
         
+    @_one_at_a_time
     def set_sour_volt_to(self,val):
         self.inst.write(f':SOUR:VOLT:LEV {val}')
 
+    @_one_at_a_time
     def set_sour_curr_to(self,val):
         self.inst.write(f':SOUR:CURR:LEV {val}')
 
+    @_one_at_a_time
     def read(self):
         return self.inst.query('READ?')
     
+    @_one_at_a_time
     def reset(self):
         self.inst.write(':*RST')
         self.inst.write(':OUTP ON')
 
+    @_one_at_a_time
     def set_sour_func_to_volt(self,):
         self.inst.write(':OUTP OFF')
         self.inst.write(':SOUR:FUNC VOLT') #Select voltage source.
@@ -48,6 +70,7 @@ class Keithly24xxHardware():
         self.inst.write(':SOUR:VOLT:RANG:AUTO ON')
         self.inst.write(':OUTP ON')
 
+    @_one_at_a_time
     def set_sour_func_to_curr(self,):
         self.inst.write(':OUTP OFF')
         self.inst.write(':SOUR:FUNC CURR')
@@ -55,12 +78,14 @@ class Keithly24xxHardware():
         self.inst.write(':SOUR:CURR:RANG:AUTO ON')
         self.inst.write(':OUTP ON')
 
+    @_one_at_a_time
     def set_sens_func_to_volt(self,compliance):
         self.inst.write(':SENS:FUNC "VOLT"')
         self.inst.write(f':SENS:VOLT:PROT {compliance}')
         self.inst.write(':SENS:VOLT:RANG:AUTO ON')
         self.inst.write(':FORM:ELEM VOLT') #Voltage reading only.
 
+    @_one_at_a_time
     def set_sens_func_to_curr(self,compliance):
         self.inst.write(':SENS:FUNC "CURR"')
         self.inst.write(f':SENS:CURR:PROT {compliance}')
@@ -84,6 +109,7 @@ class Keithly24xxHardware():
             )
         return nplc
 
+    @_one_at_a_time
     def set_measurement_nplc(self, value):
         """Set one integration time for voltage and current measurements.
 
@@ -97,6 +123,7 @@ class Keithly24xxHardware():
         self.inst.write(f":SENS:CURR:NPLC {command_value}")
         return self.get_measurement_nplc()
 
+    @_one_at_a_time
     def get_measurement_nplc(self):
         """Return the voltage and current NPLC readbacks as a tuple."""
         voltage_nplc = self.validate_nplc(

@@ -77,14 +77,14 @@ class BridgeWidget(AutoPanel):
         return True
 
     def stop_scan(self) -> bool:
-        """Before a scan: close panel writes and actions, pause polling, and
-        wait with a bound for a panel call in progress. False if it did not
-        end in time (the scan must not start). Idempotent."""
+        """Before a scan: pause polling, refuse connect, disconnect, reset and
+        self-test, and wait with a bound for a panel call in progress. False
+        if it did not end in time (the scan must not start). Idempotent."""
         return self.runner.begin_scan(self.quiesce_timeout_s)
 
     def start_scan(self) -> bool:
-        """After a scan: reopen panel writes and resume polling (unless paused
-        otherwise). Idempotent."""
+        """After a scan: accept every panel call and resume polling (unless
+        paused otherwise). Idempotent."""
         self.runner.end_scan()
         return True
 

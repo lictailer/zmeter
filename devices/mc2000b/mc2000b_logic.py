@@ -20,6 +20,8 @@ class MC2000BLogic(QtCore.QThread):
     sig_connected = QtCore.pyqtSignal(bool)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self, hardware: MC2000BHardware | None = None) -> None:
         super().__init__()
@@ -176,6 +178,7 @@ class MC2000BLogic(QtCore.QThread):
         try:
             operation, args = job
             operation(*args)
+            self.sig_panel_job.emit(operation.__name__, args)
         except Exception as exc:
             self.sig_error.emit(str(exc))
         finally:

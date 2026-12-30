@@ -420,7 +420,7 @@ class ScanHookTests(unittest.TestCase):
         from core.scan import Scan
 
         logic = object()
-        scan = SimpleNamespace(logic=logic, info={"name": "gate sweep"})
+        scan = SimpleNamespace(logic=logic, info={"name": "gate sweep"}, _follow_panel_changes=mock.Mock())
         for state in ("preparing", "running", "finalizing"):
             Scan._set_scan_state(scan, state)
         Scan._set_scan_state(scan, "idle")

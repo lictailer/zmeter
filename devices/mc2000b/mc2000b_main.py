@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import sys
 
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
+
+from zui.panel_changes import forward_panel_jobs
 
 from .mc2000b_hardware import MC2000BHardware
 from .mc2000b_logic import MC2000BLogic
 
 
 class MC2000B(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(self, hardware: MC2000BHardware | None = None) -> None:
         super().__init__()
         self.logic = MC2000BLogic(hardware=hardware)
@@ -166,6 +171,7 @@ class MC2000B(QtWidgets.QWidget):
         self.logic.sig_connected.connect(self._update_connection)
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(self._update_error)
+        forward_panel_jobs(self)
 
     def request_connect(self, address: str | None = None) -> bool:
         selected = self.address_lineEdit.text() if address is None else str(address)

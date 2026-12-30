@@ -63,6 +63,8 @@ class Montana2Logic(QtCore.QThread):
     sig_platform_target_temperature = QtCore.pyqtSignal(object)
     sig_platform_temperature_stable_bool = QtCore.pyqtSignal(object)
     sig_status = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     sig_is_connected = QtCore.pyqtSignal(object)
     sig_is_changing = QtCore.pyqtSignal(object)
@@ -266,7 +268,11 @@ class Montana2Logic(QtCore.QThread):
         elif self.job == "set_platform_target_temperature_to_stable":
             self.set_platform_target_temperature_to_stable(self.setpoint_platform_target_temperature)
 
-    
+        if self.job.startswith("set_"):
+            self.sig_panel_job.emit(
+                "set_target_temperature", f"{self.setpoint_platform_target_temperature:g} K"
+            )
+
 
 if __name__ == "__main__":
     logic = Montana2Logic()

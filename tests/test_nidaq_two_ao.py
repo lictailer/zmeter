@@ -62,6 +62,7 @@ class FakeWidgetLogic(QtCore.QObject):
     sig_new_write = QtCore.pyqtSignal(object)
     sig_new_read = QtCore.pyqtSignal(object)
     sig_name = QtCore.pyqtSignal(object)
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self):
         super().__init__()

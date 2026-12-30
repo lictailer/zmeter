@@ -6,6 +6,8 @@ import sys
 
 from PyQt6 import QtCore, QtWidgets
 
+from zui.panel_changes import forward_panel_jobs
+
 from .spectraphysicsx3_laser_hardware import SpectraPhysicsX3Hardware, X3Status
 from .spectraphysicsx3_laser_logic import SpectraPhysicsX3Logic
 
@@ -30,6 +32,9 @@ class HoldButton(QtWidgets.QPushButton):
 
 
 class SpectraPhysicsX3Laser(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(
         self, hardware: SpectraPhysicsX3Hardware | None = None
     ) -> None:
@@ -316,6 +321,7 @@ class SpectraPhysicsX3Laser(QtWidgets.QWidget):
         )
         self.logic.sig_message.connect(self.message_label.setText)
         self.logic.sig_error.connect(self._update_error)
+        forward_panel_jobs(self)
 
     def _refresh_main_readbacks(self) -> None:
         self.logic.read_status()

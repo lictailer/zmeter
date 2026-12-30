@@ -19,6 +19,8 @@ class TLPMLogic(QtCore.QThread):
     sig_power = QtCore.pyqtSignal(object)
     sig_info = QtCore.pyqtSignal(str)
     sig_connect = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self):
         QtCore.QThread.__init__(self)
@@ -166,7 +168,8 @@ class TLPMLogic(QtCore.QThread):
         return converted
     
     def run(self):
-        if self.scan_admission_closed:
+        # During a scan the panel only changes settings; its readings pause.
+        if self.scan_admission_closed and not self.do_change_wavelength:
             self.reset_flags()
             return
         was_connect = self.do_connect
@@ -180,7 +183,8 @@ class TLPMLogic(QtCore.QThread):
             elif self.do_read_indefinitely:
                 self.read_indefinitely()
             elif self.do_change_wavelength:
-                self.change_wavelength()
+                value = self.change_wavelength()
+                self.sig_panel_job.emit("set_wavelength", f"{value:g} nm")
         except Exception as exc:
             if was_connect:
                 self.is_connected = False

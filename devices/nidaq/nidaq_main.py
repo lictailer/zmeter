@@ -8,11 +8,14 @@ try:
     from .nidaq_logic import NIDAQLogic
 except ImportError:
     from nidaq_logic import NIDAQLogic
+from zui.panel_changes import add_paused_label, forward_panel_jobs
 
 
 class NIDAQ(QtWidgets.QWidget):
     AI = ["AI0", "AI1", "AI2", "AI3", "AI4", "AI5", "AI6", "AI7"]
     SCAN_QUIESCE_TIMEOUT_MS = 11_000
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     def __init__(self):
         super(NIDAQ, self).__init__()
@@ -65,6 +68,8 @@ class NIDAQ(QtWidgets.QWidget):
 
         self.logic.sig_name.connect(self.setup_name_label)
         self.logic.sig_new_read.connect(self.update_read_display)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.monitor)
@@ -132,7 +137,7 @@ class NIDAQ(QtWidgets.QWidget):
         return True
 
     def when_go_button_clicked(self, AO_index):
-        if self._scan_active:
+        if not self.logic.is_initialized:
             return False
         self.logic.wait()
 
@@ -148,7 +153,7 @@ class NIDAQ(QtWidgets.QWidget):
         return True
 
     def when_pm_button_clicked(self, AO_index, fun):
-        if self._scan_active:
+        if not self.logic.is_initialized:
             return False
         self.logic.wait()
 
@@ -221,6 +226,7 @@ class NIDAQ(QtWidgets.QWidget):
         self._scan_monitor_was_active = self.timer.isActive()
         self._scan_monitor_method = self.inputMethod_comboBox.currentText()
         self._scan_active = True
+        self.scan_label.show()
         self.logic.scan_admission_closed = True
         self.stop_timer()
 
@@ -239,6 +245,7 @@ class NIDAQ(QtWidgets.QWidget):
     def _start_scan_on_owner(self):
         if not self._scan_active:
             return
+        self.scan_label.hide()
         if self._scan_monitor_method is not None:
             self.inputMethod_comboBox.setCurrentText(self._scan_monitor_method)
         self._scan_active = False

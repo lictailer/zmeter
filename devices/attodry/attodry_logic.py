@@ -28,6 +28,8 @@ class AttoDryLogic(QtCore.QThread):
     sig_field_state = QtCore.pyqtSignal(str)
     sig_status = QtCore.pyqtSignal(str)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_waiting = QtCore.pyqtSignal(bool, str)
 
     DEFAULT_TEMPERATURE_TOLERANCE_K = 0.05
@@ -247,6 +249,7 @@ class AttoDryLogic(QtCore.QThread):
             return
         try:
             action()
+            self.sig_panel_job.emit(job_name, value)
         except Exception as exc:
             self.sig_error.emit(
                 f"attoDRY job {job_name} stopped: {type(exc).__name__}: {exc}"

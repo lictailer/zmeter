@@ -37,6 +37,8 @@ class Four9Logic(QtCore.QThread):
     sig_target_temperature = QtCore.pyqtSignal(object)
     sig_temperature_stable = QtCore.pyqtSignal(bool, str)
     sig_log = QtCore.pyqtSignal(object)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_is_connected = QtCore.pyqtSignal(bool)
 
     def __init__(
@@ -228,6 +230,7 @@ class Four9Logic(QtCore.QThread):
                 self.disconnect()
             elif job == "set_temperature":
                 self.set_temperature(self.setpoint_temperature)
+                self.sig_panel_job.emit(job, f"{self.setpoint_temperature:g} K")
             elif job == "get_temperature":
                 self.get_temperature()
             elif job:

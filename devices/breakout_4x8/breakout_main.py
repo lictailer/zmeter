@@ -9,6 +9,7 @@ from pathlib import Path
 from PyQt6 import QtCore, QtWidgets
 
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import forward_panel_jobs
 
 from .breakout_configs import (
     COLUMNS, CONNECTORS, DEVICE_CONTACTS, MEASUREMENT_PINS, ROWS, ConfigBook, relay_bit,
@@ -132,6 +133,8 @@ def change_summary(state, staged):
 
 
 class Breakout4x8(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
     route_commands_in_background = True
 
     def __init__(self, hardware=None, settings=None):
@@ -278,6 +281,7 @@ class Breakout4x8(QtWidgets.QWidget):
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(self._error)
         self.logic.sig_log.connect(self.log)
+        forward_panel_jobs(self)
 
         self._load_last_file()
         self._refresh_book()
@@ -341,7 +345,7 @@ class Breakout4x8(QtWidgets.QWidget):
     def apply_staged(self):
         if self.staged is None:
             return False
-        return self.logic.submit_panel_change(self.logic.apply_mask, self.staged)
+        return self.logic.submit(self.logic.apply_mask, self.staged)
 
     def revert_staged(self):
         self.staged = None
@@ -351,7 +355,7 @@ class Breakout4x8(QtWidgets.QWidget):
         if not self.confirm("Float all", "Open all 32 relays? Every measurement pin and device contact, "
                                          "including gates, will float."):
             return False
-        return self.logic.submit_panel_change(self.logic.float_all)
+        return self.logic.submit(self.logic.float_all)
 
     def save_current_as_config(self):
         mask = self.staged if self.staged is not None else state_mask(self.logic.state)
@@ -482,7 +486,7 @@ class Breakout4x8(QtWidgets.QWidget):
         if self.dirty:
             self._error("Save the config file first; switching uses the saved table, like the config channel")
             return False
-        return self.logic.submit_panel_change(self.logic.switch_config, number)
+        return self.logic.submit(self.logic.switch_config, number)
 
     # Files ----------------------------------------------------------------------
     def _publish(self, book, path):
@@ -541,17 +545,19 @@ class Breakout4x8(QtWidgets.QWidget):
 
     def _update_controls(self):
         connected, busy, scanning = self.logic.connected, self._busy, self.logic.scan_active
-        idle = connected and not busy
+        # A running scan switches relays itself; its short calls must not make
+        # the buttons flicker.
+        idle = connected and (scanning or not busy)
         self.address_lineEdit.setEnabled(not busy and not connected)
         self.connect_button.setEnabled(not busy and not connected)
-        self.disconnect_button.setEnabled(idle)
+        self.disconnect_button.setEnabled(idle and not scanning)
         self.read_state_button.setEnabled(idle)
         self.read_power_button.setEnabled(idle)
-        self.live_matrix.setEnabled(idle and not scanning)
-        self.apply_button.setEnabled(idle and not scanning and self.staged is not None)
+        self.live_matrix.setEnabled(idle)
+        self.apply_button.setEnabled(idle and self.staged is not None)
         self.revert_button.setEnabled(self.staged is not None)
-        self.float_button.setEnabled(idle and not scanning)
-        self.switch_button.setEnabled(idle and not scanning and self.selected_number() is not None)
+        self.float_button.setEnabled(idle)
+        self.switch_button.setEnabled(idle and self.selected_number() is not None)
         self.load_button.setEnabled(not scanning)
         self.save_button.setEnabled(not scanning)
         self.save_as_button.setEnabled(not scanning)

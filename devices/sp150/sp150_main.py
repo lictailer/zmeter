@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6 import QtWidgets, uic
+from PyQt6 import QtCore, QtWidgets, uic
 
 from core.shared_runtime.visa import VisaRuntime
+from zui.panel_changes import forward_panel_jobs
 
 from .sp150_hardware import SP150Hardware
 from .sp150_logic import SP150Logic
 
 
 class SP150(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     def __init__(
         self,
         hardware: SP150Hardware | None = None,
@@ -48,6 +52,7 @@ class SP150(QtWidgets.QWidget):
         self.logic.sig_connected.connect(self._update_connection)
         self.logic.sig_status.connect(self._update_status)
         self.logic.sig_error.connect(self._update_error)
+        forward_panel_jobs(self)
 
     def connect(
         self,

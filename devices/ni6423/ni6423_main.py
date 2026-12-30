@@ -10,6 +10,7 @@ try:
     from .ni6423_logic import NI6423Logic
 except ImportError:
     from ni6423_logic import NI6423Logic
+from zui.panel_changes import add_paused_label, forward_panel_jobs
 
 
 class NI6423(QtWidgets.QWidget):
@@ -19,6 +20,8 @@ class NI6423(QtWidgets.QWidget):
     MONITOR_PERIOD_MS = 50
     LOG_LENGTH = 300
     SCAN_QUIESCE_TIMEOUT_MS = 11_000
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
@@ -106,6 +109,8 @@ class NI6423(QtWidgets.QWidget):
         # self.logic.sig_new_write.connect(self.update_write_display)
         self.logic.sig_new_read.connect(self.update_read_display)
         self.logic.sig_error.connect(self.update_error_label)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self)
 
     # ------------------------ connection -------------------------
     def _connect_device(self, name: str):
@@ -154,13 +159,16 @@ class NI6423(QtWidgets.QWidget):
 
     # ---------------------- integration time ---------------------
     def when_set_integrate_time_clicked(self):
-        if self.scan_paused or not self.logic.is_initialized:
+        if not self.logic.is_initialized:
             return False
         try:
             ao_time = float(self.AOIntgratingTime_doubleSpinBox.value())
             counter_time = float(self.counterIntgratingTime_doubleSpinBox.value())
             self.logic.update_ao_integrating_time(ao_time)
             self.logic.update_counter_integrating_time(counter_time)
+            self.panel_changed.emit(
+                f"integration time changed to {ao_time:g} s (AO and AI), {counter_time:g} s (counter)"
+            )
             return True
         except Exception as exc:
             self.status_label.setText(f"ERR: {exc}")
@@ -168,7 +176,7 @@ class NI6423(QtWidgets.QWidget):
 
     # --------------------------- AO ------------------------------
     def _set_ao(self, ao_index: int, value: Optional[float] = None):
-        if self.scan_paused or not self.logic.is_initialized:
+        if not self.logic.is_initialized:
             return False
 
         ao_channel = f"AO{ao_index}"
@@ -205,12 +213,14 @@ class NI6423(QtWidgets.QWidget):
         return True
 
     def when_pm_button_clicked(self, ao_index: int, fun: str):
-        if self.scan_paused or not self.logic.is_initialized:
+        if not self.logic.is_initialized:
             return False
 
         ao_channel = f"AO{ao_index}"
         step = float(self.ao_step_spinboxes[ao_index].value())
-        cached_val = self.ao_feedback_values.get(ao_channel)
+        # The feedback readings are paused during a scan: step from the last
+        # value written then, whoever wrote it.
+        cached_val = None if self.scan_paused else self.ao_feedback_values.get(ao_channel)
         if cached_val is None:
             cached_val = self.logic.target_AO.get(
                 ao_channel, float(self.ao_target_spinboxes[ao_index].value())
@@ -340,6 +350,7 @@ class NI6423(QtWidgets.QWidget):
         self._scan_monitor_channel = self.active_monitor_channel
         self._scan_monitor_was_active = self.timer.isActive()
         self.scan_paused = True
+        self.scan_label.show()
         self.logic._scan_mode = True
         self.stop_timer()
 
@@ -361,6 +372,7 @@ class NI6423(QtWidgets.QWidget):
         self.monitor_mode = self._scan_monitor_mode
         self.active_monitor_channel = self._scan_monitor_channel
         self.scan_paused = False
+        self.scan_label.hide()
         if self._scan_monitor_was_active and self.logic.is_initialized:
             self.start_timer()
         self._scan_monitor_mode = None

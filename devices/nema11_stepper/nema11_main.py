@@ -1,11 +1,16 @@
 """Single-motor Z panel; hardware I/O runs in the device worker, never Qt UI slots."""
 import json
 from PyQt6 import QtCore, QtWidgets
+from zui.panel_changes import forward_panel_jobs
+
 from .nema11_hardware import LOCKED_MESSAGE
 from .nema11_logic import Nema11Logic
 
 
 class Nema11Stepper(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     route_commands_in_background = True
 
     def __init__(self, hardware=None):
@@ -84,6 +89,7 @@ class Nema11Stepper(QtWidgets.QWidget):
         self.logic.finished.connect(lambda: self._set_busy(False))
         self.logic.sig_status.connect(self.status_label.setText)
         self.logic.sig_error.connect(lambda message: self.status_label.setText("Stepper error: " + message))
+        forward_panel_jobs(self)
         self._update_controls()
 
     def _apply_timeout(self):

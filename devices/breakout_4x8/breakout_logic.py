@@ -30,6 +30,11 @@ class BreakoutLogic(QtCore.QThread):
     sig_error = QtCore.pyqtSignal(str)
     sig_log = QtCore.pyqtSignal(str, str)      # level, message
     sig_scan_active = QtCore.pyqtSignal(bool)
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
+
+    # A scan write and a panel click take turns; one relay change is short.
+    OPERATION_WAIT_S = 10.0
 
     def __init__(self, hardware=None):
         super().__init__()
@@ -76,7 +81,7 @@ class BreakoutLogic(QtCore.QThread):
 
     # Operations ---------------------------------------------------------
     def _call(self, operation, *args):
-        if not self._operation.acquire(blocking=False):
+        if not self._operation.acquire(timeout=self.OPERATION_WAIT_S):
             raise BreakoutError("Another breakout box operation is active")
         self.sig_busy.emit(True)
         try:
@@ -140,8 +145,6 @@ class BreakoutLogic(QtCore.QThread):
         return number
 
     def float_all(self):
-        if self.scan_active:
-            raise BreakoutError("Float all is locked while a scan runs")
         state = self._call(self.hardware.float_all)
         self.sig_log.emit("warning", "Float all: every relay opened on request")
         return state
@@ -183,26 +186,22 @@ class BreakoutLogic(QtCore.QThread):
     # Panel jobs ---------------------------------------------------------
     def submit(self, operation, *args):
         with self._jobs:
-            if self.is_busy() or self._job is not None:
+            if self.isRunning() or self._job is not None:
                 self.sig_error.emit("Breakout box is busy")
                 return False
-            self.stop_event.clear()
+            if not self.scan_active:  # a stop of the scan stays in force
+                self.stop_event.clear()
             self._job = operation, args
             self.sig_busy.emit(True)
             self.start()
             return True
 
-    def submit_panel_change(self, operation, *args):
-        """Panel relay changes (Apply, config switch, float all) are refused during a scan."""
-        if self.scan_active:
-            self.sig_error.emit("Relay changes from the panel are locked while a scan runs")
-            return False
-        return self.submit(operation, *args)
-
     def run(self):
         try:
             operation, args = self._job
             operation(*args)
+            name, text = self._panel_job(operation, args)
+            self.sig_panel_job.emit(name, text)
         except BreakoutStopped as exc:
             self.sig_status.emit(str(exc))
         except Exception as exc:
@@ -211,6 +210,14 @@ class BreakoutLogic(QtCore.QThread):
             with self._jobs:
                 self._job = None
             self.sig_busy.emit(False)
+
+    def _panel_job(self, operation, args):
+        """The name and value of a finished panel job for the scan log."""
+        if operation == self.switch_config:
+            return "switch_config", f"{args[0]} ({self.book.get(args[0]).name})"
+        if operation == self.apply_mask:
+            return "set_relays", f"mask 0x{args[0]:08X}"
+        return operation.__name__, None
 
     # Lifecycle ----------------------------------------------------------
     def force_stop(self):

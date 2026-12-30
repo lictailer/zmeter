@@ -34,6 +34,8 @@ class NI6423Logic(QtCore.QThread):
         "AO3",
     )
 
+    # A job started from the panel finished: its name and its value.
+    sig_panel_job = QtCore.pyqtSignal(str, object)
     sig_new_write = QtCore.pyqtSignal(object)          # [channel_name, value]
     sig_new_read = QtCore.pyqtSignal(object)           # [channel_name, value]
     sig_name = QtCore.pyqtSignal(object)               # active device name or "None"
@@ -144,7 +146,6 @@ class NI6423Logic(QtCore.QThread):
         """Close UI-job admission and boundedly drain monitor work."""
         deadline = time.monotonic() + timeout_ms / 1000.0
         self._scan_mode = True
-        self.job = ""
         self._feedback_stop.set()
         self._clear_feedback_queue_locked()
 
@@ -335,15 +336,16 @@ class NI6423Logic(QtCore.QThread):
 
     # ----------------------- thread job ------------------------
     def run(self):
-        if not self.is_initialized or self._scan_mode:
+        # During a scan the panel only writes outputs; its readings pause.
+        if not self.is_initialized or (self._scan_mode and self.job != "write_AO"):
             self.job = ""
             return
 
         try:
             if self.job == "write_AO":
-                self.write_ao_channel(
-                    self.next_ao_channel, self.target_AO[self.next_ao_channel]
-                )
+                channel, value = self.next_ao_channel, self.target_AO[self.next_ao_channel]
+                self.write_ao_channel(channel, value)
+                self.sig_panel_job.emit(f"set_{channel}", f"{value:.6g} V")
             elif self.job == "read_AI":
                 self.read_ai_channel(self.next_ai_channel)
             elif self.job == "read_counter":

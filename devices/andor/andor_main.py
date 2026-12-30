@@ -18,6 +18,7 @@ import pyqtgraph as pg
 from PyQt6 import QtCore, QtWidgets, uic
 
 from zui.device_log import append_device_log, configure_device_log
+from zui.panel_changes import add_paused_label, forward_panel_jobs
 
 from .andor_logic import AndorCameraLogic, parse_address
 
@@ -26,6 +27,11 @@ class Andor(QtWidgets.QWidget):
     MONITOR_INTERVAL_MS = 5000
     SCAN_QUIESCE_TIMEOUT_MS = 10_000
     TERMINATION_TIMEOUT_MS = 10_000
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+    _SCAN_REFUSALS = {
+        "setup_read_mode": "The read mode sets the size of the recorded data; it cannot change during a scan.",
+    }
     _UNSUPPORTED_MODES = ("kinetic (not working)", "continue (not working)")
 
     def __init__(self) -> None:
@@ -42,6 +48,8 @@ class Andor(QtWidgets.QWidget):
         self._wire_controls()
         self._wire_logic_signals()
         self._initialize_status()
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._monitor)
@@ -88,8 +96,8 @@ class Andor(QtWidgets.QWidget):
 
     # --------------------------------------------------------- panel jobs
     def _start_logic_job(self, job: str) -> bool:
-        if self._scan_active:
-            self.log_message("WARNING", "Andor panel controls are paused while a scan owns the device.")
+        if self._scan_active and job not in self.camera_logic.SETTING_JOBS:
+            self.log_message("WARNING", self._SCAN_REFUSALS.get(job, "Not possible while a scan uses the camera."))
             return False
         if self.camera_logic.isRunning():
             self.log_message("WARNING", "Andor is busy; try again when the current job finishes.")
@@ -107,6 +115,9 @@ class Andor(QtWidgets.QWidget):
             self.cameraStatus_label.setText("connecting")
 
     def _on_disconnect_camera_clicked(self):
+        if self._scan_active:
+            self.log_message("WARNING", "Not possible while a scan uses the camera.")
+            return
         if self.camera_logic.isRunning():
             self.log_message("WARNING", "Andor is busy; disconnect after the current job.")
             return
@@ -121,6 +132,9 @@ class Andor(QtWidgets.QWidget):
             self.spectrometerStatus_label.setText("connecting")
 
     def _on_disconnect_spectrometer_clicked(self):
+        if self._scan_active:
+            self.log_message("WARNING", "Not possible while a scan uses the camera.")
+            return
         if self.camera_logic.isRunning():
             self.log_message("WARNING", "Andor is busy; disconnect after the current job.")
             return
@@ -402,6 +416,7 @@ class Andor(QtWidgets.QWidget):
             return
         self._scan_monitor_was_enabled = self._monitor_enabled and self.timer.isActive()
         self._scan_active = True
+        self.scan_label.show()
         self.camera_logic.scan_admission_closed = True
         self.stop_timer()
 
@@ -416,6 +431,7 @@ class Andor(QtWidgets.QWidget):
             return
         restore = self._scan_monitor_was_enabled
         self._scan_active = False
+        self.scan_label.hide()
         self._scan_monitor_was_enabled = False
         if restore:
             self.start_timer()

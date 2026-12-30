@@ -2,6 +2,7 @@ from PyQt6 import QtCore
 from .keithley24xx_hardware import Keithly24xxHardware
 from core.shared_runtime.visa import VisaRuntime
 import numpy as np
+import threading
 import time
 import re
 
@@ -12,6 +13,8 @@ class Keithley24xxLogic(QtCore.QThread):
     sig_last_set = QtCore.pyqtSignal(object)
     sig_nplc = QtCore.pyqtSignal(object)
     sig_error = QtCore.pyqtSignal(str)
+    # A job started from the panel finished: its name and its value(s).
+    sig_panel_job = QtCore.pyqtSignal(str, object)
 
     def __init__(self, visa_runtime: VisaRuntime | None = None):
         QtCore.QThread.__init__(self)
@@ -29,6 +32,10 @@ class Keithley24xxLogic(QtCore.QThread):
         self.volt_ramp_step = self.ramp_rate / self.points_per_sec
         self.force_stop = False
         self._ramp_active = False
+        # One ramp at a time: one of the scan and one from the panel wait for
+        # each other. A stop also ends the ramps still waiting for their turn.
+        self._ramp_lock = threading.Lock()
+        self._stop_requests = 0
 
     def reset_flags(self):
         self.do_volt = False
@@ -36,11 +43,11 @@ class Keithley24xxLogic(QtCore.QThread):
         self.do_read = False
         self.do_connect = False
         self.do_close = False
-        self.force_stop = False
         self.do_reset = False
         self.do_set_nplc = False
 
     def initialize(self, addr):
+        self.force_stop = False
         self.k24xxHardware.initialize(addr)
         self.sour_func_to_volt()
         self.sens_func_to_curr()
@@ -102,12 +109,14 @@ class Keithley24xxLogic(QtCore.QThread):
         return val
     
     def get_voltage(self):
-        self.sens_func_to_volt()
-        return self.read()
+        with self.k24xxHardware.io_lock:
+            self.sens_func_to_volt()
+            return self.read()
 
     def get_current(self):
-        self.sens_func_to_curr()
-        return self.read()
+        with self.k24xxHardware.io_lock:
+            self.sens_func_to_curr()
+            return self.read()
 
     def configure_measurement_nplc(self, value):
         """Program and publish the shared voltage/current NPLC setting."""
@@ -126,6 +135,12 @@ class Keithley24xxLogic(QtCore.QThread):
     def close(self):
         self.k24xxHardware.close()
 
+    def request_force_stop(self):
+        """Stop the ramp in progress at its next step, and the ones waiting."""
+        self._stop_requests += 1
+        if self._ramp_active:
+            self.force_stop = True
+
     def ramp_voltage_to(self, val):
         """Ramp the source voltage to *val* at the user-defined ``self.ramp_rate``.
 
@@ -136,14 +151,18 @@ class Keithley24xxLogic(QtCore.QThread):
         an average slew rate close to ``self.ramp_rate`` volts per second
         (barring VISA/USB overhead).
         """
+        requests = self._stop_requests
+        with self._ramp_lock:
+            if self._stop_requests == requests:
+                self._ramp_voltage_to(val)
+
+    def _ramp_voltage_to(self, val):
         self._ramp_active = True
         try:
             change_back_to_curr = (self.sens == 'curr')
-            # Switch the sensing function to voltage so we can read the starting value
-            self.sens_func_to_volt()
             # Attempt to read the present voltage level; default to 0 V on failure
             try:
-                start_v = self.read()
+                start_v = self.get_voltage()
             except ValueError:
                 print("Initial voltage read failed - defaulting to 0 V for ramp start.")
                 start_v = 0.0
@@ -161,8 +180,7 @@ class Keithley24xxLogic(QtCore.QThread):
                 step_size = direction * 1e-6  # 1 uV minimum step
             current_v = start_v
             step_counter = 0  # Counter to track steps for current reading
-            self.sens_func_to_curr()
-            self.read()
+            self.get_current()
             while (direction == 1 and current_v < val) or (direction == -1 and current_v > val):
                 if self.force_stop:
                     # One-shot stop: consume the request and stop this active ramp only.
@@ -225,6 +243,7 @@ class Keithley24xxLogic(QtCore.QThread):
         if self.do_volt:
             # Source voltage then automatically read current
             self.ramp_voltage_to(self.next_pos)
+            self.sig_panel_job.emit("set_voltage", f"{self.next_pos:g} V")
             try:
                 self.get_current()  # emits signal for UI
             except ValueError:
@@ -232,6 +251,7 @@ class Keithley24xxLogic(QtCore.QThread):
         elif self.do_curr:
             # Source current then automatically read voltage
             self.set_source_current(self.next_pos)
+            self.sig_panel_job.emit("set_current", f"{self.next_pos:g} A")
             try:
                 self.get_voltage()  # emits signal for UI
             except ValueError:
@@ -249,9 +269,11 @@ class Keithley24xxLogic(QtCore.QThread):
             self.sig_on_off.emit(False)
         elif self.do_reset:
             self.reset()
+            self.sig_panel_job.emit("reset", None)
         elif self.do_set_nplc:
             try:
                 self.configure_measurement_nplc(self.requested_nplc)
+                self.sig_panel_job.emit("set_NPLC", self.requested_nplc)
             except Exception as exc:
                 self.sig_error.emit(f"Could not set NPLC: {exc}")
         self.reset_flags()

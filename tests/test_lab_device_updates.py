@@ -11,7 +11,7 @@ from devices.tlpm.tlpm_logic import TLPMLogic
 
 class IntegrationTimeTests(unittest.TestCase):
     def test_nplc_programs_both_functions_and_returns_readbacks(self):
-        hardware = Keithly24xxHardware.__new__(Keithly24xxHardware)
+        hardware = Keithly24xxHardware(mock.Mock())
         hardware.inst = mock.Mock()
         hardware.inst.query.side_effect = ['1', '1']
         self.assertEqual(hardware.set_measurement_nplc(1), (1, 1))
@@ -21,7 +21,7 @@ class IntegrationTimeTests(unittest.TestCase):
                          [mock.call(':SENS:VOLT:NPLC?'), mock.call(':SENS:CURR:NPLC?')])
 
     def test_invalid_nplc_is_rejected_before_writing(self):
-        hardware = Keithly24xxHardware.__new__(Keithly24xxHardware)
+        hardware = Keithly24xxHardware(mock.Mock())
         hardware.inst = mock.Mock()
         for value in (True, float('nan'), float('inf'), 0, 11, 'bad'):
             with self.assertRaises(ValueError): hardware.set_measurement_nplc(value)
@@ -32,7 +32,7 @@ class IntegrationTimeTests(unittest.TestCase):
 
 class LockinTransactionTests(unittest.TestCase):
     def hardware(self):
-        hardware = SR860_Hardware.__new__(SR860_Hardware)
+        hardware = SR860_Hardware("offline", mock.Mock())
         hardware._vi = mock.Mock(timeout=100)
         hardware._visa_lease = None
         return hardware

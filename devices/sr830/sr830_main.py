@@ -8,10 +8,14 @@ from PyQt6 import QtCore, QtWidgets, uic
 
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
+from zui.panel_changes import add_paused_label, forward_panel_jobs
+
 from .sr830_logic import SR830_Logic
 
 
 class SR830(QtWidgets.QWidget):
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
     stop_signal = QtCore.pyqtSignal()
     start_signal = QtCore.pyqtSignal()
     SCAN_QUIESCE_TIMEOUT_MS = 2_000
@@ -72,6 +76,19 @@ class SR830(QtWidgets.QWidget):
         self.logic.sig_is_changing.connect(self.update_status)
         self.logic.sig_connected.connect(self.update_status)
         self.logic.sig_log.connect(self._handle_logic_log)
+        self.scan_label = add_paused_label(self)
+        forward_panel_jobs(self, {
+            "set_time_constant": self.time_constant_comboBox,
+            "set_sensitivity": self.sensitivity_comboBox,
+            "set_ref_input": self.ref_comboBox,
+            "set_ext_trigger": self.trig_comboBox,
+            "set_input_config": self.input_config_comboBox,
+            "set_input_shield": self.input_shield_comboBox,
+            "set_input_coupling": self.input_coupling_comboBox,
+            "set_notch_filter": self.notch_filter_comboBox,
+            "set_reserve": self.reserve_comboBox,
+            "set_filter_slope": self.filter_slope_comboBox,
+        })
 
         self.freq_doubleSpinBox.valueChanged.connect(self.set_frequency)
         self.ampl_doubleSpinBox.valueChanged.connect(self.set_amplitude)
@@ -170,6 +187,7 @@ class SR830(QtWidgets.QWidget):
             return
         self.scan_paused_monitor = self.monitor_enabled and self.timer.isActive()
         self._scan_active = True
+        self.scan_label.show()
         self.logic.scan_admission_closed = True
         self.stop_timer()
 
@@ -189,6 +207,7 @@ class SR830(QtWidgets.QWidget):
         if not self._scan_active:
             return
         self._scan_active = False
+        self.scan_label.hide()
         if self.scan_paused_monitor and self.logic.connected:
             self.start_timer()
         self.scan_paused_monitor = False

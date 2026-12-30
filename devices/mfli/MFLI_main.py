@@ -13,6 +13,8 @@ import time
 from PyQt6 import QtCore, QtWidgets
 import pyqtgraph as pg
 
+from zui.panel_changes import add_paused_label
+
 if __package__:
     from .MFLI_hardware import MFLIHardware, parse_address, SERVER_PORT
     from .MFLI_logic import MFLILogic, Completion
@@ -97,6 +99,9 @@ class LivePlot(QtWidgets.QGroupBox):
 
 class MFLI(QtWidgets.QWidget):
     # Routed scalar channels wait on the API worker and must not occupy Qt's UI thread.
+    # A setting was changed from this panel (see zui.panel_changes).
+    panel_changed = QtCore.pyqtSignal(str)
+
     route_commands_in_background = True
     def __init__(self, logic: MFLILogic | None = None, *, standalone=False):
         super().__init__()
@@ -117,6 +122,7 @@ class MFLI(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._monitor_tick)
         self._build_ui()
+        self.scan_label = add_paused_label(self)
         self.logic.completed.connect(self._completed)
         self.logic.log.connect(self._log)
         self.logic.stopped.connect(self._worker_stopped)
@@ -244,8 +250,9 @@ class MFLI(QtWidgets.QWidget):
         root.addWidget(splitter, 1)
 
     def _controls(self):
-        allowed = not self.logic.scan_active and not self.logic.stopping
-        idle = not self._pending and not self._closing and not self._disconnecting and allowed
+        scanning = self.logic.scan_active
+        ready = not (self._pending or self._closing or self._disconnecting or self.logic.stopping)
+        idle = ready and not scanning
         connected = self.logic.connected
         for editor in [self.serial, self.host, self.port]:
             editor.setEnabled(idle and not connected and not self.logic.cleanup_needed)
@@ -254,8 +261,10 @@ class MFLI(QtWidgets.QWidget):
             not self._closing and not self._disconnecting and not self.logic.scan_active and
             (connected or self.logic.cleanup_needed or bool(self._pending))
         )
-        for widget in self.write_buttons + self.amplitudes + self.phases + [self.offset, self.refresh_button]:
-            widget.setEnabled(idle and connected)
+        for widget in self.write_buttons + self.amplitudes + self.phases + [self.offset]:
+            widget.setEnabled(ready and connected)
+        self.refresh_button.setEnabled(idle and connected)
+        self.scan_label.setVisible(scanning)
         self.start_button.setEnabled(idle and connected and not self.timer.isActive())
         self.pause_button.setEnabled(self.timer.isActive() and not self._closing)
 
@@ -328,6 +337,7 @@ class MFLI(QtWidgets.QWidget):
     @QtCore.pyqtSlot(object)
     def _completed(self, event: Completion):
         action = event.job.action
+        from_panel = event.job.future in self._pending
         self._pending.discard(event.job.future)
         if action == "monitor":
             self._monitor_pending = False
@@ -359,10 +369,15 @@ class MFLI(QtWidgets.QWidget):
             editors[i].setValue(event.result)
             labels[i].setText(f"{event.result:.9g}")
             self.status.setText(f"OSC{i + 1} {action} acknowledged: {event.result:.9g}")
+            if from_panel:
+                unit = "V" if action == "amplitude" else "deg"
+                self.panel_changed.emit(f"OSC{i + 1} {action} changed to {event.result:.9g} {unit}")
         elif action == "offset":
             self.offset.setValue(event.result)
             self.offset_readback.setText(f"{event.result:.9g} V")
             self.status.setText(f"DC offset acknowledged: {event.result:.9g} V")
+            if from_panel:
+                self.panel_changed.emit(f"DC offset changed to {event.result:.9g} V")
         elif action == "monitor" and self.timer.isActive() and not self._closing:
             for plot in self.plots:
                 plot.update_batch(event.result, time.monotonic() - self._epoch)
@@ -416,7 +431,7 @@ class MFLI(QtWidgets.QWidget):
         else:
             self.timer.stop()
         if self.logic.scan_active:
-            self.status.setText("Scan in progress · panel controls and monitoring suspended")
+            self.status.setText("Scan in progress")
         self._controls()
 
     def configure_address(self, address):
