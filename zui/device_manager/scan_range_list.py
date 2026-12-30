@@ -1,8 +1,8 @@
 """The main window's Scan Range window for a Device Manager start (PR 7).
 
 A list of the devices, each with a "Scan settings…" button that opens the
-same popup as in the Device Manager. While a scan or the queue runs the popup
-is read-only.
+same popup as in the Device Manager. What the running scan uses is read-only
+there.
 
 The window only edits values. ``apply(name, scan_ranges, scan_channels)`` (the
 main window) stores them on the Session and saves the working file; it returns
@@ -118,7 +118,8 @@ class ScanRangeListWindow(QtWidgets.QWidget):
             channels,
             scan_ranges=device.entry.scan_ranges,
             scan_channels=device.entry.scan_channels,
-            busy=self.session.busy(),
+            closed=self.session.closed(),
+            in_use=self.session.in_use(name),
             parent=self,
         )
 

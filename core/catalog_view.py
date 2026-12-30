@@ -36,17 +36,32 @@ class CatalogView:
     # --- before a replacement ---------------------------------------------
 
     def blockers(self) -> tuple[str, ...]:
-        if self.window.shutting_down:
-            return ("application shutdown in progress",)
-        return tuple(self.window.scanlist.catalog_mutation_blockers())
+        return self.closed() or tuple(self.window.scanlist.catalog_mutation_blockers())
+
+    def closed(self) -> tuple[str, ...]:
+        if self.window.shutting_down or self.window.scanlist.ui_sealed:
+            return ("ZMeter is closing",)
+        return ()
+
+    def running(self):
+        return self.window.scanlist.running_work()
+
+    def listed(self, setters, getters, devices) -> tuple[str, ...]:
+        scanlist = self.window.scanlist
+        uses = [
+            *scanlist.find_channel_references(
+                removed_setters=setters, removed_getters=getters, blocking_only=True
+            ),
+            *(use for name in sorted(devices) for use in scanlist.find_device_references(name, blocking_only=True)),
+        ]
+        return tuple(dict.fromkeys(use.owner_text() for use in uses))
+
+    def queued(self, channels) -> tuple[str, ...]:
+        uses = self.window.scanlist.find_channel_references(removed_setters=channels, removed_getters=channels)
+        return tuple(dict.fromkeys(use.owner_text() for use in uses if use.collection == "queue"))
 
     def references(self, setters, getters, devices) -> tuple[str, ...]:
-        scanlist = self.window.scanlist
-        found = list(
-            scanlist.find_channel_references(
-                removed_setters=setters, removed_getters=getters, blocking_only=True
-            )
-        )
+        found = []
         found.extend(
             f"{source}: {channel}"
             for source, channel in self._artificial_references()
@@ -61,15 +76,6 @@ class CatalogView:
                 found.extend(
                     finder(removed_setters=setters, removed_getters=getters, removed_device_labels=devices)
                 )
-        for name in sorted(devices):
-            found.extend(scanlist.find_device_references(name, blocking_only=True))
-        if devices:
-            found.extend(
-                use
-                for use in scanlist.reference_uses()
-                if use.collection not in {"past", "available-template"}
-                and self._device_of(str(use.channel)) in devices
-            )
         return tuple(dict.fromkeys(str(reference) for reference in found))
 
     def _artificial_references(self):

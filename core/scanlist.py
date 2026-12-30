@@ -12,6 +12,7 @@ import PyQt6.QtCore as QtCore
 import PyQt6.QtGui as QtGui
 from PyQt6 import uic
 
+from zcore.channels.in_use import RunningWork
 from zcore.channels import (
     OUTSIDE_DEVICE_LIMIT,
     OUTSIDE_SCAN_LIMIT,
@@ -226,6 +227,12 @@ class ReferenceUse:
             f"{self.collection} {self.owner_kind} '{self.owner_name}' "
             f"{self.path}: {self.channel} ({device}, {resolution})"
         )
+
+    def owner_text(self):
+        """The item in the operator's words: ``scan 'A' in the queue``."""
+        place = {"available": " in the scan list", "queue": " in the queue", "active": ""}
+        kind = self.owner_kind.replace("-", " ")
+        return f"{kind} '{self.owner_name}'{place.get(self.collection, '')}"
 
 
 class ScanItem(QtWidgets.QLabel):
@@ -2641,8 +2648,34 @@ class ScanList(QtWidgets.QWidget):
         )
         return tuple(use for use in uses if use.device_id == device_id)
 
+    def running_work(self):
+        """The scans and manual sets that run now, with the channels in their
+        settings (what these reach is added by ``SessionChannels.running``)."""
+        works = [
+            RunningWork(f"the manual set '{self.worker_display_name(item)}'", frozenset({item.channel_name}))
+            for item in getattr(self, "_active_manual_operations", {}).values()
+        ]
+        for item in self.iter_scan_items():
+            scan = item.scan
+            try:
+                if scan.scan_state == "idle" and scan.outputs_finalized and not scan.logic.isRunning():
+                    continue
+                name = str(scan.lineEdit.text() or getattr(item, "name", "") or "unnamed")
+                used = {"set": set(), "get": set()}
+                for reference in scan.channel_references():
+                    if not reference.kind.startswith("plot_"):
+                        used[reference.access].add(reference.channel)
+            except RuntimeError as exc:
+                if "wrapped C/C++ object" not in str(exc):
+                    raise
+                continue
+            works.append(
+                RunningWork(f"the running scan '{name}'", frozenset(used["set"]), frozenset(used["get"]))
+            )
+        return tuple(works)
+
     def catalog_mutation_blockers(self):
-        """Describe active queue/scan work that blocks catalog publication."""
+        """The active queue and scan work, during which no device is added."""
         blockers = []
         if bool(getattr(self, "_shutdown_sealed", False)) and not bool(
             getattr(self, "_shutdown_complete", False)
@@ -2656,10 +2689,8 @@ class ScanList(QtWidgets.QWidget):
         ):
             blockers.append("queue UI completion")
         blockers.extend(
-            f"manual operation '{description}'"
-            for description in getattr(
-                self, "_active_manual_operations", {}
-            ).values()
+            f"manual operation '{self.worker_display_name(item)}'"
+            for item in getattr(self, "_active_manual_operations", {}).values()
         )
         for item in self.iter_scan_items():
             try:
@@ -2686,7 +2717,7 @@ class ScanList(QtWidgets.QWidget):
         if operations is None:
             operations = {}
             self._active_manual_operations = operations
-        operations[id(item)] = self.worker_display_name(item)
+        operations[id(item)] = item
 
     def _end_manual_operation(self, item):
         getattr(self, "_active_manual_operations", {}).pop(id(item), None)
@@ -2815,10 +2846,8 @@ class ScanList(QtWidgets.QWidget):
         ):
             pending.append("queue UI completion")
         pending.extend(
-            f"manual operation '{description}'"
-            for description in getattr(
-                self, "_active_manual_operations", {}
-            ).values()
+            f"manual operation '{self.worker_display_name(item)}'"
+            for item in getattr(self, "_active_manual_operations", {}).values()
         )
 
         for item in scan_items:

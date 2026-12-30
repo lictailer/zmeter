@@ -17,6 +17,7 @@ from PyQt6 import QtWidgets
 
 from core.mainWindow import MainWindow
 from core.scan_info import ScanInfo
+from zcore.channels.in_use import RunningWork
 from tests.test_device_manager_window import WindowTestCase
 from zcore.device_config import DeviceEntry, ScanChannels, ScanRange, load_device_config
 from zcore.scan_settings import ControlChannel, DeviceChannels, ReadoutChannel
@@ -95,16 +96,35 @@ class PopupTests(unittest.TestCase):
         self.assertIn("gone", dialog.note_label.text())
         self.assertEqual(dialog.scan_ranges(), {"gone": ScanRange(0.0, 1.0)})
 
-    def test_read_only_while_zmeter_is_busy(self):
+    def test_read_only_while_zmeter_closes(self):
         ticks = ScanChannels(control=("A",))
-        dialog = self.dialog(scan_channels=ticks, busy=("scan running",))
+        dialog = self.dialog(scan_channels=ticks, closed=("ZMeter is closing",))
         with self.assertRaises(RuntimeError):
             dialog.set_tick(CONTROL, "B", True)
         with self.assertRaises(RuntimeError):
             dialog.set_range("A", "0", "1")
         self.assertTrue(dialog.range_edits("A")[0].isReadOnly())
         self.assertEqual(dialog.scan_channels(), ticks)
-        self.assertIn("Read-only while ZMeter is busy (scan running)", dialog.note_label.text())
+        self.assertIn("Nothing can be changed now: ZMeter is closing", dialog.note_label.text())
+
+    def test_a_running_scan_locks_only_the_channels_it_uses(self):
+        scan = "the running scan 'map'"
+        dialog = self.dialog(scan_ranges={"A": ScanRange(-1.0, 2.0)}, in_use=({"A": scan}, {"X": scan}))
+        self.assertTrue(dialog.editable)
+        self.assertIn(scan, dialog.note_label.text())
+        for edit in dialog.range_edits("A"):
+            self.assertTrue(edit.isReadOnly())
+            self.assertIn(scan, edit.toolTip())
+        with self.assertRaises(RuntimeError):
+            dialog.set_tick(CONTROL, "A", False)
+        with self.assertRaises(RuntimeError):
+            dialog.set_range("A", "0", "1")
+        dialog.set_range("B", "0", "1")
+        dialog.set_all_ticks(CONTROL, False)
+        dialog.set_all_ticks(READOUT, False)
+        self.assertEqual(dialog.scan_channels(), ScanChannels(control=("A",), readout=("X",)))
+        dialog.set_all_to_default()
+        self.assertEqual(dialog.scan_ranges(), {"A": ScanRange(-1.0, 2.0)})
 
     def test_set_all_to_default_empties_every_scan_range(self):
         dialog = self.dialog(scan_ranges={"A": ScanRange(-1.0, 2.0), "B": ScanRange(0.0, None)})
@@ -114,7 +134,7 @@ class PopupTests(unittest.TestCase):
             self.assertEqual([edit.text() for edit in dialog.range_edits(name)], ["", ""])
         self.assertEqual(dialog.scan_ranges(), {})
         self.assertTrue(dialog.has_changes())
-        read_only = self.dialog(busy=("queue running",))
+        read_only = self.dialog(closed=("ZMeter is closing",))
         self.assertFalse(read_only.default_button.isEnabled())
         with self.assertRaises(RuntimeError):
             read_only.set_all_to_default()
@@ -172,7 +192,7 @@ class PopupTests(unittest.TestCase):
         self.assertIn("A:", dialog.problem_label.text())
 
     def test_read_only_popup_never_asks(self):
-        dialog = self.dialog(busy=("scan running",))
+        dialog = self.dialog(closed=("ZMeter is closing",))
         self.assertFalse(dialog.has_changes())
         self.assertEqual(self.closing(dialog, DISCARD), [])
 
@@ -208,9 +228,9 @@ class PopupTests(unittest.TestCase):
         dialog.set_range("A", "", "")
         self.assertEqual(ok.toolTip(), "")
 
-        # Read-only while a scan runs.
-        note = "Read-only while ZMeter is busy (scan running)."
-        locked = self.dialog(busy=("scan running",))
+        # Read-only while ZMeter closes.
+        note = "Nothing can be changed now: ZMeter is closing."
+        locked = self.dialog(closed=("ZMeter is closing",))
         for button in self.tick_buttons(locked):
             self.assertFalse(button.isEnabled())
             self.assertEqual(button.toolTip(), note)
@@ -337,14 +357,14 @@ class DeviceManagerScanSettingsTests(WindowTestCase):
         self.assertEqual(saved.entry("sim").scan_channels, self.session.device("sim").entry.scan_channels)
 
         # A tick taken away removes the channel from the scan menus, unless a
-        # listed scan or a window still uses it.
+        # window still uses it.
         ticks = ScanChannels(control=("channel_A",), readout=("X",))
         wanted = {"channel_A": ScanRange(0.0, 2.0)}
         with mock.patch.object(
-            main.channels.consumer, "references", return_value=("Scan list 'a': level0 set sim_channel_B",)
+            main.channels.consumer, "references", return_value=("an output of 'Linear'",)
         ):
             self.assertFalse(ranges.apply_scan_settings("sim", wanted, ticks))
-        self.assertIn("still used by Scan list 'a'", ranges.log_plainTextEdit.toPlainText())
+        self.assertIn("still used by an output of 'Linear'", ranges.log_plainTextEdit.toPlainText())
         self.assertEqual(main.setter_equipment_info["sim"], ["channel_A", "channel_B"])
         self.assertEqual(self.session.device("sim").entry, saved.entry("sim"))
         self.assertTrue(ranges.apply_scan_settings("sim", wanted, ticks))
@@ -353,13 +373,13 @@ class DeviceManagerScanSettingsTests(WindowTestCase):
         saved = load_device_config(self.working, self.window.drivers.values())
         self.assertEqual(saved.entry("sim").scan_channels, ticks)
 
-        # While a scan or the queue runs the popup is read-only and apply refuses.
-        with mock.patch.object(main.scanlist, "catalog_mutation_blockers", return_value=("scan running",)):
-            busy = ranges.scan_settings_dialog("sim")
-            self.addCleanup(busy.deleteLater)
-            self.assertFalse(busy.editable)
-            self.assertIn("scan running", busy.note_label.text())
-            self.assertIn("scan running", main.apply_session_scan_settings("sim", {}, ticks))
+        # The channel that the running scan writes keeps its range.
+        work = RunningWork("the running scan 'map'", written=frozenset({"sim_channel_A"}))
+        with mock.patch.object(main.channels.consumer, "running", return_value=(work,)):
+            popup = ranges.scan_settings_dialog("sim")
+            self.addCleanup(popup.deleteLater)
+            self.assertIn("the running scan 'map'", popup.note_label.text())
+            self.assertIn("'map' writes sim_channel_A", main.apply_session_scan_settings("sim", {}, ticks))
         self.assertEqual(main.channels.catalog.active_scan_range_limits[("sim", "channel_A")], (0.0, 2.0))
 
         # A failed save keeps the previous ranges everywhere.

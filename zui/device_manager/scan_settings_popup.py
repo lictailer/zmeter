@@ -8,7 +8,9 @@ Two tables:
 * **Readout channels**: Use in scans, channel, unit.
 
 The Device Manager and the main window's Scan Range window open it. While a
-scan or the queue runs (``busy``) everything is read-only.
+scan runs, the ticks of the channels it uses and the scan ranges of those it
+writes are read-only (``in_use``); while ZMeter closes (``closed``) everything
+is.
 
 "Set all to default" empties every scan range, so each control channel uses
 its default range. Closing the popup (Cancel, Esc or the window's close
@@ -62,7 +64,8 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         *,
         scan_ranges: Mapping[str, ScanRange],
         scan_channels: ScanChannels | None,
-        busy: tuple[str, ...] = (),
+        closed: tuple[str, ...] = (),
+        in_use: tuple[Mapping[str, str], Mapping[str, str]] = ({}, {}),
         parent=None,
     ):
         super().__init__(parent)
@@ -77,8 +80,10 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         self._locked = ""
         if channels.problem:
             self._locked = f"Nothing can be changed here: {channels.problem}."
-        elif busy:
-            self._locked = f"Read-only while ZMeter is busy ({', '.join(busy)})."
+        elif closed:
+            self._locked = f"Nothing can be changed now: {', '.join(closed)}."
+        # {kind: {channel: the running scan that uses it}}
+        self._in_use = dict(zip((CONTROL, READOUT), in_use))
         self.editable = not self._locked
 
         self.setWindowTitle(f"Scan settings: {device}")
@@ -86,6 +91,9 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
 
         notes = [self._locked] if self._locked else []
+        users = sorted({user for used in self._in_use.values() for user in used.values()})
+        if users and not self._locked:
+            notes.append(f"Greyed-out channels are used by {', '.join(users)} and can be changed when it ends.")
         kept = sorted(set(self._initial_ranges) - set(channels.control_names))
         if kept and not channels.problem:
             notes.append(f"Kept unchanged: scan ranges of channels this driver does not offer ({', '.join(kept)}).")
@@ -144,12 +152,21 @@ class ScanSettingsDialog(QtWidgets.QDialog):
             row.addWidget(self.default_button)
         return box
 
-    def _tick_item(self, checked: bool) -> QtWidgets.QTableWidgetItem:
+    def _lock_of(self, kind: str, name: str) -> str:
+        """Why this channel cannot be changed now, "" when it can."""
+        user = self._in_use[kind].get(name)
+        return self._locked or (f"Used by {user}. It can be changed when that ends." if user else "")
+
+    def _tick_item(self, kind: str, name: str, checked: bool) -> QtWidgets.QTableWidgetItem:
         item = QtWidgets.QTableWidgetItem()
-        flags = QtCore.Qt.ItemFlag.ItemIsEnabled
-        if self.editable:
-            flags |= QtCore.Qt.ItemFlag.ItemIsUserCheckable
+        lock = self._lock_of(kind, name)
+        flags = QtCore.Qt.ItemFlag.ItemIsUserCheckable
+        if self._locked or not lock:
+            flags |= QtCore.Qt.ItemFlag.ItemIsEnabled
+        if self._locked:
+            flags &= ~QtCore.Qt.ItemFlag.ItemIsUserCheckable
         item.setFlags(flags)
+        item.setToolTip(lock)
         item.setCheckState(QtCore.Qt.CheckState.Checked if checked else QtCore.Qt.CheckState.Unchecked)
         return item
 
@@ -161,7 +178,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         used = set(ticked(self._initial_channels, CONTROL, self.channels.control_names))
         for row, channel in enumerate(controls):
-            table.setItem(row, USE_COLUMN, self._tick_item(channel.name in used))
+            table.setItem(row, USE_COLUMN, self._tick_item(CONTROL, channel.name, channel.name in used))
             table.setItem(row, CHANNEL_COLUMN, _read_only_item(channel.name))
             table.setItem(row, UNIT_COLUMN, _read_only_item(channel.unit))
             default_item = _read_only_item(channel.max_range_text())
@@ -174,8 +191,10 @@ class ScanSettingsDialog(QtWidgets.QDialog):
             ):
                 edit = QtWidgets.QLineEdit(_bound_text(value), table)
                 edit.setPlaceholderText("default")
-                edit.setReadOnly(not self.editable)
-                edit.setToolTip(self._locked)
+                lock = self._lock_of(CONTROL, channel.name)
+                edit.setReadOnly(bool(lock))
+                edit.setToolTip(lock)
+                edit.setEnabled(bool(self._locked) or not lock)
                 edit.textChanged.connect(self._validate)
                 table.setCellWidget(row, column, edit)
         table.resizeColumnsToContents()
@@ -190,7 +209,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         used = set(ticked(self._initial_channels, READOUT, self.channels.readout_names))
         for row, channel in enumerate(readouts):
-            table.setItem(row, USE_COLUMN, self._tick_item(channel.name in used))
+            table.setItem(row, USE_COLUMN, self._tick_item(READOUT, channel.name, channel.name in used))
             table.setItem(row, CHANNEL_COLUMN, _read_only_item(channel.name))
             table.setItem(row, UNIT_COLUMN, _read_only_item(channel.unit))
         table.resizeColumnsToContents()
@@ -213,9 +232,13 @@ class ScanSettingsDialog(QtWidgets.QDialog):
             if table.item(row, USE_COLUMN).checkState() == QtCore.Qt.CheckState.Checked
         )
 
+    def _require_unlocked(self, kind: str, name: str) -> None:
+        lock = self._lock_of(kind, name)
+        if lock:
+            raise RuntimeError(lock)
+
     def set_tick(self, kind: str, name: str, used: bool) -> None:
-        if not self.editable:
-            raise RuntimeError("the scan settings are read-only now")
+        self._require_unlocked(kind, name)
         row = self._names(kind).index(name)
         self._table(kind).item(row, USE_COLUMN).setCheckState(
             QtCore.Qt.CheckState.Checked if used else QtCore.Qt.CheckState.Unchecked
@@ -223,7 +246,8 @@ class ScanSettingsDialog(QtWidgets.QDialog):
 
     def set_all_ticks(self, kind: str, used: bool) -> None:
         for name in self._names(kind):
-            self.set_tick(kind, name, used)
+            if not self._lock_of(kind, name):
+                self.set_tick(kind, name, used)
 
     def range_edits(self, name: str) -> tuple[QtWidgets.QLineEdit, QtWidgets.QLineEdit]:
         row = self.channels.control_names.index(name)
@@ -231,8 +255,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         return table.cellWidget(row, LOW_COLUMN), table.cellWidget(row, HIGH_COLUMN)
 
     def set_range(self, name: str, low: str, high: str) -> None:
-        if not self.editable:
-            raise RuntimeError("the scan settings are read-only now")
+        self._require_unlocked(CONTROL, name)
         low_edit, high_edit = self.range_edits(name)
         low_edit.setText(low)
         high_edit.setText(high)
@@ -242,7 +265,7 @@ class ScanSettingsDialog(QtWidgets.QDialog):
         if not self.editable:
             raise RuntimeError("the scan settings are read-only now")
         for name in self.channels.control_names:
-            for edit in self.range_edits(name):
+            for edit in self.range_edits(name) if not self._lock_of(CONTROL, name) else ():
                 edit.setText("")
 
     # --- unsaved changes ----------------------------------------------------------

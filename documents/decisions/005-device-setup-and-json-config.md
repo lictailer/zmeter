@@ -5,6 +5,7 @@
 - Owners: ZMeter maintainers
 - Supersedes: none (amends ADR 002's profile source, see "Relation to earlier ADRs")
 - Amended 2026-12-24 (phase 2 PR 17): after Enter ZMeter devices can be added and scan settings changed while no scan and no queue runs (decisions 1, 8 and 9)
+- Amended 2026-12-30 (experience update part 3, item 3.3): scan settings also change during a scan, except those of the channels it uses (decisions 1, 8 and 9)
 
 ## Context
 
@@ -62,7 +63,8 @@ and 2.
   (no scan, no queue; amended by phase 2 PR 17, before that the list was
   fixed). There is no remove, rename or new address after that: Disconnect
   stops using a device, and a restart removes it. Scan settings ("Use in
-  scans" ticks and scan ranges) also change only while ZMeter is idle.
+  scans" ticks and scan ranges) change at any time, except for the channels
+  that the running scan uses (amended by the experience update, part 3).
   Connect and disconnect are always allowed.
 - Quit saves the list to the working file and tears every device down through
   the normal shutdown path. It asks only when the save fails (Quit without
@@ -365,12 +367,14 @@ Made precise in phase 2 PR 17 (experience update plan, item 4.3):
   command router at once. It is not connected by itself. A device that cannot
   be built, or whose channels a window cannot take, is not kept: a broken row
   could not be removed any more.
-- **Idle** means what it means for every catalog replacement: no scan running,
-  paused or saving, no queue, no queue manual set, no shutdown. The Session
+- **Idle** means: no scan running, paused or saving, no queue, no queue manual
+  set, no shutdown. The Session
   asks for the reason (`Session.busy()`), and the window names it in its log.
-- **Ticks.** A tick cannot be taken away from a channel that a listed scan, the
-  artificial channel or a device such as autofocus still uses; the message
-  names the place.
+- **Ticks.** A tick cannot be taken away from a channel that the running scan,
+  an artificial channel or a device such as autofocus still uses; the message
+  names the place. A scan in the list does not hold it (amended by the
+  experience update, part 3): one line names the scan, and it cannot start
+  until the channel is ticked again or another one is chosen.
 - Each such change is saved to the working file at once, because no Enter
   ZMeter or Quit follows that would save it.
 - A device added this way shares the catalog generation of the others, so
@@ -382,7 +386,7 @@ Made precise in phase 2 PR 17 (experience update plan, item 4.3):
 | --- | --- |
 | `snapshot`, `reserve_activity`, `begin_scan_activity`, `session_call`, `stop_for_scan`, `start_after_scan`, `force_stop_all`, `force_stop_for_scan`, `begin_shutdown`, `teardown_all`, `teardown_all_async` | Kept unchanged |
 | `load_profile` (one bulk load), `request_startup_connections` (once per session) | Deleted with the workbook start in phase 2 PR 19 |
-| New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5. After Enter ZMeter: connect and disconnect always; `build_device` and `set_scan_filters` only while the manager is idle; `terminate_device` only to undo a build whose channels could not be published (PR 17) |
+| New: `build_device`, `terminate_device`, `connect_device`, `disconnect_device`, `freeze` | Added in phase 2 PR 5. After Enter ZMeter: connect and disconnect always; `build_device` only while the manager is idle; `set_scan_filters` when the Session allows it (experience update part 3); `terminate_device` only to undo a build whose channels could not be published (PR 17) |
 | `add_device`, `remove_device`, runtime `disconnect_device`, `set_runtime_hooks`, catalog proposals, quarantine, reconciliation, per-record generations | Deleted in phase 2 PR 4. The final teardown keeps the three hooks it used, as `set_shutdown_hooks(blockers, seal, unseal)`, and every record shares the one catalog generation |
 
 The catalog replacement used when the artificial channel names or a Shift
@@ -416,7 +420,9 @@ Made precise in phase 2 PR 7 (user decisions of 2026-12-09):
   set` and `scan get` columns. A driver that is not listed starts with every
   channel ticked.
 - After Enter ZMeter the popup opens from the Device Manager and from the main
-  window's Scan Range window. It is read-only while a scan or the queue runs.
+  window's Scan Range window. While a scan runs, the ticks of the channels it
+  uses and the scan ranges of those it writes are read-only (experience update
+  part 3; before, the whole popup was).
   Each change is saved to the working file at once (a failed save in the Scan
   Range window keeps the previous settings). Until phase 2 PR 17 the ticks
   were read-only after Enter ZMeter.

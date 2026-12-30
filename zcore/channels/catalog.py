@@ -21,7 +21,8 @@ class DeviceCatalogError(RuntimeError):
 
 
 class DeviceCatalogReferenceError(DeviceCatalogError):
-    """Raised when a replacement would invalidate an open UI reference."""
+    """Raised when a device, an artificial channel or the running work still
+    uses a channel that would disappear."""
 
     def __init__(
         self,
@@ -34,20 +35,26 @@ class DeviceCatalogReferenceError(DeviceCatalogError):
         self.removed_getters = frozenset(removed_getters)
         self.references = tuple(references)
         self.removed_labels = frozenset(removed_labels or ())
-        super().__init__(
-            "catalog replacement refused because open configuration references "
-            f"would become unavailable: {', '.join(self.references)}"
-        )
+        super().__init__(f"still used by {'; '.join(self.references)}")
 
 
 class DeviceCatalogBusyError(DeviceCatalogError):
-    """Raised when workers could still hold callables from the current catalog."""
+    """Raised when the channel list cannot change now."""
 
     def __init__(self, blockers: tuple[str, ...]) -> None:
         self.blockers = tuple(blockers)
-        super().__init__(
-            "device catalog replacement requires an idle scan system: "
-            + ", ".join(self.blockers)
+        super().__init__(f"not possible now: {', '.join(self.blockers)}")
+
+
+class ChannelInUseError(DeviceCatalogBusyError):
+    """Raised when a change concerns something the running work uses."""
+
+    def __init__(self, user: str, what: str) -> None:
+        self.user = user
+        self.what = what
+        self.blockers = (f"{user} uses {what}",)
+        RuntimeError.__init__(
+            self, f"{user[:1].upper()}{user[1:]} uses {what}. Wait until it ends, or stop it first."
         )
 
 

@@ -15,6 +15,7 @@ from PyQt6 import QtWidgets
 
 from devices.auto_position.position_main import AutoPositionMain
 from core.measurement_io import Channel
+from zcore.channels.in_use import RunningWork
 from zcore.channels.catalog import (
     DeviceCatalogBusyError,
     DeviceCatalogError,
@@ -403,9 +404,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         staged = self._with_device("bad_device", device)
 
         with mock.patch.object(
-            self.window.scanlist,
-            "catalog_mutation_blockers",
-            return_value=("queue UI completion",),
+            self.window.channels.consumer, "closed", return_value=("ZMeter is closing",)
         ):
             with self.assertRaises(DeviceCatalogBusyError):
                 self._apply_snapshot(staged)
@@ -673,14 +672,6 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
     def test_artificial_rename_preflight_and_post_apply_failure_restore_exact_state(self):
         artificial = self.window.artificial_channels_window.current_page
         logic = self.window.artificial_channels_window.current_page.logic
-        available_scan = self.window.scanlist.list_available.get_widgets()[0].scan
-        available_info = copy.deepcopy(
-            available_scan.all_level_setting.all_level_info
-        )
-        available_info["level0"]["setters"]["setter0"]["channel"] = (
-            "artificial_channel_n"
-        )
-        available_scan.all_level_setting.all_level_info = available_info
         checkpoint = logic.capture_configuration_state()
         old_catalog = self.window.channels.catalog
         targets = []
@@ -689,8 +680,13 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         logic.sig_state_changed.connect(lambda value: states.append(dict(value)))
         artificial.name_edits[0].setText("renamed_n")
 
-        with mock.patch.object(QtWidgets.QMessageBox, "warning"):
+        running = RunningWork("the running scan 'map'", written=frozenset({"artificial_channel_n"}))
+        with (
+            mock.patch.object(self.window.channels.consumer, "running", return_value=(running,)),
+            mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
+        ):
             self.assertFalse(artificial._on_set_config_clicked())
+        self.assertIn("The running scan 'map' uses", warning.call_args.args[2])
         self.assertIs(self.window.channels.catalog, old_catalog)
         self.assertEqual(logic.artificial_channel_x_name, checkpoint["artificial_channel_x_name"])
         self.assertEqual(logic.equations, checkpoint["equations"])
@@ -701,8 +697,6 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         self.assertEqual(targets, [])
         self.assertEqual(states, [])
 
-        available_info["level0"]["setters"]["setter0"]["channel"] = "none"
-        available_scan.all_level_setting.all_level_info = available_info
         artificial.name_edits[0].setText("renamed_n")
         with mock.patch.object(
             self.window.channels,

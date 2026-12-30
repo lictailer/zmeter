@@ -85,6 +85,7 @@ class ArtificialPage(QtWidgets.QWidget):
 
     ``change(mutate)`` runs ``mutate()``, which installs a new configuration,
     and undoes it when it is refused (``SessionChannels.change_artificial``).
+    ``is_busy()``: the running scan uses this channel or its outputs.
     """
 
     sig_configured = QtCore.pyqtSignal()  # Set Config was applied
@@ -106,7 +107,7 @@ class ArtificialPage(QtWidgets.QWidget):
     ):
         super().__init__(parent)
         self.logic = logic
-        self._change = change or (lambda mutate: mutate())
+        self._change = change or self._change_alone
         self._is_busy = is_busy or (lambda: False)
         self._move_thread: threading.Thread | None = None
         self._loading = True  # the boxes are being filled
@@ -609,12 +610,19 @@ class ArtificialPage(QtWidgets.QWidget):
 
     # --- Set Config --------------------------------------------------------------
 
-    def _on_set_config_clicked(self) -> bool:
+    def _change_alone(self, mutate: Callable[[], None]) -> None:
+        """``change`` of a page without a session."""
         previous = self.logic.capture_configuration_state()
+        try:
+            mutate()
+        except Exception:
+            self.logic.restore_configuration_state(previous, emit_signals=False)
+            raise
+
+    def _on_set_config_clicked(self) -> bool:
         try:
             self._change(self._apply_config)
         except Exception as exc:
-            self.logic.restore_configuration_state(previous, emit_signals=False)
             self._load_from_logic_config()
             self._log_event("ERROR", f"[ArtificialChannel] Set config failed: {exc}")
             QtWidgets.QMessageBox.warning(self, "Set Config Failed", str(exc))

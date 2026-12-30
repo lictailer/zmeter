@@ -295,11 +295,33 @@ of the device manager) comes through the `ChannelHost` interface, implemented
 in `core/device_management/channel_host.py`.
 
 The catalog is replaced as a whole when the artificial channel names, a Shift
-Compensation mapping, the "Use in scans" ticks or the device list change. The
-rules are those of the main window's catalog before: refused while a scan, the
-queue, a shutdown or another replacement runs; built completely before
-anything changes; refused when a scan or a window still names a channel that
-would disappear.
+Compensation mapping, the "Use in scans" ticks or the device list change. It
+is built completely before anything changes.
+
+A running scan does not refuse it (experience update part 3, items 3.3 and
+3.4; before, it did, and so did a channel that any listed scan named):
+
+- Refused during a shutdown or another replacement, and when the running work,
+  an output or readback of an artificial channel, or a device such as
+  autofocus uses a channel that would disappear.
+- The **running work** is the running scan or queue item, a manual set and a
+  Set in the Artificial Channel window. It uses the channels in its settings
+  and what they reach (`zcore/channels/in_use.py`): the outputs of an
+  artificial channel, the source and target of a compensated one, the channels
+  a device moves itself.
+- What the running work uses keeps its settings: an artificial channel that it
+  uses or whose output it uses, an active mapping behind a compensated channel
+  that it uses, and the scan range of a channel it writes
+  (`ChannelInUseError`, "The running scan 'X' uses ..."). Everything else can
+  be changed meanwhile.
+- An active mapping that no running work uses can get a new table or fit
+  without switching it off: the correction changes in one step, after the new
+  fit succeeded. Its channels stay while it is active.
+- Scans and manual sets in the list do not hold a channel. One warning line
+  names them, their menus show the channel as unresolved, and they do not
+  start until it exists again or another one is chosen. The menus of the
+  running scan follow when it ends.
+- Adding a device still needs an idle ZMeter, because it builds a driver.
 
 The windows that list channels (scan list, menus, device buttons, command
 router; `core/catalog_view.py`) take part in the replacement through the
@@ -470,7 +492,7 @@ because a linear channel is swept around a found spot too (reflection scans).
   Compensation corrects one) fails before it moves anything, because data taken
   around an old center would be wrong without a sign of it.
 - The device follows a new name of its artificial channel. Such a rename is
-  refused during a scan or a run.
+  refused while the running scan uses that device, and during a run.
 - A polar scan can set `center_x` or `center_y` while autoposition sets the
   center too. In one scan point the run comes first and the scan then replaces
   its own coordinate; the scan warns at its start.

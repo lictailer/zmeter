@@ -131,16 +131,25 @@ class ArtificialChannels:
         if names != base:
             channel.rename_channels(names)
 
-    def capture_state(self) -> list:
+    def capture_state(self, moving=()) -> list:
+        """What ``restore_state`` puts back. The entries with an id in
+        ``moving`` are in use: nobody changes their settings, and their
+        positions change meanwhile, so these are left alone."""
         return [
-            (entry, entry.name, entry.channel, entry.channel.capture_configuration_state())
+            (
+                entry,
+                entry.name,
+                entry.channel,
+                None if entry.entry_id in moving else entry.channel.capture_configuration_state(),
+            )
             for entry in self._entries
         ]
 
     def restore_state(self, state: list) -> None:
         for entry, name, channel, configuration in state:
             entry.name, entry.channel = name, channel
-            channel.restore_configuration_state(configuration, emit_signals=False)
+            if configuration is not None:
+                channel.restore_configuration_state(configuration, emit_signals=False)
         self._entries = tuple(entry for entry, *_rest in state)
 
     # --- moves --------------------------------------------------------------

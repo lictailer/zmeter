@@ -8,6 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from zcore.channels.in_use import RunningWork
 from tests.fake_channel_host import FakeChannelHost, FakeConsumer, FakeDevice
 from tests.test_zcore_session import DRIVERS, FakeHost, config, entry
 from zcore.channels.catalog import (
@@ -351,9 +352,31 @@ class SessionAfterEnterTests(unittest.TestCase):
         self.assertEqual(self.session.busy(), ("scan running",))
         with self.assertRaisesRegex(SessionError, r"cannot add a device while ZMeter is busy \(scan running\)"):
             self.session.add("sr860")
-        with self.assertRaisesRegex(SessionError, "cannot change the scan settings of a while ZMeter is busy"):
+        self.assertEqual(self.host.calls, [])
+        self.consumer.closing = ("ZMeter is closing",)
+        with self.assertRaisesRegex(SessionError, "not possible now: ZMeter is closing"):
             self.session.set_scan_settings("a", scan_ranges={"A": ScanRange(0.0, 1.0)}, scan_channels=None)
         self.assertEqual(self.host.calls, [])
+
+    def test_the_running_scan_keeps_the_settings_it_uses(self):
+        self.consumer.busy = ("scan running",)
+        self.consumer.works = (
+            RunningWork("the running scan 'map'", written=frozenset({"a_A"}), read=frozenset({"a_X"})),
+        )
+        self.assertEqual(
+            self.session.in_use("a"), ({"A": "the running scan 'map'"}, {"X": "the running scan 'map'"})
+        )
+        with self.assertRaisesRegex(SessionError, "the running scan 'map' writes a_A"):
+            self.session.set_scan_settings("a", scan_ranges={"A": ScanRange(0.0, 1.0)}, scan_channels=None)
+        with self.assertRaisesRegex(SessionError, "the running scan 'map': a_X"):
+            self.session.set_scan_settings(
+                "a", scan_ranges={}, scan_channels=ScanChannels(readout=())
+            )
+        # The other channel is free: its range and its tick.
+        self.session.set_scan_settings("a", scan_ranges={"B": ScanRange(0.0, 1.0)}, scan_channels=None)
+        self.assertEqual(self.channels.catalog.active_scan_range_limits[("a", "B")], (0.0, 1.0))
+        self.session.set_scan_settings("a", scan_ranges={}, scan_channels=ScanChannels(control=("A",)))
+        self.assertEqual(self.channels.catalog.setter_channels["a"], ("A",))
 
     def test_ticks_and_ranges_change(self):
         ticks = ScanChannels(control=("A",))
@@ -370,9 +393,9 @@ class SessionAfterEnterTests(unittest.TestCase):
         self.assertEqual(self.channels.catalog.active_scan_range_limits[("a", "A")], (-10.0, 10.0))
 
     def test_a_tick_in_use_stays(self):
-        self.consumer.used["a_B"] = "Scan list 'probe': level0"
+        self.consumer.used["a_B"] = "an output of 'Linear'"
         previous = self.session.device("a").entry
-        with self.assertRaisesRegex(SessionError, "still used by Scan list 'probe': level0"):
+        with self.assertRaisesRegex(SessionError, "still used by an output of 'Linear'"):
             self.session.set_scan_settings(
                 "a", scan_ranges={"A": ScanRange(0.0, 1.0)}, scan_channels=ScanChannels(control=("A",))
             )

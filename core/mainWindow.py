@@ -676,9 +676,7 @@ class MainWindow(QtWidgets.QWidget):
     # artificial channels
 
     def _setup_artificial_channel_window(self):
-        self.artificial_channels_window = ArtificialChannelsWindow(
-            self.channels, is_busy=lambda: bool(self.channels.blockers())
-        )
+        self.artificial_channels_window = ArtificialChannelsWindow(self.channels)
         self.artificialChanne2D_button.clicked.connect(
             self.open_artificial_channels_window
         )
@@ -706,8 +704,8 @@ class MainWindow(QtWidgets.QWidget):
     def apply_session_scan_settings(self, name, scan_ranges, scan_channels):
         """Store one device's scan ranges and "Use in scans" ticks (Scan Range
         window of a Device Manager start) and save the working file. Returns
-        an error text, or "" when stored. The Session refuses it while a scan
-        or the queue runs; a failed save restores the previous settings."""
+        an error text, or "" when stored. The Session refuses a change of what
+        the running scan uses; a failed save restores the previous settings."""
         session = self.device_session
         previous = session.device(name).entry
         try:
@@ -768,7 +766,7 @@ class MainWindow(QtWidgets.QWidget):
                 apply_change=self.channels.change_compensation,
                 value_record=self.channels.record,
                 parent=None,
-                busy_reason=self._shift_compensation_busy_reason,
+                users=self.channels.compensation_users,
                 default_folder=self._serial_folder,
             )
             self.shift_compensation_window = window
@@ -793,11 +791,6 @@ class MainWindow(QtWidgets.QWidget):
         window.refresh_channel_choices(
             raw(self.channels.control_channels()), raw(self.channels.readout_channels())
         )
-
-    def _shift_compensation_busy_reason(self) -> str:
-        """Why mapping edits are locked now ("" when they are allowed)."""
-
-        return ", ".join(self.channels.blockers())
 
     _serial_regex = re.compile(r"^(\d{4})_")      # “0000_ …”
 

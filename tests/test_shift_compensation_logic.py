@@ -303,18 +303,35 @@ class ActivationTests(unittest.TestCase):
         with self.assertRaisesRegex(ShiftCompensationError, "read through"):
             lab.logic.activate(other.mapping_id)
 
-    def test_active_mapping_is_read_only(self):
+    def test_an_active_mapping_keeps_its_channels(self):
         lab = FakeLab()
         mapping = lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
-        with self.assertRaises(ShiftCompensationError):
-            lab.logic.update_mapping(mapping.mapping_id, name="x")
-        with self.assertRaises(ShiftCompensationError):
-            lab.logic.fit(mapping.mapping_id)
-        with self.assertRaises(ShiftCompensationError):
-            lab.logic.set_points(mapping.mapping_id, [0, 1], [0, 1])
-        lab.logic.deactivate(mapping.mapping_id)
+        with self.assertRaisesRegex(ShiftCompensationError, "active"):
+            lab.logic.update_mapping(mapping.mapping_id, source_set="daq_AO1")
         lab.logic.update_mapping(mapping.mapping_id, name="renamed")
         self.assertEqual(lab.logic.get(mapping.mapping_id).display_name, "renamed")
+        self.assertTrue(lab.logic.get(mapping.mapping_id).active)
+
+    def test_a_new_table_replaces_the_active_fit_in_one_step(self):
+        lab = FakeLab()
+        mapping = lab.add_fitted_mapping("daq_AO0", "daq_AI0", g_x)
+        before = mapping.correction(0.0, 40.0)
+        lab.logic.set_points(
+            mapping.mapping_id, [0, 1, 2], [0, 2, 4], model="polynomial", options={"order": 1}
+        )
+        new = lab.logic.get(mapping.mapping_id)
+        self.assertTrue(new.active)
+        self.assertEqual(new.mapping_id, mapping.mapping_id)
+        self.assertAlmostEqual(new.correction(0.0, 1.0), 2.0)
+        self.assertNotAlmostEqual(before, 80.0)
+        # A table that cannot be fitted leaves the table and the fit in use.
+        with self.assertRaises(MappingFitError):
+            lab.logic.set_points(
+                mapping.mapping_id, [0, 1], [5, 5], model="polynomial", options={"order": 5}
+            )
+        kept = lab.logic.get(mapping.mapping_id)
+        self.assertEqual(kept.source_values, new.source_values)
+        self.assertAlmostEqual(kept.correction(0.0, 1.0), 2.0)
 
     def test_lost_channels_deactivate_with_a_note(self):
         lab = FakeLab()

@@ -17,8 +17,9 @@ first when the list has unsaved changes); Save as... writes a copy.
 
 After Enter ZMeter the window closes and the main window's Device Manager
 button opens it again: it shows the status, connects and disconnects, and
-while no scan and no queue runs it adds devices and changes scan settings
-("Use in scans" ticks, scan ranges). Each such change is saved at once.
+changes scan settings ("Use in scans" ticks, scan ranges) that the running
+scan does not use; while no scan and no queue runs it also adds devices. Each
+such change is saved at once.
 Remove, rename, Load and a new address are not possible any more.
 
 The window opens maximized (``start_zmeter.py``); its normal size is about
@@ -891,7 +892,8 @@ class DeviceManagerWindow(QtWidgets.QMainWindow):
             channels,
             scan_ranges=device.entry.scan_ranges,
             scan_channels=device.entry.scan_channels,
-            busy=self.session.busy(),
+            closed=self.session.closed(),
+            in_use=self.session.in_use(name),
             parent=self,
         )
 

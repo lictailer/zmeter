@@ -465,6 +465,7 @@ class Scan(QtWidgets.QWidget):
         
         self.main_window=main_window
         self._followed_panels = []
+        self._waiting_catalog = None
         self.finished = False
         self.setter_equipment_info = setter_equipment_info
         self.getter_equipment_info = getter_equipment_info
@@ -647,6 +648,8 @@ class Scan(QtWidgets.QWidget):
             raise ValueError(f"unknown scan state: {state}")
         self._scan_state = state
         self._follow_panel_changes(state == "running")
+        if state == "idle":
+            self._show_waiting_catalog()
         # The watchdog follows a scan from "preparing" until it is idle again
         # and logs it when nothing moves for 30 minutes (zcore/watchdog.py).
         key = id(getattr(self, "logic", self))
@@ -1167,7 +1170,10 @@ class Scan(QtWidgets.QWidget):
             self._release_runtime_activity_reservation()
 
         if restart_after_finalize:
-            self._start_scan_now()
+            try:
+                self._start_scan_now()
+            except Exception as exc:  # e.g. a channel went away meanwhile
+                self._show_message(start_failure_notice(exc), "ERROR")
 
     def _scan_hooks(self):
         hooks = getattr(self.main_window, "scan_hooks", None)
@@ -1272,8 +1278,18 @@ class Scan(QtWidgets.QWidget):
         self.getter_equipment_info = info
         self.all_level_setting.set_getter_equipment_info(self.getter_equipment_info)
 
+    def _show_waiting_catalog(self):
+        """The channel list that changed while this scan ran."""
+        waiting, self._waiting_catalog = self._waiting_catalog, None
+        if waiting is not None:
+            self.refresh_catalog(*waiting)
+
     def refresh_catalog(self, setter_equipment_info, getter_equipment_info):
-        """Refresh both scan menus without rewriting the scan definition."""
+        """Refresh both scan menus without rewriting the scan definition. The
+        menus of a running scan follow when it ends."""
+        if self._scan_state != "idle":
+            self._waiting_catalog = (setter_equipment_info, getter_equipment_info)
+            return
         self.setter_equipment_info = setter_equipment_info
         self.getter_equipment_info = getter_equipment_info
         self.all_level_setting.refresh_catalog_choices(
@@ -1630,6 +1646,7 @@ class Scan(QtWidgets.QWidget):
             )
             return False
 
+        self._require_resolved_channels()
         self._acquire_runtime_activity_reservation()
         try:
             self._last_start_error = None
@@ -1668,6 +1685,22 @@ class Scan(QtWidgets.QWidget):
             self._set_scan_configuration_locked(False)
             self._release_runtime_activity_reservation()
             raise
+
+    def _require_resolved_channels(self):
+        """Refuse a start with a channel that does not exist now (switched
+        off, renamed or deleted since it was chosen)."""
+        if self.logic.channels is None:
+            return
+        missing = find_unresolved(
+            {"levels": self.all_level_setting.all_level_info},
+            catalog_names(self.setter_equipment_info),
+            catalog_names(self.getter_equipment_info),
+        )
+        if missing:
+            names = "; ".join(f"{use.channel} ({use.place})" for use in missing)
+            raise RuntimeError(
+                f"not available now: {names}. Choose other channels, or switch these on again"
+            )
 
     # Written channel references: level setters and manual sets (not plots).
     _WRITTEN_REFERENCE_KINDS = ("setter", "manual_set_before", "manual_set_after")
