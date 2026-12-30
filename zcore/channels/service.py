@@ -442,13 +442,15 @@ class ChannelService:
         Every target is checked first: when one is refused, nothing moves and
         its refusal is the result. ``on_step({output: value})`` follows the
         move. A stop gives ``aborted`` results; a device error is raised, and
-        the other outputs have stopped too. ``dependency``: part of a virtual
-        write, which reports the outcome itself."""
+        the other outputs have stopped too. When a start value cannot be read,
+        each output moves on its own (``_ramp_separately``). ``dependency``:
+        part of a virtual write, which reports the outcome itself."""
         source = WriteSource(source)
         outputs = self._ramp_outputs(targets)
         if outputs is None:
             return None
         values = {_full(output): float(value) for output, value in targets.items()}
+        moved: list[WriteResult] = []  # the outputs that arrived although another one failed
         with ExitStack() as held:
             for output in sorted(outputs, key=lambda output: output.device_channel):
                 if output.virtual is not None:
@@ -459,18 +461,23 @@ class ChannelService:
             for lock in locks:  # two moves that share devices take turns
                 held.enter_context(lock)
             try:
-                results = self._ramp_outputs_together(outputs, values, source, should_stop, on_step)
+                results = self._ramp_outputs_together(outputs, values, source, should_stop, on_step, moved)
             except Exception as exc:
-                if not dependency and source is not WriteSource.SCAN:
-                    for full, value in values.items():
-                        self._audit_write(source, full, value, "error", f"{type(exc).__name__}: {exc}")
+                if not dependency:
+                    for result in moved:
+                        self._report(result, False)
+                    if source is not WriteSource.SCAN:
+                        arrived = {result.channel for result in moved}
+                        for full, value in values.items():
+                            if full not in arrived:
+                                self._audit_write(source, full, value, "error", f"{type(exc).__name__}: {exc}")
                 raise
         if not dependency:
             for result in results:
                 self._report(result, False)
         return results
 
-    def _ramp_outputs_together(self, outputs, values, source, should_stop, on_step):
+    def _ramp_outputs_together(self, outputs, values, source, should_stop, on_step, moved):
         device_values, refusals = {}, []
         for output in outputs:
             requested = values[output.full]
@@ -506,17 +513,24 @@ class ChannelService:
                 for index, (device, wanted) in enumerate(by_device.items())
             }
         errors = [future.exception() for future in futures.values()]
+        stopped = group.stop_requested or any(provider.halted(device) for device in by_device)
+        if group.unread and not stopped and all(
+            index in group.unread
+            or (future.exception() is None and future.result().status is Status.CANCELLED)
+            for index, future in enumerate(futures.values())
+        ):
+            unread = {device for index, device in enumerate(by_device) if index in group.unread}
+            self._warn_unread_start([o.full for o in outputs if o.device in unread], outputs)
+            return self._ramp_separately(device_values, values, source, should_stop, on_step, moved)
         for error in errors:
             if error is not None:
                 raise error
         results = {device: future.result() for device, future in futures.items()}
         if all(result.is_ok for result in results.values()):
             for output, value in device_values.items():
-                self.record.record_write(output.device_channel, value)
-                if output.virtual is not None:
-                    self.record.record_write(output.full, values[output.full])
+                self._record_output(output, value, values)
             return [WriteResult.ok(output.full, values[output.full], source) for output in outputs]
-        if group.stop_requested or any(provider.halted(device) for device in by_device):
+        if stopped:
             return [
                 WriteResult.aborted(output.full, values[output.full], group.abort_reason, source)
                 for output in outputs
@@ -526,6 +540,90 @@ class ChannelService:
         raise DeviceOperationError(
             first, "ramp together " + ", ".join(f"{n}={v!r}" for n, v in by_device[first].items()), results[first]
         )
+
+    def _record_output(self, output, device_value, values) -> None:
+        self.record.record_write(output.device_channel, device_value)
+        if output.virtual is not None:
+            self.record.record_write(output.full, values[output.full])
+
+    def _warn_unread_start(self, unread, outputs) -> None:
+        if self._log is not None:
+            self._log(
+                "WARNING",
+                f"The present value of {', '.join(unread)} cannot be read. "
+                f"{', '.join(output.full for output in outputs)} now go to their targets each on "
+                "its own ramp and do not arrive together. An output that still cannot be read "
+                "does not move.",
+            )
+
+    def _ramp_separately(self, device_values, values, source, should_stop, on_step, moved):
+        """Move each output at its own declared ramp, the devices at the same
+        time. The start is read again: a ramp needs it, so an output that
+        still cannot be read stays where it is and its error is raised once
+        the others have arrived. A stop, or an error of an output that could
+        be read, ends all of them. ``moved`` receives the outputs that
+        arrived."""
+        provider = self._provider_for(next(iter(device_values)).device)
+        failed = threading.Event()
+        stop_requested = threading.Event()
+        lock = threading.Lock()
+        present: dict[str, float] = {}
+        ended: dict = {}  # output: Result, or the exception of a refused call
+        by_device: dict[str, list] = {}
+        for output in device_values:
+            by_device.setdefault(output.device, []).append(output)
+
+        def stop() -> bool:
+            if should_stop is not None and should_stop():
+                stop_requested.set()
+            return stop_requested.is_set() or failed.is_set()
+
+        def move(output):
+            correction = device_values[output] - values[output.full]
+
+            def step(written):
+                with lock:
+                    present.update({output.full: value - correction for value in written.values()})
+                    if len(present) == len(device_values):
+                        on_step(dict(present))
+
+            group = RampGroup(1, on_step=None if on_step is None else step, should_stop=stop)
+            try:
+                result = provider.ramp_together(
+                    output.device, {output.name: device_values[output]}, group, 0, source
+                )
+            except Exception as exc:
+                result = exc
+            if not group.unread and (isinstance(result, Exception) or not result.is_ok):
+                failed.set()
+            ended[output] = result
+
+        def move_device(outputs):
+            for output in outputs:  # one Runner: one after the other
+                move(output)
+
+        with ThreadPoolExecutor(max_workers=len(by_device)) as pool:
+            for future in [pool.submit(move_device, outputs) for outputs in by_device.values()]:
+                future.result()
+        stopped = stop_requested.is_set() or any(provider.halted(device) for device in by_device)
+        results, errors = [], []
+        for output, value in device_values.items():
+            result, wanted = ended[output], values[output.full]
+            if not isinstance(result, Exception) and result.is_ok:
+                self._record_output(output, value, values)
+                results.append(WriteResult.ok(output.full, wanted, source))
+                moved.append(results[-1])
+            elif stopped:
+                reason = str(result) if isinstance(result, Exception) else result.reason
+                results.append(WriteResult.aborted(output.full, wanted, reason, source))
+            elif isinstance(result, Exception):
+                errors.append((0, result))
+            else:
+                error = DeviceOperationError(output.device, f"ramp {output.name} to {value!r}", result)
+                errors.append((_RAMP_CAUSE_ORDER.get(result.status, 2), error))
+        if errors:
+            raise min(errors, key=lambda error: error[0])[1]
+        return results
 
     def _refused(self, channel, value, source) -> WriteResult | None:
         """Why the gate refuses ``value``; a NaN is refused here too."""
