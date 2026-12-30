@@ -122,6 +122,9 @@ class ManagerTests(SettingsCase):
         self.assertIsNone(self.on_disk("a").get("wait"))
         manager.rename_saved_settings("other", "b")  # the old settings of a name are not taken over
         self.assertIsNone(self.on_disk("b").get("wait"))
+        self.saved.group("devices", "a").set("wait", 4.0)
+        manager.forget_saved_settings("a")
+        self.assertIsNone(self.on_disk("a").get("wait"))
 
 
 class KeithleyTests(SettingsCase):

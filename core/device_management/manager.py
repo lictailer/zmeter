@@ -602,6 +602,11 @@ class DeviceManager(QtCore.QObject):
         """The saved panel settings follow a renamed device."""
         self._saved_settings.rename(("devices",), device_id, new_id)
 
+    def forget_saved_settings(self, device_id: str) -> None:
+        """A new device starts with the defaults, not with the panel settings
+        (a compliance, a ramp rate) of a removed one that had its name."""
+        self._saved_settings.forget("devices", device_id)
+
     def terminate_device(self, device_id: str, *, undo_build: bool = False) -> LifecycleReport:
         """Force stop, stop, terminate and close one device and forget it.
 

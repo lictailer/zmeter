@@ -32,6 +32,7 @@ class FakeHost:
 
     def __init__(self):
         self.calls: list[tuple] = []
+        self.forgotten = []
         self.built: set[str] = set()
         self.fail_build: dict[str, str] = {}
         self.fail_terminate: set[str] = set()
@@ -74,6 +75,9 @@ class FakeHost:
 
     def rename_saved_settings(self, name, new_name):
         pass
+
+    def forget_saved_settings(self, name):
+        self.forgotten.append(name)
 
     def update_scan_channels(self, entry):
         self.calls.append(("update_scan_channels", entry.name, entry.scan_channels))
@@ -198,6 +202,12 @@ class LoadAndListTests(SessionTestCase):
         self.session.remove("a")
         self.assertEqual(self.session.names, ())
         self.assertIn("Teardown of a failed", self.logs(ERROR)[-1].message)
+
+    def test_a_new_device_starts_without_the_settings_of_a_removed_one(self):
+        self.session.replace(config(entry("a")))
+        self.assertEqual(self.host.forgotten, [])  # a loaded list keeps its settings
+        name = self.session.add(self.session.device("a").driver).name
+        self.assertEqual(self.host.forgotten, [name])
 
     def test_rename_rebuilds_under_the_new_name(self):
         self.session.replace(config(entry("a")))

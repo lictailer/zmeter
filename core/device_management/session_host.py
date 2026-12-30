@@ -196,6 +196,9 @@ class ManagerSessionHost(QtCore.QObject):
     def rename_saved_settings(self, name: str, new_name: str) -> None:
         self.manager.rename_saved_settings(name, new_name)
 
+    def forget_saved_settings(self, name: str) -> None:
+        self.manager.forget_saved_settings(name)
+
     def update_scan_channels(self, entry: DeviceEntry) -> None:
         channels = device_config_for(entry).scan_channels
         self.manager.set_scan_filters(entry.name, channels.setters, channels.getters)

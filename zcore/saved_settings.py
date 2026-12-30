@@ -80,6 +80,12 @@ class SavedSettings:
                 values[new] = values.pop(old, {})
                 self._write()
 
+    def forget(self, *path: str) -> None:
+        """Drop the group at ``path``."""
+        with self._lock:
+            if self._values(path[:-1]).pop(path[-1], None):
+                self._write()
+
     def _values(self, path: tuple[str, ...], *, create: bool = False) -> dict[str, Any]:
         found: Any = self._data
         for key in path:
