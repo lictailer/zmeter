@@ -337,7 +337,9 @@ last step of a stopped ramp). The Runner keeps it, so no driver changes.
   the channel is read once with its declared `get` and that value is kept.
   Without a `get` it is unknown, never 0 (`HistoryUnknownError`).
 - A change on the instrument's front panel is not seen. A readback on a real
-  readout channel sees it.
+  readout channel sees it, and so does the Read button of the artificial
+  channel, which asks the instrument also for a History readback
+  (`readback(..., fresh=True)`); that reading becomes the History.
 - History is not a channel: it is not in the scan's readout list. It is the
   readback choice `HISTORY` of `ChannelService.readback(output, source)`.
 - Old-style devices have no History; the user picks a readout channel.
@@ -351,7 +353,8 @@ Rules of the artificial channel since U2:
 
 - Reading `n` or `E` calculates it from the readbacks of the two original
   channels; before, it returned the last requested value. One reading of the
-  two serves both `n` and `E` of a scan point.
+  two serves both `n` and `E` of a scan point. When a readback is unknown (a
+  gate disconnected or failed) the reading is NaN, never the last target.
 - Set Config writes nothing and starts from no assumed position. Before, the
   position was taken as n = E = 0 and the first move wrote those voltages.
 - A write that changes only `n` keeps the last target of `E`, so readback noise

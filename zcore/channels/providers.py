@@ -185,11 +185,11 @@ class RunnerProvider:
         runner = self._runners()[device]
         return name in type(runner.device).spec().controls and runner.has_history(name)
 
-    def history(self, device: str, name: str):
+    def history(self, device: str, name: str, *, fresh: bool = False):
         """The last value set on ``name`` since the connect, whoever set it;
-        read once when nothing was set yet (``Runner.history``)."""
+        read when nothing was set yet or with ``fresh`` (``Runner.history``)."""
         runner = self._runners()[device]
-        result = self._guard(device, lambda: runner.history(name, source=Source.SCAN))
+        result = self._guard(device, lambda: runner.history(name, source=Source.SCAN, fresh=fresh))
         if not result.is_ok:
             raise HistoryUnknownError(f"{device}_{name}: {result.reason}")
         return result.value

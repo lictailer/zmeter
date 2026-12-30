@@ -736,28 +736,30 @@ class Runner:
 
     # --- history ---
 
-    def history(self, name, *, source, timeout=None) -> Result:
+    def history(self, name, *, source, timeout=None, fresh=False) -> Result:
         """The last value written to ``name`` since the connect, whoever
         wrote it, without asking the instrument. When nothing was written yet
         the parameter is read once and that value is kept. Fails when it is
         unknown: not connected, or not written and without ``get``. A change
-        made on the instrument's front panel is not seen."""
+        made on the instrument's front panel is not seen, unless ``fresh``
+        asks to read the parameter now; that value is kept then."""
         if not self.has_history(name):
             return Result.failed(f"{name!r} is not a settable parameter of {self.name}")
         with self._lock:
             if self._link != _CONNECTED:
                 return Result.failed("device is not connected")
-            for values in (self._written, self._first_read):
-                if name in values:
-                    return Result.ok(values[name])
+            before = self._written.get(name, self._first_read.get(name))
+            if before is not None and not (fresh and self._spec.parameters[name].is_readable):
+                return Result.ok(before)
         if not self._spec.parameters[name].is_readable:
             return Result.failed(f"{name} was not set since the connect and cannot be read")
         result = self.get(name, source=source, timeout=timeout)
         if result.is_ok:
             with self._lock:
-                if name in self._written:  # written while it was being read
-                    return Result.ok(self._written[name])
-                self._first_read[name] = result.value
+                known = self._written.get(name)
+                if known is not None and known != before:  # written while it was being read
+                    return Result.ok(known)
+                (self._first_read if known is None else self._written)[name] = result.value
         return result
 
     def known_history(self, name):

@@ -422,7 +422,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
         pair = ArtificialChannelPair(
             write_channel=lambda value, channel: writes.append((channel, value)),
             read_channel=values.__getitem__,
-            readback=lambda output, source: values[output],
+            readback=lambda output, source, fresh=False: values[output],
             default_readback=lambda output: {"gate_V": HISTORY, "daq_AO0": "daq_AO0"}.get(output, ""),
         )
         widget = ArtificialChannel2D(
