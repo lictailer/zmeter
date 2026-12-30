@@ -55,7 +55,7 @@ def make_logic(
         should_abort_ramp=should_abort,
         resolve_device_label=resolve_device_label,
     ))
-    logic.RAMP_INTER_STEP_DELAY_S = 0.0
+    logic.pair.ramp_wait_ms = 0.0
     return logic
 
 
@@ -77,7 +77,7 @@ def make_coupled_logic(
         should_abort_ramp=should_abort,
         resolve_device_label=lambda _channel: "shared_device",
     ))
-    logic.RAMP_INTER_STEP_DELAY_S = 0.0
+    logic.pair.ramp_wait_ms = 0.0
     return logic
 
 
@@ -483,7 +483,7 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
                 reached.set()
 
         logic = make_logic(write)
-        logic.RAMP_INTER_STEP_DELAY_S = 0.02
+        logic.pair.ramp_wait_ms = 0.02
         # The two outputs were set to 0 before, so the move has steps.
         logic.set_artificial_channel_values(0.0, 0.0)
         widget = ArtificialLinearPage(logic, {"device_x": ["output"], "device_y": ["output"]})

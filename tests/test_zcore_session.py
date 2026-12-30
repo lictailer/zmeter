@@ -72,6 +72,9 @@ class FakeHost:
         self.frozen = True
         self.order = order
 
+    def rename_saved_settings(self, name, new_name):
+        pass
+
     def update_scan_channels(self, entry):
         self.calls.append(("update_scan_channels", entry.name, entry.scan_channels))
         ticks = entry.scan_channels

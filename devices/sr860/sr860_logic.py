@@ -8,6 +8,10 @@ from .sr860_hardware import SR860_Hardware
 from core.shared_runtime.visa import VisaRuntime
 
 
+DEFAULT_AMPLITUDE_RAMP_RATE = 0.1  # V/s
+DEFAULT_DC_RAMP_RATE = 100.0  # mV/s
+
+
 class SR860RampAbortedError(RuntimeError):
     """Raised after a ramp stops at its last successfully written waypoint."""
 
@@ -146,10 +150,10 @@ class SR860_Logic(QtCore.QThread):
 
         self.monitor_count = 10
 
-        # Session-only ramp configuration. The amplitude channel uses V while
+        # Ramp rates; the panel saves them. The amplitude channel uses V while
         # the DC-level channel follows the panel convention and uses mV.
-        self.amplitude_ramp_rate_v_per_s = 0.1
-        self.dc_level_ramp_rate_mv_per_s = 100.0
+        self.amplitude_ramp_rate_v_per_s = DEFAULT_AMPLITUDE_RAMP_RATE
+        self.dc_level_ramp_rate_mv_per_s = DEFAULT_DC_RAMP_RATE
         self._ramp_stop_event = Event()
         self._ramp_lock = Lock()
         self._ramp_active = False

@@ -182,6 +182,16 @@ python -B -m unittest -v tests.test_saved_config
 - Hardware: none. Temporary folders only; no test reads or writes `config/` of the repository.
 - Proves (experience update part 3, item 4.1): Save All Config and the next start give the same artificial channels, mappings and scan channels, and nothing is written to a device; missing channels are named and stay in the files; a broken file is one line and leaves the defaults; a setting is saved at each change, a default is left out, and an unreadable settings file is kept beside the new one.
 
+### Saved panel settings
+
+```powershell
+python -B -m unittest -v tests.test_panel_settings
+```
+
+- Hardware: none. Fake instruments only.
+- Proves (experience update part 3, item 4.2): ramps, waits and protection values of the panels are used at once, saved per device name, loaded before the connect, and refused outside their range; a Keithley 24xx gets its compliance before the output turns on and not at each reading; the wait between queue items may be 0; the steps of an artificial move follow the settings.
+- User-executed hardware test: with a dummy load on a Keithley 24xx, change **Current compliance**, connect, and read the value on the front panel.
+
 ### Registry expectations
 
 ```powershell

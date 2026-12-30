@@ -138,7 +138,7 @@ class ArtificialReadbackTests(unittest.TestCase):
 
     def setUp(self):
         self.lab = GateLab(self, channel="plain", limits=(-2.0, 2.0))
-        self.lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.lab.pair.ramp_wait_ms = 0.0
         self.quiet = redirect_stdout(io.StringIO())
         self.quiet.__enter__()
         self.addCleanup(self.quiet.__exit__, None, None, None)

@@ -274,6 +274,7 @@ class ScanListLiveQueueIntegrationTests(unittest.TestCase):
         self.run_order = []
         self.items = []
         self.queue = _QueueUiHarness()
+        self.queue.logic.wait_between_items_s = 0.0
 
     def tearDown(self):
         for item in self.items:

@@ -15,14 +15,14 @@ front panel is the start point. A move within the ramp threshold of that
 start is one write. Ramp rates and thresholds are panel settings, kept per
 VISA address in ``config/keithley2450.json``.
 
-Connect initializes the instrument when it differs (current limit 100 nA,
-voltage limit 21 V, source delay auto, readback on, backlight on, fixed 1 uA
-current range, output on; see ``Keithley2450Driver.initialize``). The device
+Connect initializes the instrument when it differs (current limit and fixed
+current range, both panel settings with the defaults 100 nA and 1 uA, voltage
+limit 21 V, source delay auto, readback on, backlight on, output on; see ``Keithley2450Driver.initialize``). The device
 changes no other range and never resets the instrument; disconnect and shutdown
 leave the output and its level unchanged (there is no safe value).
 
 Panel: Connection, Source, Measurement (the voltage and current readings),
-Settings (NPLC and the ramp settings).
+Settings (NPLC, current limit and range, ramp settings).
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from pathlib import Path
 
 from zcore.devices import Choice, Connection, Device, MultiParameter, Parameter, Ramp
 
-from .driver import Keithley2450Driver
+from .driver import CURRENT_LIMIT_A, CURRENT_RANGE_A, Keithley2450Driver
 
 # Instrument maxima (2450 data sheet: 210 V, 1.05 A). Hardware limits are set
 # on the front panel; these only refuse values the instrument cannot source.
@@ -44,13 +44,21 @@ CURRENT_LIMITS = (-1.05, 1.05)
 RAMP_INTERVAL_S = 0.05  # 20 steps per second (a level change takes 18 ms on the 1 uA range)
 
 SETTINGS_PATH = Path("config") / "keithley2450.json"
+CURRENT_RANGES = {
+    "10 nA": 1e-8, "100 nA": 1e-7, "1 uA": 1e-6, "10 uA": 1e-5, "100 uA": 1e-4,
+    "1 mA": 1e-3, "10 mA": 1e-2, "100 mA": 0.1, "1 A": 1.0,
+}
 DEFAULT_SETTINGS = {
+    "current_limit": CURRENT_LIMIT_A,
+    "current_range": CURRENT_RANGE_A,
     "voltage_ramp_rate": 1.0,  # V/s
     "voltage_ramp_threshold": 0.5,  # V
     "current_ramp_rate": 1e-6,  # A/s
     "current_ramp_threshold": 0.25e-6,  # A
 }
 SETTING_LIMITS = {
+    "current_limit": (1e-9, 1.05),
+    "current_range": (1e-8, 1.0),
     "voltage_ramp_rate": (1e-3, 100.0),
     "voltage_ramp_threshold": (0.0, 210.0),
     "current_ramp_rate": (1e-12, 1.0),
@@ -82,7 +90,7 @@ def _read_settings_file(path: Path) -> dict:
 
 
 def load_settings(path: Path, address: str) -> dict:
-    """The saved ramp settings of ``address``; defaults for anything missing
+    """The saved settings of ``address``; defaults for anything missing
     or invalid."""
     with _settings_lock:
         saved = _read_settings_file(path).get(str(address), {})
@@ -112,6 +120,9 @@ def _setting(name):
         return device.settings[name]
 
     def set_(device, value):
+        send = getattr(device.driver, f"set_{name}", None)
+        if send is not None:  # the instrument has it too
+            send(float(value))
         updated = dict(device.settings, **{name: float(value)})
         save_settings(device.settings_path, device.driver.address, updated)
         device.settings = updated
@@ -123,6 +134,9 @@ _vrate_get, _vrate_set = _setting("voltage_ramp_rate")
 _vthr_get, _vthr_set = _setting("voltage_ramp_threshold")
 _irate_get, _irate_set = _setting("current_ramp_rate")
 _ithr_get, _ithr_set = _setting("current_ramp_threshold")
+
+_ilimit_set = _setting("current_limit")[1]
+_irange_set = _setting("current_range")[1]
 
 
 class Keithley2450(Device):
@@ -164,13 +178,23 @@ class Keithley2450(Device):
         group="Measurement", order=10,
     )
 
-    # Settings (ramp settings saved in config/keithley2450.json) -----------
+    # Settings (saved in config/keithley2450.json) -----------
     nplc = Parameter(
         float, limits=(0.01, 10.0), get="get_nplc", set="set_nplc", snapshot=True,
         group="Settings", order=20,
         doc="Integration time in power line cycles (both measure functions).",
     )
 
+    current_limit = Parameter(
+        float, unit="A", limits=SETTING_LIMITS["current_limit"], get="get_current_limit",
+        set=_ilimit_set, snapshot=True, group="Settings", order=30,
+        doc="Highest current while sourcing voltage. Saved, and set again at each connect.",
+    )
+    current_range = Parameter(
+        Choice(CURRENT_RANGES), get="get_current_range",
+        set=_irange_set, snapshot=True, group="Settings", order=31,
+        doc="Fixed range of the current measurement. Saved, and set again at each connect.",
+    )
     voltage_ramp_rate = Parameter(
         float, unit="V/s", limits=SETTING_LIMITS["voltage_ramp_rate"], get=_vrate_get,
         set=_vrate_set, snapshot=True, group="Settings", order=21,
@@ -197,8 +221,12 @@ class Keithley2450(Device):
         self.settings = dict(DEFAULT_SETTINGS)
 
     def connect(self, address, timeout_s: float) -> None:
-        super().connect(address, timeout_s)
         self.settings = load_settings(self.settings_path, address)
+        if self.driver is None:
+            self.driver = self.driver_class(**self.runtime)
+        self.driver.current_limit_a = self.settings["current_limit"]
+        self.driver.current_range_a = self.settings["current_range"]
+        super().connect(address, timeout_s)
 
     def stop_hardware(self) -> None:
         """The ramp runs in software and the Runner stops stepping; nothing is

@@ -12,6 +12,8 @@ import weakref
 
 from PyQt6 import QtCore
 
+from zcore.saved_settings import SavedSettings
+
 from .models import ChannelFilters, DeviceConfig
 from .registry import DriverAdapter, DriverRegistry
 
@@ -462,8 +464,14 @@ class DeviceManager(QtCore.QObject):
     sig_operation_finished = QtCore.pyqtSignal(object)
     _sig_worker_thread_stopped = QtCore.pyqtSignal(int)
 
-    def __init__(self, registry: DriverRegistry, runtime_services: object) -> None:
+    def __init__(
+        self,
+        registry: DriverRegistry,
+        runtime_services: object,
+        saved_settings: SavedSettings | None = None,
+    ) -> None:
         super().__init__()
+        self._saved_settings = saved_settings or SavedSettings()
         self._registry = registry
         self._runtime_services = runtime_services
         self._lock = RLock()
@@ -593,6 +601,9 @@ class DeviceManager(QtCore.QObject):
             self._runtime_services,
             context=context,
         )
+        use_saved_settings = getattr(adapter.instance, "use_saved_settings", None)
+        if callable(use_saved_settings):
+            use_saved_settings(self._saved_settings.group("devices", config.id))
         with self._lock:
             record = _DeviceRecord(
                 config=config,
@@ -603,6 +614,10 @@ class DeviceManager(QtCore.QObject):
             return self._snapshot_locked().records[
                 tuple(self._records).index(config.id)
             ]
+
+    def rename_saved_settings(self, device_id: str, new_id: str) -> None:
+        """The saved panel settings follow a renamed device."""
+        self._saved_settings.rename(("devices",), device_id, new_id)
 
     def terminate_device(self, device_id: str, *, undo_build: bool = False) -> LifecycleReport:
         """Force stop, stop, terminate and close one device and forget it.

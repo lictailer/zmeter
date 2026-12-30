@@ -17,6 +17,7 @@ from copy import deepcopy
 
 from PyQt6 import QtCore, QtWidgets
 
+from zcore.channels.output_pair import STEP_PERCENT, STEP_WAIT_MS
 from zcore.channels.providers import HISTORY
 from zui.device_log import append_device_log, configure_device_log
 
@@ -218,6 +219,13 @@ class ArtificialPage(QtWidgets.QWidget):
                 "The channel that tells where this output is now. History is the last value ZMeter set on it."
             )
         self.ramp_boxes = [QtWidgets.QCheckBox() for _axis in "xy"]
+        self.step_box = self._ramp_step_box(
+            STEP_PERCENT, " % of range",
+            "The step of a move whose outputs do not ramp by themselves, in percent of the range.",
+        )
+        self.wait_box = self._ramp_step_box(
+            STEP_WAIT_MS, " ms", "The wait after each of these steps. 0 is as fast as the devices allow.",
+        )
         self.low_boxes = [NumberBox() for _axis in "xy"]
         self.high_boxes = [NumberBox() for _axis in "xy"]
         box = QtWidgets.QGroupBox("Outputs")
@@ -228,6 +236,8 @@ class ArtificialPage(QtWidgets.QWidget):
             ("Ramp", self.ramp_boxes),
             ("Lowest", self.low_boxes),
             ("Highest", self.high_boxes),
+            ("Step", (self.step_box,)),
+            ("Wait", (self.wait_box,)),
         )
         for column, text in ((1, "x"), (2, "y")):
             grid.addWidget(label(text, "head"), 0, column)
@@ -237,6 +247,14 @@ class ArtificialPage(QtWidgets.QWidget):
                 grid.addWidget(widget, row, column)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
+        return box
+
+    @staticmethod
+    def _ramp_step_box(bounds, unit: str, tip: str) -> NumberBox:
+        low, default, high = bounds
+        box = NumberBox(f"{tip} {low:g} to {high:g}, default {default:g}.")
+        box.setRange(low, high)
+        box.setSuffix(unit)
         return box
 
     def _build_coordinate_box(self) -> QtWidgets.QGroupBox:
@@ -324,6 +342,7 @@ class ArtificialPage(QtWidgets.QWidget):
             "original_channels": dict(zip("xy", self._chosen_output_names())),
             "readbacks": {"x": self.ocx_readback_menu.name, "y": self.ocy_readback_menu.name},
             "ramp": {axis: box.isChecked() for axis, box in zip("xy", self.ramp_boxes)},
+            "ramp_steps": {"step_percent": self.step_box.value(), "wait_ms": self.wait_box.value()},
             "original_channel_limits": {
                 axis: [low.value(), high.value()]
                 for axis, low, high in zip("xy", self.low_boxes, self.high_boxes)
@@ -346,6 +365,9 @@ class ArtificialPage(QtWidgets.QWidget):
             limits = config["original_channel_limits"]
             self._show_coordinates(config)
             self._show_outputs(config)
+            steps = config.get("ramp_steps") or {}
+            self.step_box.show_number(steps.get("step_percent", STEP_PERCENT[1]))
+            self.wait_box.show_number(steps.get("wait_ms", STEP_WAIT_MS[1]))
             for index, axis in enumerate("xy"):
                 self.low_boxes[index].show_number(limits[axis][0])
                 self.high_boxes[index].show_number(limits[axis][1])
@@ -455,7 +477,7 @@ class ArtificialPage(QtWidgets.QWidget):
             readback.menu_chosen.connect(self._on_edited)
         for box in self.ramp_boxes:
             box.toggled.connect(self._on_edited)
-        for box in (*self.low_boxes, *self.high_boxes):
+        for box in (*self.low_boxes, *self.high_boxes, self.step_box, self.wait_box):
             box.valueChanged.connect(self._on_edited)
         for box in self.center_boxes:
             box.valueChanged.connect(lambda _value: self._loading or self._on_center_edited())
@@ -536,7 +558,7 @@ class ArtificialPage(QtWidgets.QWidget):
             "The device ramps this output at the rate set in its own panel. When only this output "
             "has a ramp, it moves first and then the other one."
             if own
-            else "Ticked: go to the target in small steps, 1/100 of the range every 20 ms. "
+            else "Ticked: go to the target in small steps (Step and Wait below). "
             "Not ticked: write the target at once."
         )
 

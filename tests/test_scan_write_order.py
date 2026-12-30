@@ -183,7 +183,6 @@ class WriteOrderCases(unittest.TestCase):
             simulator.connect(f"MOCK::{label}")
             simulator.set_channel("A", 0.0)
             simulator.set_channel("B", 0.0)
-        self.window.artificial_channels_window.current_page.logic.RAMP_INTER_STEP_DELAY_S = 0.0
 
     def _close_window(self):
         if not self.window._session_shutdown_complete:
@@ -207,6 +206,7 @@ class WriteOrderCases(unittest.TestCase):
             logic.default_coordinate_pairs,
             (-1.0, 1.0),
             (-1.0, 1.0),
+            ramp_steps={"wait_ms": 0.0},
         )
         self.window.channels.refresh()
 

@@ -22,9 +22,9 @@ Units are volts and amperes. A setter silently returns without action when the s
 
 ## Ramp and compliance behavior
 
-The default software voltage ramp is 1 V/s with 100 updates/s. `force_stop` is checked between steps and preserves the last commanded voltage. The implementation falls back to a presumed 0 V ramp start when the initial voltage response is nonnumeric; this is a high-risk uncertainty that must be resolved before production use.
+The default software voltage ramp is 1 V/s with 100 steps/s. Both are settings of the panel, saved per device name in `config/settings.json`; the rate cannot be 0. `force_stop` is checked between steps and preserves the last commanded voltage. The implementation falls back to a presumed 0 V ramp start when the initial voltage response is nonnumeric; this is a high-risk uncertainty that must be resolved before production use.
 
-Default sensing compliance arguments are 200 V for voltage sensing and `1e-5` A for current sensing. They are code defaults, not experiment-approved protection values. The hardware layer does not enforce explicit source limits; configure matching device limits and scan ranges before use.
+**Current compliance** (default `1e-5` A) and **Voltage compliance** (default 200 V) are settings of the panel, saved the same way. They are sent at connect, after a reset and after a change of the source function (each time before the output turns on), and at once when they are changed; not at each reading. A compliance changed on the front panel therefore stays until the next of these. The defaults are code defaults, not experiment-approved protection values. The hardware layer does not enforce explicit source limits; configure matching device limits and scan ranges before use.
 
 ## Measurement integration (NPLC)
 

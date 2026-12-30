@@ -432,7 +432,7 @@ class ArtificialTests(GateCase):
     def test_a_gate_keeps_its_rate_next_to_an_output_without_a_ramp(self):
         """It moves first, and then the other one in small steps."""
         lab = self.lab()
-        lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        lab.pair.ramp_wait_ms = 0.0
         lab.configure("g1_V", "g2_plain", limits=(-10.0, 10.0))
         self.g1.rate, self.g1.threshold = 20.0, 0.5
         for source in (lambda n: lab.write("n", n), lambda n: lab.pair.set_artificial_channel_values(n, 0.0)):
@@ -448,7 +448,7 @@ class ArtificialTests(GateCase):
 
     def test_a_stop_between_the_two_outputs_and_the_next_move(self):
         lab = self.lab()
-        lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        lab.pair.ramp_wait_ms = 0.0
         lab.configure("g1_V", "g2_plain", limits=(-10.0, 10.0))
         self.g1.rate = 50.0
         self.g2.on_write = lambda value: value > 0.5 and lab.pair.stop()
@@ -485,7 +485,7 @@ class DirectOutputTests(GateCase):
 
     def configure(self, output_x, output_y, **ramp):
         lab = self.lab()
-        lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        lab.pair.ramp_wait_ms = 0.0
         lab.configure(output_x, output_y, limits=(-10.0, 10.0), ramp=ramp)
         return lab
 

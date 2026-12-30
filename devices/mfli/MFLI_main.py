@@ -14,12 +14,13 @@ from PyQt6 import QtCore, QtWidgets
 import pyqtgraph as pg
 
 from zui.panel_changes import add_paused_label
+from zui.panel_settings import PanelSetting, PanelSettingsBox
 
 if __package__:
-    from .MFLI_hardware import MFLIHardware, parse_address, SERVER_PORT
+    from .MFLI_hardware import MFLIHardware, parse_address, RAMP_RATE_V_PER_SECOND, SERVER_PORT
     from .MFLI_logic import MFLILogic, Completion
 else:
-    from MFLI_hardware import MFLIHardware, parse_address, SERVER_PORT
+    from MFLI_hardware import MFLIHardware, parse_address, RAMP_RATE_V_PER_SECOND, SERVER_PORT
     from MFLI_logic import MFLILogic, Completion
 
 
@@ -207,10 +208,19 @@ class MFLI(QtWidgets.QWidget):
         grid.addWidget(self.offset_readback, 5, 3)
         grid.addWidget(self.range_label, 5, 4, 1, 3)
         grid.addWidget(self.refresh_button, 5, 7)
+        self.settings_box = PanelSettingsBox(self, (
+            PanelSetting(
+                "ramp_rate", "Output ramp rate", "V/s", RAMP_RATE_V_PER_SECOND, 0.01, 100.0,
+                self.logic.configure_ramp_rate,
+                "Every amplitude and DC offset moves at this rate. A new rate counts from the next move.",
+            ),
+        ))
+        self.use_saved_settings = self.settings_box.use
         self.offset_button.clicked.connect(lambda: self._dispatch("offset", self.offset.value()))
         self.refresh_button.clicked.connect(lambda: self._dispatch("refresh"))
         self.write_buttons.append(self.offset_button)
         root.addWidget(settings)
+        root.addWidget(self.settings_box)
 
         monitor = QtWidgets.QHBoxLayout()
         self.start_button = QtWidgets.QPushButton("Start graphs")

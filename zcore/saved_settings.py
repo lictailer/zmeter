@@ -72,6 +72,14 @@ class SavedSettings:
         """The settings below ``path``, for example ``("devices", name)``."""
         return SettingsGroup(self, path)
 
+    def rename(self, path: tuple[str, ...], old: str, new: str) -> None:
+        """Move the group ``old`` below ``path`` to the name ``new``."""
+        with self._lock:
+            values = self._values(path)
+            if old in values or new in values:
+                values[new] = values.pop(old, {})
+                self._write()
+
     def _values(self, path: tuple[str, ...], *, create: bool = False) -> dict[str, Any]:
         found: Any = self._data
         for key in path:

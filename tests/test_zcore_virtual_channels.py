@@ -71,7 +71,7 @@ class ArtificialLab(Lab):
             original_channel_y_limits=(-1.0, 1.0),
             should_abort_ramp=should_abort,
         )
-        self.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.pair.ramp_wait_ms = 0.0
         self.events = []
         self.pair.events.subscribe(self.events.append)
         self.service.add_provider(artificial_provider(lambda: [self.pair]))

@@ -15,7 +15,7 @@ import time
 from typing import Callable
 
 SERVER_PORT = 8004
-RAMP_RATE_V_PER_SECOND = 10.0
+RAMP_RATE_V_PER_SECOND = 10.0  # the default of the panel setting
 RAMP_UPDATES_PER_SECOND = 100.0
 
 
@@ -131,6 +131,7 @@ class MFLIHardware:
             raise ValueError("Read timeout must be positive.")
         self._daq = None
         self.device = ""
+        self.ramp_rate_v_per_s = RAMP_RATE_V_PER_SECOND
         self.cancel = threading.Event()
         self._last_seen: dict[int, tuple[int, float]] = {}
 
@@ -270,7 +271,7 @@ class MFLIHardware:
 
         check_cancelled()
         interval = 1.0 / RAMP_UPDATES_PER_SECOND
-        step = RAMP_RATE_V_PER_SECOND * interval
+        step = self.ramp_rate_v_per_s * interval
         distance = abs(target - start)
         direction = 1 if target > start else -1
         count = math.ceil(distance / step)

@@ -2,8 +2,8 @@
 
 The driver speaks the 2450's own SCPI command set (not the 2400 emulation).
 At connect it initializes the instrument (``initialize``): current limit
-100 nA, voltage limit 21 V, source delay auto, source readback on, display
-backlight on, fixed 1 uA current measure range, then the output on. Each
+(panel setting, default 100 nA), voltage limit 21 V, source delay auto, source readback on, display
+backlight on, fixed current measure range (panel setting, default 1 uA), then the output on. Each
 setting is read first and written only when it differs, so a 2450 that is
 already set up gets no write. It also matches the measure function to the
 source function (source voltage measures current, source current measures
@@ -27,8 +27,8 @@ SOURCE_FUNCTIONS = tuple(MEASURE_OF_SOURCE)
 READ_COMMAND = ':READ? "defbuffer1", SOUR, READ'
 
 # Written at connect when the instrument differs (like sm's K2450 setup).
-CURRENT_LIMIT_A = 100e-9  # while sourcing voltage
-CURRENT_RANGE_A = 1e-6  # fixed measure range: 18 ms per level change (100 nA: 0.4 s)
+CURRENT_LIMIT_A = 100e-9  # while sourcing voltage; default of the panel setting
+CURRENT_RANGE_A = 1e-6  # default of the panel setting; fixed measure range: 18 ms per level change (100 nA: 0.4 s)
 VOLTAGE_LIMIT_V = 21.0  # while sourcing current
 BACKLIGHT_ON = "ON50"  # used only when the backlight is off
 
@@ -81,6 +81,9 @@ class Keithley2450Driver:
         self.address = ""
         # Source function the driver last read or wrote: "VOLT" or "CURR".
         self.source_function = ""
+        # Panel settings; ``initialize`` puts them on the instrument.
+        self.current_limit_a = CURRENT_LIMIT_A
+        self.current_range_a = CURRENT_RANGE_A
 
     # Lifecycle -----------------------------------------------------------
 
@@ -143,7 +146,8 @@ class Keithley2450Driver:
         def close_to(value):
             return lambda text: _close(text, value)
 
-        ensure(":SOUR:VOLT:ILIM?", close_to(CURRENT_LIMIT_A), f":SOUR:VOLT:ILIM {CURRENT_LIMIT_A:g}")
+        limit = (":SOUR:VOLT:ILIM?", close_to(self.current_limit_a), f":SOUR:VOLT:ILIM {self.current_limit_a:g}")
+        ensure(*limit)
         ensure(":SOUR:CURR:VLIM?", close_to(VOLTAGE_LIMIT_V), f":SOUR:CURR:VLIM {VOLTAGE_LIMIT_V:g}")
         for function in SOURCE_FUNCTIONS:
             ensure(f":SOUR:{function}:DEL:AUTO?", _is_on, f":SOUR:{function}:DEL:AUTO ON")
@@ -151,7 +155,8 @@ class Keithley2450Driver:
         ensure(":DISP:LIGH:STAT?", lambda text: text.strip().upper().startswith("ON"),
                f":DISP:LIGH:STAT {BACKLIGHT_ON}")
         ensure(":SENS:CURR:RANG:AUTO?", lambda text: not _is_on(text), ":SENS:CURR:RANG:AUTO OFF")
-        ensure(":SENS:CURR:RANG?", close_to(CURRENT_RANGE_A), f":SENS:CURR:RANG {CURRENT_RANGE_A:g}")
+        ensure(":SENS:CURR:RANG?", close_to(self.current_range_a), f":SENS:CURR:RANG {self.current_range_a:g}")
+        ensure(*limit)  # a new range may have moved it
         ensure(":OUTP?", _is_on, ":OUTP ON")
         return written
 
@@ -245,6 +250,34 @@ class Keithley2450Driver:
             sourcing = {"VOLT": "voltage", "CURR": "current"}.get(self.source_function, "?")
             raise Keithley2450Error(
                 f"{name} refused: the 2450 is sourcing {sourcing}; change source_mode on the panel"
+            )
+
+    # Current limit and range --------------------------------------------------
+
+    def get_current_limit(self) -> float:
+        return _number(self.query(":SOUR:VOLT:ILIM?"), ":SOUR:VOLT:ILIM?")
+
+    def set_current_limit(self, value: float) -> None:
+        self._set_checked("current limit", ":SOUR:VOLT:ILIM", value)
+        self.current_limit_a = value
+
+    def get_current_range(self) -> float:
+        return _number(self.query(":SENS:CURR:RANG?"), ":SENS:CURR:RANG?")
+
+    def set_current_range(self, value: float) -> None:
+        """A fixed range (autorange stays off)."""
+        self._set_checked("current range", ":SENS:CURR:RANG", value)
+        self.current_range_a = value
+
+    def _set_checked(self, what: str, header: str, value: float) -> None:
+        """The instrument refuses a pair of range and limit that does not fit
+        together without an answer, so the value is read back."""
+        self.write(f"{header} {_value_text(value)}")
+        kept = self.query(f"{header}?")
+        if not _close(kept, value):
+            raise Keithley2450Error(
+                f"the 2450 did not take the {what} {value:g} A, it has {kept} A; "
+                "the limit and the range must fit together"
             )
 
     # Output -----------------------------------------------------------------

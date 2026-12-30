@@ -29,7 +29,6 @@ class Keithley24xxLogic(QtCore.QThread):
 
         # Derived quantities
         self.step_time: float = 1 / self.points_per_sec  # wait time between updates
-        self.volt_ramp_step = self.ramp_rate / self.points_per_sec
         self.force_stop = False
         self._ramp_active = False
         # One ramp at a time: one of the scan and one from the panel wait for
@@ -68,13 +67,23 @@ class Keithley24xxLogic(QtCore.QThread):
         self.sour = 'curr'
     # ---------------------------- sens ----------------------------
 
-    def sens_func_to_volt(self, compliance=200):
-        self.k24xxHardware.set_sens_func_to_volt(compliance)
+    def sens_func_to_volt(self):
+        self.k24xxHardware.set_sens_func_to_volt()
         self.sens = 'volt'
 
-    def sens_func_to_curr(self, compliance=1e-5):
-        self.k24xxHardware.set_sens_func_to_curr(compliance)
+    def sens_func_to_curr(self):
+        self.k24xxHardware.set_sens_func_to_curr()
         self.sens = 'curr'
+
+    def configure_compliance(self, *, current_a=None, voltage_v=None):
+        """New compliance values, sent now when the instrument is connected."""
+        hardware = self.k24xxHardware
+        if current_a is not None:
+            hardware.current_compliance_a = float(current_a)
+        if voltage_v is not None:
+            hardware.voltage_compliance_v = float(voltage_v)
+        if hardware.inst is not None:
+            hardware.send_compliance()
     # ---------------------------- set ----------------------------
 
     def set_direct_source_voltage(self, val):
@@ -236,8 +245,6 @@ class Keithley24xxLogic(QtCore.QThread):
 
         self.points_per_sec = float(pps)
         self.step_time = 1.0 / self.points_per_sec
-        # Keep volt_ramp_step consistent for any external code still referencing it
-        self.volt_ramp_step = self.ramp_rate / self.points_per_sec
 
     def run(self):
         if self.do_volt:

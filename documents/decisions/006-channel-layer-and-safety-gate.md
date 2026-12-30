@@ -522,6 +522,10 @@ another output sets it back to True.
 - The limits, the scan ranges and the write log are the same with and without
   a ramp.
 
+The size of a small step and the wait after it are settings of the channel
+(`ramp_steps` in its config; default 1 % of the range and 20 ms; experience
+update part 3). The wait may be 0; a step is at most 10 % of the range.
+
 No move changes a ramp rate. In a move of two declared ramps the output with
 the shorter way is slower for that move only: the shared plan (`RampGroup`)
 divides the way into steps, and every move asks the devices for their rates

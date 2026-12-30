@@ -86,12 +86,13 @@ Amplitude/DC writes re-read all four amplitudes, offset, and range and require
 ZMeter global scan limits are also enforced. No write is automatically retried.
 
 All four amplitude setters and the DC offset setter **always ramp**, including
-panel Set buttons, standalone use, routed commands, and scans. The hardcoded
-settings in `MFLI_hardware.py` are **10 V/s** and **100 updates/s**: steps are at
-most 0.1 V, with a 10 ms cancellable wait before each step. The starting value is
+panel Set buttons, standalone use, routed commands, and scans. The rate is
+the panel setting **Output ramp rate** (default **10 V/s**, 0.01 to 100 V/s, saved
+per device name in `config/settings.json`) with **100 updates/s**: at the default a
+step is at most 0.1 V, with a 10 ms cancellable wait before each step. The starting value is
 read from the instrument; the final step lands on the requested target and returns
 its acknowledged value. An unchanged target requires no write. There is no
-separate direct-set channel or ramp setting. Phase setters remain direct.
+separate direct-set channel, and the ramp cannot be switched off. Phase setters remain direct.
 
 The final target is checked before starting and the current combined output
 range is checked before every intermediate write. Cancellation stops further
