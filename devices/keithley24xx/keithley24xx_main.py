@@ -18,6 +18,7 @@ DEFAULT_RAMP_RATE_V_PER_S = 1.0
 class Keithley24xx(QtWidgets.QWidget):
     # A setting was changed from this panel (see zui.panel_changes).
     panel_changed = QtCore.pyqtSignal(str)
+    _sig_scan_active = QtCore.pyqtSignal(bool)
 
     def __init__(self, visa_runtime: VisaRuntime | None = None):
         super(Keithley24xx, self).__init__()
@@ -26,6 +27,7 @@ class Keithley24xx(QtWidgets.QWidget):
         self.logic = Keithley24xxLogic(self.visa_runtime)
         self.connect_sig_slot()
         self.is_connected = False
+        self._scan_active = False
         self.visa_refresh = VisaResourceRefresh(
             self.visa_runtime, self.address_cb, self
         )
@@ -93,6 +95,24 @@ class Keithley24xx(QtWidgets.QWidget):
         self.logic.sig_nplc.connect(self.update_nplc)
         self.logic.sig_error.connect(self.report_error)
         forward_panel_jobs(self)
+        self._sig_scan_active.connect(self._show_scan_active)
+
+    def stop_scan(self):
+        """A scan starts to use the instrument (called off the GUI thread).
+        Everything on the panel works on, except Close."""
+        self._scan_active = True
+        self._sig_scan_active.emit(True)
+        return True
+
+    def start_scan(self):
+        """The scan ended."""
+        self._scan_active = False
+        self._sig_scan_active.emit(False)
+        return True
+
+    def _show_scan_active(self, active):
+        self.disconnect_btn.setEnabled(not active)
+        self.disconnect_btn.setToolTip("A running scan uses this instrument." if active else "")
 
     def force_stop(self):
         self.logic.request_force_stop()
@@ -202,6 +222,9 @@ class Keithley24xx(QtWidgets.QWidget):
     def when_close_clicked(self):
         if not self.is_connected:
             print("device not connected")
+            return
+        if self._scan_active:
+            print("a running scan uses this instrument")
             return
         self.logic.do_close = True
         self.logic.start()

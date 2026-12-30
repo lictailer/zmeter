@@ -42,7 +42,6 @@ class Keithly24xxHardware():
         # inst.write(':source:voltage:range 100')
         try:
             inst.write(':source:delay 0.0')
-            inst.write(':OUTP ON')
         except Exception:
             lease.close()
             raise
@@ -61,6 +60,12 @@ class Keithly24xxHardware():
     def read(self):
         return self.inst.query('READ?')
     
+    @_one_at_a_time
+    def is_sourcing_voltage(self):
+        """The instrument is a voltage source and its output is on."""
+        function = self.inst.query(':SOUR:FUNC?').strip().strip('"').upper()
+        return function.startswith('VOLT') and float(self.inst.query(':OUTP?')) != 0
+
     @_one_at_a_time
     def send_compliance(self):
         """Sent at connect, after a reset and a new source function, and when
@@ -147,13 +152,12 @@ class Keithly24xxHardware():
         return voltage_nplc, current_nplc
 
     def close(self):
-        """Safely close the VISA connection"""
+        """Close the VISA connection. The output stays as it is: a gate must
+        not jump to 0 V because ZMeter disconnects."""
         lease = self._visa_lease
         instrument = self.inst
         try:
             if instrument is not None:
-                # Turn off output
-                instrument.write(':OUTP OFF')
                 # Clear any pending commands
                 instrument.write('*CLS')
                 print("Keithley24xx Hardware connection closed safely")
