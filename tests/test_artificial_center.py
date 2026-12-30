@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLCONFIGDIR", tempfile.mkdtemp(prefix="zmeter-center-mpl-"))
 
 import numpy as np
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtTest, QtWidgets
 
 from core.artificial_channels_window import ArtificialChannelsWindow
 from core.artificial_map import linear_lines, polar_lines
@@ -24,7 +24,9 @@ from core.measurement_io import Channel
 from core.scan_logic import ScanLogic
 from devices.auto_position.position_engine import MapSettings, PositionSettings
 from devices.auto_position.position_logic import AutoPositionLogic
+from devices.auto_position.position_main import AutoPositionMain
 from tests.fake_channel_host import FakeChannelHost, FakeDevice
+from tests.gate_devices import GateLab
 from tests.test_artificial_channel_set import level
 from zcore.channels.results import WriteSource
 from zcore.channels.session_channels import SessionChannels
@@ -205,8 +207,82 @@ class RunTests(CenterCase):
         self.run_autoposition(1.0, 2.0)
         self.assertEqual(self.linear.center, (2.0, 1.0))
 
+    def test_a_run_that_fails_keeps_the_center_and_the_next_write_steps_from_there(self):
+        self.linear.move({"n": 4.0, "E": 0.0})
+        self.router.prepare_center(LINEAR, ("a_A", "b_A"))
+        self.write("a_A", -1.0)  # and then an error
+        self.assertEqual(self.linear.center, (0.0, 0.0))
+        steps = self.linear._steps
+        with mock.patch.object(self.linear, "_steps", side_effect=steps) as stepped:
+            self.write(N, 0.0)
+        self.assertEqual(self.linear.original_channels, ("a_A", "b_A"))
+        stepped.assert_called_once()
+        self.assert_outputs(-1.5, 1.5)  # a = -1 and b = 2 were read: E = -3
+
+    def test_compensated_outputs_on_both_sides(self):
+        logic, target = self.channels.compensation, "compensated_target_a_A"
+        mapping = logic.add_mapping()
+        logic.set_points(mapping.mapping_id, [0.0, 1.0, 2.0], [0.0, 0.5, 1.0])
+        logic.update_mapping(
+            mapping.mapping_id, source_set="c_A", source_read="c_A", target_set="a_A", target_read="a_A"
+        )
+        logic.fit(mapping.mapping_id, model="polynomial", options={"degree": 1})
+        self.channels.change_compensation(lambda: logic.activate(mapping.mapping_id))
+        self.write("c_A", 1.0)  # adds 0.5 to a
+        config = {**self.linear.to_config(), "original_channels": {"x": target, "y": "b_A"}, "readbacks": {}}
+        self.channels.change_artificial(lambda: self.linear.apply_config(config))
+        self.write(N, 2.0)
+        self.write(E, 1.0)
+        self.finder.outputs = (target, "b_A")
+        self.run_autoposition(1.0, 2.0)
+        self.assertEqual(self.linear.center, (1.0, 2.0))
+        self.write(N, 0.0)
+        self.assert_outputs(1.5 + 0.5, 1.5)
+
+    def test_without_a_readback_the_run_tells_where_the_outputs_are(self):
+        with mock.patch.object(self.linear, "readback_of", return_value=""):
+            self.linear.move({"n": 4.0, "E": 2.0})
+            self.assertEqual(self.linear.read_channel_value("n"), 4.0)
+            self.run_autoposition(1.0, 2.0)
+            self.assertEqual(self.linear.read_channel_value("n"), 0.0)
+
+    def test_a_scan_that_sets_the_center_too_is_told_so(self):
+        self.finder.target = POLAR
+        used = [ALONG, "artificial_channel_center_x", "autopos_position"]
+        _record, notes = self.channels.artificial_in_scan(used, used)
+        self.assertEqual(notes, ["center_x is set by the scan and by autopos"])
+        self.assertEqual(self.channels.artificial_in_scan(used[::2], used[::2])[1], [])
+
+    def test_the_device_of_the_center_needs_no_scan_range(self):
+        service, before = self.channels.service, self.channels.service.channels_without_scan_limit([N])
+        self.finder.target = LINEAR
+        self.assertEqual(service.channels_without_scan_limit([N]), before)
+
     def test_the_names_offered_are_those_of_the_list(self):
         self.assertEqual(self.router.artificial_names(), (LINEAR, POLAR))
+
+
+class RampTests(unittest.TestCase):
+    """Two outputs that ramp together."""
+
+    def test_the_ramp_after_a_run_starts_at_the_point_found(self):
+        lab = GateLab(self)
+        g1, g2 = lab.drivers["g1"], lab.drivers["g2"]
+        g1.rate = g2.rate = 50.0
+        router = DeviceCommandRouter(lab.channels, lambda: nullcontext(SimpleNamespace(generation=1)))
+        name, outputs = lab.channels.artificial.entries[0].name, ("g1_V", "g2_V")
+        lab.write("n", 4.0, scan_point=True)
+        lab.write("E", 2.0, scan_point=True)
+        router.prepare_center(name, outputs)
+        lab.service.write("g1_V", 1.0, WriteSource.ROUTER)
+        lab.service.write("g2_V", 0.5, WriteSource.ROUTER)
+        router.set_center(name, dict(zip(outputs, (1.0, 0.5))), "ap")
+        lab.clear()
+        self.assertTrue(lab.write("n", 0.0, scan_point=True).written)
+        self.assertEqual((g1.levels[-1], g2.levels[-1]), (2.0, -0.5))
+        for gate, start in ((g1, 1.0), (g2, 0.5)):
+            path = [start, *gate.levels]
+            self.assertLess(max(abs(b - a) for a, b in zip(path, path[1:])), 0.6)
 
 
 class ScanTests(CenterCase):
@@ -313,14 +389,53 @@ class RealAutoPositionTests(CenterCase):
         self.write(ALONG, 0.2)
         self.assert_outputs(self.polar.center[0] + 0.2, self.polar.center[1])
 
-    def test_a_renamed_channel_stops_the_run_before_it_moves(self):
+    def test_a_channel_that_is_gone_stops_the_run_before_it_moves(self):
         self.logic.acquire_reference()
         self.logic.set_center_target(True, POLAR)
-        self.set.rename(self.set.entries[1].entry_id, "Top")
+        self.channels.change_artificial(lambda: self.set.remove(self.set.entries[1].entry_id))
         before = self.outputs()
         with self.assertRaisesRegex(Exception, "no artificial channel named 'Polar'"):
             self.write("ap_position", 1.0)
         self.assertEqual(self.outputs(), before)
+
+    def make_panel(self):
+        panel = AutoPositionMain(self.logic)
+        self.addCleanup(panel.close)
+        panel.configure_command_router(self.router, "ap")
+        panel.load_controls(self.logic.settings)
+        return panel
+
+    def test_a_rename_reaches_the_panel_and_the_runs(self):
+        panel, window = self.make_panel(), ArtificialChannelsWindow(self.channels)
+        self.addCleanup(window.deleteLater)
+        panel.center_combo.setCurrentIndex(panel.center_combo.findData(POLAR))
+        panel.update_center.setChecked(True)
+        self.assertEqual(self.logic.center_target(), POLAR)
+        window.entry_list.item(1).setText("Top")
+        self.app.processEvents()
+        self.assertEqual((self.logic.center_target(), panel.center_combo.currentText()), ("Top", "Top"))
+        self.assertEqual(panel.center_problem.text(), "")
+        self.assertIn("ap_x", self.channels.service.depends_on(ALONG))
+
+    def test_no_rename_of_the_target_during_a_scan_or_a_run(self):
+        self.logic.set_center_target(True, POLAR)
+        linear, polar = (entry.entry_id for entry in self.set.entries)
+        self.host.busy = ("a scan is running",)
+        with self.assertRaises(RuntimeError):
+            self.channels.rename_artificial(polar, "Top")
+        self.channels.rename_artificial(linear, "Gates")  # no device uses it
+        self.host.busy = ()
+        with self.logic._operation_lock, self.assertRaises(RuntimeError):
+            self.channels.rename_artificial(polar, "Top")
+        self.assertEqual([entry.name for entry in self.set.entries], ["Gates", POLAR])
+        self.assertEqual(self.logic.center_target(), POLAR)
+
+    def test_a_tick_during_a_run_goes_back(self):
+        panel = self.make_panel()
+        with self.logic._operation_lock:
+            panel.update_center.setChecked(True)
+        self.assertFalse(panel.update_center.isChecked())
+        self.assertEqual(self.logic.center_target(), "")
 
 
 class MapTests(CenterCase):
@@ -365,6 +480,14 @@ class MapTests(CenterCase):
             values = list(self.polar.values_at((x, y)).values())
             self.assertAlmostEqual(values[index], float(text))
             self.assertAlmostEqual(values[1 - index], 0.0)
+
+    def test_a_small_part_of_a_large_circle_is_round(self):
+        self.polar.place_center((-500.0, 0.0))
+        lines = polar_lines(self.polar, (-1.0, 1.0, -1.0, 1.0))
+        circles = [points for points in lines.grid if len(points) > 2]
+        self.assertGreater(len(circles), 3)
+        shown = [np.count_nonzero(~np.isnan(points[:, 0])) for points in circles]
+        self.assertGreater(sum(count > 100 for count in shown), 3)
 
     def test_a_center_outside_the_region_or_no_region(self):
         self.linear.place_center((50.0, 0.0))
@@ -423,6 +546,68 @@ class WindowTests(CenterCase):
         page.setconfig_pushButton.click()
         self.assertEqual(self.linear.center, (1.0, 2.0))
         self.assertEqual(self.linear.original_channel_limits["a_A"], (-10.0, 4.0))
+
+    def test_a_run_keeps_the_new_value_and_updates_its_range(self):
+        page = self.page
+        page.new_boxes[0].setValue(15.0)
+        for edited in (False, True):
+            if edited:
+                page.high_boxes[1].setValue(9.0)
+            self.router.set_center(LINEAR, {"a_A": 4.0 + edited, "b_A": 5.0}, "autopos")
+            self.app.processEvents()
+            low, high = self.linear.artificial_channel_limits["n"]
+            self.assertEqual(page.range_labels[0].text(), f"{low:g} to {high:g}")
+            self.assertEqual(page.new_boxes[0].value(), 15.0)
+
+    def test_a_run_while_the_points_are_wrong_still_moves_them(self):
+        page = self.page
+        page.pair_boxes[2][0][1].setValue(0.0)  # on a line with the others
+        self.router.set_center(LINEAR, {"a_A": 1.0, "b_A": 2.0}, "autopos")
+        self.app.processEvents()
+        self.assertIn("non-collinear", page.message_label.text())
+        page.pair_boxes[2][0][1].setValue(3.0)
+        self.assertEqual([box.value() for box in page.center_boxes], [1.0, 2.0])
+        page.setconfig_pushButton.click()
+        self.assertEqual(self.linear.center, (1.0, 2.0))
+
+    def test_a_run_keeps_the_typed_angle(self):
+        self.window.select(self.set.entries[1].entry_id)
+        page = self.window.current_page
+        page.new_boxes[2].setValue(30.0)
+        self.router.set_center(POLAR, {"a_A": 1.0, "b_A": 2.0}, "autopos")
+        self.app.processEvents()
+        self.assertEqual([box.value() for box in page.center_boxes], [1.0, 2.0])
+        self.assertEqual((page.new_boxes[2].value(), self.polar.angle), (30.0, 0.0))
+
+    def test_a_typed_number_has_a_point_on_every_system(self):
+        self.addCleanup(QtCore.QLocale.setDefault, QtCore.QLocale())
+        QtCore.QLocale.setDefault(QtCore.QLocale("de_DE"))
+        panel = AutoPositionMain()
+        self.addCleanup(panel.close)
+        window = ArtificialChannelsWindow(self.channels)
+        self.addCleanup(window.deleteLater)
+        for box in (window.current_page.new_boxes[0], panel.map_axes["x"].fields["start"]):
+            for typed in ("-0.05", "2.5", "-0,05"):
+                box.lineEdit().selectAll()
+                QtTest.QTest.keyClicks(box.lineEdit(), typed)
+                box.interpretText()
+                self.assertAlmostEqual(box.value(), float(typed.replace(",", ".")))
+
+    def test_a_file_with_numbers_that_do_not_fit_is_refused(self):
+        page, before = self.page, self.linear.to_config()
+        config = json.loads(json.dumps(before))
+        config["coordinate_pairs"][1][1] = [2.5e16, 1.0]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "large.json")
+            for value, loaded in ((2.5e16, False), (2.5e12, True)):
+                config["coordinate_pairs"][1][1][0] = value
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(config, handle)
+                with mock.patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                    page.loadconfig_pushButton.click()
+                pairs = config["coordinate_pairs"] if loaded else before["coordinate_pairs"]
+                self.assertEqual(self.linear.to_config()["coordinate_pairs"], pairs)
+        self.assertIn("2.5e+16 is too large", page.log_plainTextEdit.toPlainText())
 
     def test_points_on_a_line_are_reported_and_not_drawn(self):
         self.page.pair_boxes[2][0][1].setValue(0.0)

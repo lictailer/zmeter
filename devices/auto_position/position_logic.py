@@ -23,6 +23,7 @@ class AutoPositionLogic(QtCore.QThread):
     sig_reference = QtCore.pyqtSignal(object)
     sig_result = QtCore.pyqtSignal(object)
     sig_settings = QtCore.pyqtSignal(object)
+    sig_center_renamed = QtCore.pyqtSignal()
     sig_last_run = QtCore.pyqtSignal(object)  # dict describing the last positioning run
 
     def __init__(self, reader_factory=MapReader):
@@ -63,6 +64,12 @@ class AutoPositionLogic(QtCore.QThread):
         if self.is_busy():
             raise RuntimeError("Wait for the active auto-position operation")
         self.settings = replace(self.settings, update_center=update and bool(channel), center_channel=channel)
+
+    def artificial_renamed(self, old, new):
+        """The chosen artificial channel has another name now."""
+        if self.settings.center_channel == old:
+            self.set_center_target(self.settings.update_center, new)
+            self.sig_center_renamed.emit()
 
     def center_target(self):
         """The artificial channel whose center every run sets, "" for none.

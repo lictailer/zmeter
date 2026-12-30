@@ -10,6 +10,7 @@ from .artificial_page import ArtificialPage, NumberBox, label
 
 class ArtificialLinearPage(ArtificialPage):
     LINES = staticmethod(linear_lines)
+    _points_center = (0.0, 0.0)  # the center that belongs to the three points shown
 
     def _build_coordinates(self, grid: QtWidgets.QGridLayout) -> None:
         self.name_edits = [QtWidgets.QLineEdit() for _axis in "xy"]
@@ -48,36 +49,32 @@ class ArtificialLinearPage(ArtificialPage):
             raise ValueError("coordinate_pairs must contain exactly 3 pairs.")
         for edit, axis in zip(self.name_edits, "xy"):
             edit.setText(str(names[axis]))
-        self._show_pairs(pairs)
-        # A file saved before phase 2 U8 has no center; it follows from the
-        # points in any case (``_on_draft``).
-        self._show_center([float((config.get("center") or {}).get(axis) or 0.0) for axis in "xy"])
-
-    def _show_pairs(self, pairs) -> None:
-        loading, self._loading = self._loading, True
         for boxes, pair in zip(self.pair_boxes, pairs):
             for box_xy, value_xy in zip(boxes, pair):
                 for box, value in zip(box_xy, value_xy):
-                    box.setValue(float(value))
-        self._loading = loading
+                    box.show_number(value)
+        # A file saved before phase 2 U8 has no center; it follows from the
+        # points in any case (``_on_draft``).
+        self._show_center([float((config.get("center") or {}).get(axis) or 0.0) for axis in "xy"])
+        self._points_center = self._center()
 
     def _on_draft(self, draft) -> None:
         """The three points give the center."""
         self._show_center(draft.center)
+        self._points_center = self._center()
 
     def _on_center_edited(self) -> None:
         """Another center moves the three points along."""
-        try:
-            draft = self.logic.draft(self._config())
-        except ValueError:
-            pass  # reported below
-        else:
-            draft.place_center(self._center())
-            self._show_pairs(draft.coordinate_pairs)
+        center = self._center()
+        self._loading = True
+        for outputs, _values in self.pair_boxes:
+            for box, new, old in zip(outputs, center, self._points_center):
+                box.setValue(box.value() + new - old)
+        self._loading = False
+        self._points_center = center
         self._on_edited()
 
     def _update_ranges(self) -> None:
-        for box, shown, name in zip(self.new_boxes, self.range_labels, self.logic.movers):
+        for shown, name in zip(self.range_labels, self.logic.movers):
             low, high = self.logic.artificial_channel_limits[name]
-            box.setRange(low, high)
             shown.setText(f"{low:.6g} to {high:.6g}")

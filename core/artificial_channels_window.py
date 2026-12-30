@@ -2,10 +2,9 @@
 channels on the left, the page of the selected one on the right.
 
 The list itself is ``SessionChannels.artificial``
-(``zcore/channels/artificial_set.py``). Every change of it, except the name
-an entry has in the list, goes through
+(``zcore/channels/artificial_set.py``). Every change of it goes through
 ``SessionChannels.change_artificial``, so a channel that a scan still uses
-cannot disappear.
+cannot disappear, or through ``rename_artificial``.
 """
 
 from __future__ import annotations
@@ -170,8 +169,8 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
 
     def _on_item_edited(self, item) -> None:
         try:
-            self._list.rename(item.data(ENTRY_ROLE), item.text())
-        except ValueError as exc:
+            self._channels.rename_artificial(item.data(ENTRY_ROLE), item.text())
+        except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self, "Rename", str(exc))
         # Not inside the edit that is just ending.
         QtCore.QTimer.singleShot(0, self._show_entries)

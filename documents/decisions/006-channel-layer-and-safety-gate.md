@@ -471,6 +471,11 @@ because a linear channel is swept around a found spot too (reflection scans).
   two do not move the same two outputs, compensated on both sides when Shift
   Compensation corrects one) fails before it moves anything, because data taken
   around an old center would be wrong without a sign of it.
+- The device follows a new name of its artificial channel. Such a rename is
+  refused during a scan or a run.
+- A polar scan can set `center_x` or `center_y` while autoposition sets the
+  center too. In one scan point the run comes first and the scan then replaces
+  its own coordinate; the scan warns at its start.
 - A new center moves nothing; the next write uses it. The values set last stay
   valid, so `E` set on an outer level holds while each run moves the outputs
   and `n` is swept inside. A value that was only read, or one that something

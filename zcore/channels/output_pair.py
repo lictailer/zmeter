@@ -543,6 +543,8 @@ class OutputPairChannel:
         present = self._shared_artificial_reading(channel_name, ctx)
         if present is None and all(map(self.readback_of, self.original_channels)):
             return math.nan  # a target is not a reading
+        if present is None and self._present_outputs is not None:
+            present = self._from_outputs(self._present_outputs)
         value = (present or self._commanded_artificial_values)[channel_name]
         return math.nan if value is None else float(value)
 
@@ -796,9 +798,9 @@ class ArtificialChannel:
     def depends_on(self) -> tuple[str, ...]:
         originals = self._pair.original_channels
         readbacks = (self._pair.readback_of(name) for name in originals)
-        # An autoposition run in the same scan point comes first. (Only the
-        # device part of the name counts.)
-        finders = (f"{device}_position" for device in self._pair.center_devices)
+        # An autoposition run in the same scan point comes first: only the
+        # device counts, and a readout of it needs no scan range.
+        finders = (f"{device}_x" for device in self._pair.center_devices)
         return tuple(
             dict.fromkeys((*originals, *(r for r in readbacks if r and r != HISTORY), *finders))
         )

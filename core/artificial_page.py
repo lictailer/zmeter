@@ -39,12 +39,15 @@ UNSET = "Changed, not in use yet: press Set Config."
 
 
 class NumberBox(QtWidgets.QDoubleSpinBox):
-    """A number with up to 9 decimals, without the zeros at its end."""
+    """A number with up to 9 decimals, without the zeros at its end. The
+    decimal mark is a point whatever the system uses; a typed comma becomes
+    one."""
 
     def __init__(self, tip: str = "", *, at_once: bool = False):
         super().__init__()
+        self.setLocale(QtCore.QLocale.c())
         self.setDecimals(9)
-        self.setRange(-1e9, 1e9)
+        self.setRange(-1e15, 1e15)
         self.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(at_once)
         self.setMinimumWidth(76)
@@ -53,6 +56,16 @@ class NumberBox(QtWidgets.QDoubleSpinBox):
     def textFromValue(self, value: float) -> str:
         text = f"{value:.{self.decimals()}f}".rstrip("0").rstrip(".")
         return "0" if text in ("", "-0") else text
+
+    def validate(self, text: str, position: int):
+        return super().validate(text.replace(",", "."), position)
+
+    def show_number(self, value) -> None:
+        """Show a setting; one that does not fit is not cut silently."""
+        value = float(value)
+        if not self.minimum() <= value <= self.maximum():
+            raise ValueError(f"the number {value:g} is too large for this window.")
+        self.setValue(value)
 
     def wheelEvent(self, event) -> None:
         event.ignore()  # no value changes by scrolling over it
@@ -108,6 +121,7 @@ class ArtificialPage(QtWidgets.QWidget):
 
         self._build_widgets()
         configure_device_log(self.log_plainTextEdit)
+        self.log_plainTextEdit.setMinimumHeight(70)  # the window fits a small screen
         for menu in (self.ocx_nested_menu, self.ocy_nested_menu):
             menu.set_choices(deepcopy(channel_choices))
         self._refresh_readback_choices()
@@ -167,7 +181,6 @@ class ArtificialPage(QtWidgets.QWidget):
         left.addWidget(self.message_label)
         self.log_plainTextEdit = QtWidgets.QPlainTextEdit()
         self.log_plainTextEdit.setReadOnly(True)
-        self.log_plainTextEdit.setMinimumHeight(70)
         left.addWidget(self.log_plainTextEdit, 1)
 
         right = QtWidgets.QVBoxLayout()
@@ -330,8 +343,8 @@ class ArtificialPage(QtWidgets.QWidget):
             self._show_coordinates(config)
             self._show_outputs(config)
             for index, axis in enumerate("xy"):
-                self.low_boxes[index].setValue(float(limits[axis][0]))
-                self.high_boxes[index].setValue(float(limits[axis][1]))
+                self.low_boxes[index].show_number(limits[axis][0])
+                self.high_boxes[index].show_number(limits[axis][1])
         finally:
             self._loading = loading
 
@@ -342,7 +355,7 @@ class ArtificialPage(QtWidgets.QWidget):
     def _show_center(self, center) -> None:
         loading, self._loading = self._loading, True
         for box, value in zip(self.center_boxes, center):
-            box.setValue(value)
+            box.show_number(value)
         self._loading = loading
 
     def _center(self) -> tuple[float, float]:
@@ -414,11 +427,15 @@ class ArtificialPage(QtWidgets.QWidget):
     def _on_center_changed(self, center) -> None:
         """A scan or an autoposition run set the center."""
         self.plot.show_point("target", None)
+        self._update_ranges()
         if self._edited:  # keep the other edits
             self._show_center(center)
             self._on_center_edited()
-        else:
-            self._load_from_logic_config()
+            return
+        self._loading = True
+        self._show_coordinates(self.logic.to_config())
+        self._loading = False
+        self._draw(self.logic)
 
     # --- signals --------------------------------------------------------------------
 

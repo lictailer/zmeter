@@ -883,6 +883,8 @@ class Scan(QtWidgets.QWidget):
         # before the plots are captured for the PPT, JSON and Slack.
         self.flush_live_display()
         setup_runtime.release_scan_devices(id(self))
+        # The channels keep adding centers to their record: not to this scan.
+        self._artificial_record = copy.deepcopy(self._artificial_record)
         status = self._get_finish_status()
         elapsed_seconds = self._get_elapsed_seconds()
         elapsed_str = str(_dt.timedelta(seconds=elapsed_seconds)) if elapsed_seconds is not None else "unknown"

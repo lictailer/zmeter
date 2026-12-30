@@ -188,7 +188,9 @@ and choose the channel. After every run, corrected or fallback, the commanded
 point is the new (0, 0) of that channel. Acquiring a reference does not change
 it. Both must move the same two outputs; with Shift Compensation both use the
 compensated targets. A run that cannot set the center fails before it moves
-anything. The tick and the choice apply at once and are part of a saved setup.
+anything. The tick and the choice apply at once and are part of a saved setup;
+an older ZMeter refuses a setup saved with them. A new name in the Artificial
+Channel window is followed.
 
 ## Persistence, limits and lifecycle
 

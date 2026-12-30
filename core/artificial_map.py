@@ -48,7 +48,7 @@ def polar_lines(channel, region) -> MapLines:
     center = np.array(channel.center)
     corners = [math.dist(center, (x, y)) for x in region[:2] for y in region[2:]]
     nearest = math.dist(center, (np.clip(center[0], *region[:2]), np.clip(center[1], *region[2:])))
-    turn = np.linspace(0.0, 2.0 * math.pi, 361)
+    turn = np.linspace(*_visible_angles(center, region), 361)
     circle = np.column_stack((np.cos(turn), np.sin(turn)))
     angle_name = channel.movers[2]
     units = []
@@ -76,6 +76,17 @@ def polar_lines(channel, region) -> MapLines:
     for name, unit in zip(channel.movers, units):
         _add_axis(lines, name, _cut(center, unit, region))
     return lines
+
+
+def _visible_angles(center, region) -> tuple[float, float]:
+    """The directions from ``center`` in which ``region`` lies. A part of a
+    large circle needs all its points there to look round."""
+    if _inside(center, region):
+        return 0.0, 2.0 * math.pi
+    middle = math.atan2(sum(region[2:]) / 2 - center[1], sum(region[:2]) / 2 - center[0])
+    corners = [math.atan2(y - center[1], x - center[0]) for x in region[:2] for y in region[2:]]
+    turns = [(corner - middle + math.pi) % (2.0 * math.pi) - math.pi for corner in corners]
+    return middle + min(turns), middle + max(turns)
 
 
 def _steps(low: float, high: float) -> list[tuple[float, str]]:

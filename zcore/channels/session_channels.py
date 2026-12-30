@@ -203,7 +203,30 @@ class SessionChannels:
     # --- centers from autoposition --------------------------------------
     # A device that finds a position (devices/auto_position) can set the
     # center of one artificial channel after each run. Its logic has
-    # ``center_target()``: the name of that artificial channel, "" for none.
+    # ``center_target()``: the name of that artificial channel, "" for none,
+    # and ``artificial_renamed(old, new)``, which raises ``RuntimeError``
+    # during a run.
+
+    def rename_artificial(self, entry_id: int, name: str) -> None:
+        """Another name in the list. The devices that set the center of this
+        entry follow, so not while a scan can start a run of them."""
+        entry = self.artificial.entry(entry_id)
+        old, devices = entry.name, self._center_devices(entry.channel)
+        if devices:
+            self.require_idle()
+        self.artificial.rename(entry_id, name)
+        logics = [getattr(panel, "logic", None) for panel in self._catalog.equipment.values()]
+        told = []
+        try:
+            for logic in logics:
+                if callable(getattr(logic, "artificial_renamed", None)):
+                    logic.artificial_renamed(old, entry.name)
+                    told.append(logic)
+        except RuntimeError:
+            for logic in told:
+                logic.artificial_renamed(entry.name, old)
+            entry.name = old
+            raise
 
     def _center_devices(self, channel) -> tuple[str, ...]:
         """The devices that set the center of ``channel``."""
@@ -417,12 +440,27 @@ class SessionChannels:
     def artificial_in_scan(self, channels, written) -> tuple[list[dict], list[str]]:
         """For a scan that uses ``channels`` (full names) and sets those in
         ``written``: the record of each artificial channel for the scan file,
-        and one sentence for each output that two of them move."""
+        and one sentence for each output or center that is set twice."""
         shared = self.artificial.shared_outputs(
             self._with_dependencies(written),
             lambda output: self.service.device_channel(output) or output,
         )
+        devices = {channel.device for channel in map(self._known_channel, written) if channel is not None}
+        for entry in self.artificial.used_by(written):
+            swept = [
+                name
+                for name in entry.channel.settings_channels
+                if f"{self.artificial.provider.device}_{name}" in written
+            ]
+            for device in devices & set(entry.channel.center_devices):
+                shared += [f"{name} is set by the scan and by {device}" for name in swept]
         return self.artificial.record(self._with_dependencies(channels)), shared
+
+    def _known_channel(self, name: str):
+        try:
+            return self.service.channel_id(name)
+        except KeyError:
+            return None
 
     def _with_dependencies(self, channels) -> set[str]:
         found, waiting = set(), list(channels)

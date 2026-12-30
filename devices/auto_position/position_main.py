@@ -15,6 +15,15 @@ from .position_logic import AutoPositionLogic
 class MapNumber(QtWidgets.QDoubleSpinBox):
     """Keep the compact scan row readable without hiding stored decimal places."""
 
+    def __init__(self):
+        super().__init__()
+        # The text has a point as the decimal mark, so read it that way too,
+        # whatever the system uses.
+        self.setLocale(QtCore.QLocale.c())
+
+    def validate(self, text, position):
+        return super().validate(text.replace(",", "."), position)
+
     def textFromValue(self, value):
         return f"{value:.{self.decimals()}f}".rstrip("0").rstrip(".") or "0"
 
@@ -211,6 +220,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         self.logic.sig_busy.connect(self._set_busy)
         self.logic.finished.connect(lambda: self._set_busy(False))
         self.logic.sig_settings.connect(self.load_controls)
+        self.logic.sig_center_renamed.connect(self._show_center_target)
         self.logic.sig_reference.connect(self._reference_changed)
         self.logic.sig_map.connect(self._map_changed)
         self.logic.sig_result.connect(self._result_changed)
@@ -377,6 +387,15 @@ class AutoPositionMain(QtWidgets.QWidget):
             self.logic.set_center_target(self.update_center.isChecked(), self.center_combo.currentData() or "")
         except RuntimeError as exc:
             self._error(str(exc))
+            self._show_center_target()  # as the runs use it
+        self._show_center_problem()
+
+    def _show_center_target(self, settings=None):
+        settings = settings or self.logic.settings
+        self._offer_centers(settings.center_channel)
+        blocker = QtCore.QSignalBlocker(self.update_center)
+        self.update_center.setChecked(settings.update_center)
+        del blocker
         self._show_center_problem()
 
     def _show_center_problem(self, *_):
@@ -420,11 +439,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         for key, picker in self.pickers.items():
             picker.set_ref(getattr(settings.map, key))
         self.directory.setText(settings.directory)
-        self._offer_centers(settings.center_channel)
-        blocker = QtCore.QSignalBlocker(self.update_center)
-        self.update_center.setChecked(settings.update_center)
-        del blocker
-        self._show_center_problem()
+        self._show_center_target(settings)
         self.method.setCurrentIndex(self.method.findData(settings.registration.method))
         self.preprocessing.setCurrentIndex(self.preprocessing.findData(settings.registration.preprocessing))
         self.hann.setChecked(settings.registration.hann_window)

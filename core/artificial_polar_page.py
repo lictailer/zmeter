@@ -21,6 +21,7 @@ ROLE_HELP = {
 class ArtificialPolarPage(ArtificialPage):
     LINES = staticmethod(polar_lines)
     EQUAL_AXES = True
+    _angle_in_use = None
 
     def _build_coordinates(self, grid: QtWidgets.QGridLayout) -> None:
         self.name_edits = {role: QtWidgets.QLineEdit() for role in ROLES}
@@ -51,13 +52,16 @@ class ArtificialPolarPage(ArtificialPage):
     def _show_coordinates(self, config: dict) -> None:
         center, names = config.get("center") or {}, config.get("channels") or {}
         self._show_center([float(center.get(axis) or 0.0) for axis in "xy"])
-        self.angle_box.setValue(float(config.get("angle") or 0.0))
+        self.angle_box.show_number(config.get("angle") or 0.0)
         for role, edit in self.name_edits.items():
             edit.setText(str(names.get(role) or role))
 
     def _update_ranges(self) -> None:
-        # Set moves all three, so it starts from the angle in use.
-        self.new_boxes[2].setValue(self.logic.angle)
+        # Set moves all three, so it starts from the angle in use. Another
+        # center keeps an angle that was typed.
+        if self.logic.angle != self._angle_in_use:
+            self._angle_in_use = self.logic.angle
+            self.new_boxes[2].setValue(self.logic.angle)
         self.range_labels[2].setText("degrees")
         for shown, box, role in zip(self.name_labels, self.new_boxes, ROLES):
             shown.setToolTip(ROLE_HELP[role])
