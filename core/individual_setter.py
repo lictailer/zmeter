@@ -331,7 +331,13 @@ class IndividualSetter(QtWidgets.QWidget):
         self.explicit_setting.set_info(self.info["explicit_setting"])
         self.when_explicit_cb_state_changed(self.info['explicit'])
         self.linear_setting.set_info(self.info["linear_setting"])
-        
+        self._use_linear_destinations()
+
+    def _use_linear_destinations(self):
+        """``destinations`` are the values of the sweep in use; the data file
+        names them the selected destinations."""
+        if not self.info['explicit']:
+            self.info['destinations'] = self.info['linear_setting']['destinations']
 
     def when_explicit_cb_state_changed(self, state):
         self.info['explicit'] = state
@@ -347,6 +353,7 @@ class IndividualSetter(QtWidgets.QWidget):
 
     def when_linear_setting_changed(self, info):
         self.info['linear_setting'] = info
+        self._use_linear_destinations()
         self.sig_self_changed.emit(self)
 
     def when_explicit_setting_changed(self, info):
