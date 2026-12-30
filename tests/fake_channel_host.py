@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from zcore.channels.in_use import RunningWork
 from zcore.runner import Runner, Source
 
 
@@ -76,12 +77,16 @@ class FakeChannelHost:
 
 class FakeConsumer:
     """``CatalogConsumer``: records its calls. ``fail`` names a step that
-    raises; ``used`` maps a full channel name to the place that uses it."""
+    raises; ``used`` maps a full channel name to the window or device that uses
+    it, ``scans`` to the scan of the list; ``works`` is the running work."""
 
     def __init__(self):
         self.calls: list[str] = []
         self.busy: tuple[str, ...] = ()
+        self.closing: tuple[str, ...] = ()
+        self.works: tuple[RunningWork, ...] = ()
         self.used: dict[str, str] = {}
+        self.scans: dict[str, str] = {}
         self.fail = ""
         self.restore_failures: list[tuple[str, Exception]] = []
         self.restored = None
@@ -92,7 +97,19 @@ class FakeConsumer:
             raise RuntimeError(f"{name} failed")
 
     def blockers(self):
-        return self.busy
+        return (*self.closing, *self.busy)
+
+    def closed(self):
+        return self.closing
+
+    def running(self):
+        return self.works
+
+    def listed(self, setters, getters, devices):
+        return tuple(place for name, place in self.scans.items() if name in setters | getters | devices)
+
+    def queued(self, channels):
+        return tuple(place for name, place in self.scans.items() if name in channels and "queue" in place)
 
     def references(self, setters, getters, devices):
         return tuple(place for name, place in self.used.items() if name in setters | getters | devices)

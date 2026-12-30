@@ -306,6 +306,7 @@ class ScanLogTests(unittest.TestCase):
             info={},
             _followed_panels=[],
             _log_info=log.append,
+            _show_waiting_catalog=lambda: None,
         )
         scan._follow_panel_changes = lambda follow: Scan._follow_panel_changes(scan, follow)
         scan._log_panel_change = lambda *args: Scan._log_panel_change(scan, *args)

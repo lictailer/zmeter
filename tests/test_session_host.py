@@ -386,8 +386,8 @@ class ManagerRulesTests(HostTestCase):
         with mock.patch.object(self.manager, "_manager_idle_blockers_locked", return_value=("scan running",)):
             with self.assertRaises(DeviceMutationBusyError):
                 self.manager.build_device(self.config("b"))
-            with self.assertRaises(DeviceMutationBusyError):
-                self.manager.set_scan_filters("a", (), None)
+            self.manager.set_scan_filters("a", (), None)  # the Session decides
+        self.manager.set_scan_filters("a", None, None)
         generation = self.manager.snapshot().records[0].generation
         self.manager.build_device(self.config("b"))
         self.assertEqual([r.device_id for r in self.manager.snapshot().records], ["a", "b"])

@@ -25,7 +25,8 @@ from core.scan_logic import ScanLogic
 from devices.auto_position.position_engine import MapSettings, PositionSettings
 from devices.auto_position.position_logic import AutoPositionLogic
 from devices.auto_position.position_main import AutoPositionMain
-from tests.fake_channel_host import FakeChannelHost, FakeDevice
+from zcore.channels.in_use import RunningWork
+from tests.fake_channel_host import FakeChannelHost, FakeConsumer, FakeDevice
 from tests.gate_devices import GateLab
 from tests.test_artificial_channel_set import level
 from zcore.channels.results import WriteSource
@@ -420,11 +421,12 @@ class RealAutoPositionTests(CenterCase):
     def test_no_rename_of_the_target_during_a_scan_or_a_run(self):
         self.logic.set_center_target(True, POLAR)
         linear, polar = (entry.entry_id for entry in self.set.entries)
-        self.host.busy = ("a scan is running",)
-        with self.assertRaises(RuntimeError):
+        self.channels.consumer = FakeConsumer()
+        self.channels.consumer.works = (RunningWork("the running scan 'a'", frozenset({"ap_position"})),)
+        with self.assertRaisesRegex(RuntimeError, "The running scan 'a' uses .*, which sets the center of"):
             self.channels.rename_artificial(polar, "Top")
         self.channels.rename_artificial(linear, "Gates")  # no device uses it
-        self.host.busy = ()
+        self.channels.consumer = None
         with self.logic._operation_lock, self.assertRaises(RuntimeError):
             self.channels.rename_artificial(polar, "Top")
         self.assertEqual([entry.name for entry in self.set.entries], ["Gates", POLAR])

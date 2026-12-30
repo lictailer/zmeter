@@ -201,6 +201,7 @@ class MainWindowShutdownTests(unittest.TestCase):
             raise RuntimeError("injected stop failure")
 
         with (
+            mock.patch.object(scan, "_require_resolved_channels"),
             mock.patch.object(scan, "_focus_plot_tab_1_for_scan_start"),
             mock.patch.object(scan, "_start_new_scan_log_session"),
             mock.patch.object(

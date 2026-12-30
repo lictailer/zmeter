@@ -3,13 +3,14 @@ channels on the left, the page of the selected one on the right.
 
 The list itself is ``SessionChannels.artificial``
 (``zcore/channels/artificial_set.py``). Every change of it goes through
-``SessionChannels.change_artificial``, so a channel that a scan still uses
-cannot disappear, or through ``rename_artificial``.
+``SessionChannels.change_artificial``, which refuses it for an entry that the
+running scan uses, or through ``rename_artificial``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 from PyQt6 import QtCore, QtWidgets
 
@@ -23,12 +24,11 @@ ENTRY_ROLE = QtCore.Qt.ItemDataRole.UserRole
 
 
 class ArtificialChannelsWindow(QtWidgets.QWidget):
-    def __init__(self, channels, *, is_busy: Callable[[], bool] | None = None, parent=None):
+    def __init__(self, channels, *, parent=None):
         super().__init__(parent)
         self.setWindowFlag(QtCore.Qt.WindowType.Window, True)
         self.setWindowTitle("artificial channel")
         self._channels = channels
-        self._is_busy = is_busy or (lambda: False)
         self._setters = channels.control_channels()
         self._getters = channels.readout_channels()
         self._history = channels.catalog.history_channels
@@ -136,8 +136,8 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             self._setters,
             getter_equipment_info=self._getters,
             history_channels=self._history,
-            is_busy=self._is_busy,
-            change=self._channels.change_artificial,
+            is_busy=lambda: bool(self._channels.artificial_user(entry.entry_id)),
+            change=partial(self._channels.change_artificial, entry_id=entry.entry_id),
         )
         page.logic.setParent(page)
         page.sig_configured.connect(self._show_entries)
@@ -145,10 +145,10 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
 
     # --- the buttons ------------------------------------------------------
 
-    def _change(self, mutate: Callable) -> bool:
+    def _change(self, mutate: Callable, entry_id: int | None = None) -> bool:
         """Change the list; False, with the reason shown, when it is refused."""
         try:
-            entry = self._channels.change_artificial(mutate)
+            entry = self._channels.change_artificial(mutate, entry_id)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Artificial channel", str(exc))
             self._show_entries()
@@ -184,7 +184,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             "A saved config file is not deleted.",
         )
         if answer == QtWidgets.QMessageBox.StandardButton.Yes:
-            self._change(lambda: self._list.remove(entry.entry_id))
+            self._change(lambda: self._list.remove(entry.entry_id), entry.entry_id)
 
     # --- the channel list of the session (``core/catalog_view.py``) --------
 

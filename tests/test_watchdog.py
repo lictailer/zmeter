@@ -420,7 +420,12 @@ class ScanHookTests(unittest.TestCase):
         from core.scan import Scan
 
         logic = object()
-        scan = SimpleNamespace(logic=logic, info={"name": "gate sweep"}, _follow_panel_changes=mock.Mock())
+        scan = SimpleNamespace(
+            logic=logic,
+            info={"name": "gate sweep"},
+            _follow_panel_changes=mock.Mock(),
+            _show_waiting_catalog=mock.Mock(),
+        )
         for state in ("preparing", "running", "finalizing"):
             Scan._set_scan_state(scan, state)
         Scan._set_scan_state(scan, "idle")
@@ -433,6 +438,7 @@ class ScanHookTests(unittest.TestCase):
             ],
         )
         self.dog.scan_ended.assert_called_once_with(id(logic))
+        scan._show_waiting_catalog.assert_called_once_with()
 
     def test_every_finished_point_is_reported_under_the_same_key(self):
         from PyQt6 import QtWidgets

@@ -46,12 +46,20 @@ Each block has:
    alignment.
 5. **Active** (enabled once a fit exists) and **Delete**.
 
-An active block is read-only; deactivate it to edit. The whole window is
-locked while a scan, queue item or catalog change runs. Activation,
-deactivation, deleting an active mapping and loading a set republish the
-scan catalog through the same path as Artificial Channel 2D, so they are
-refused while scan work runs or while a queued item still uses a
-`compensated_*` channel that would disappear.
+While a scan or a queue item runs, only the mappings it uses are read-only:
+those behind the `compensated_*` channels in its settings. The block names the
+scan. Every other mapping can be edited, fitted, activated, deactivated or
+deleted meanwhile.
+
+An active mapping keeps its four channels; switch **Active** off to change
+them. A new CSV on an active mapping is fitted at once with the model and
+options shown, and table and fit replace the old ones in one step. A new
+**Fit** does the same. When the fit fails, the old one stays in use. Nothing
+moves by itself: the next write uses the new correction.
+
+Deactivating or deleting a mapping that a scan in the list uses is allowed.
+One line names that scan, and it cannot start until the `compensated_*`
+channel exists again or another channel is chosen.
 
 Activation is refused when: there is no fit; a channel is not chosen or not
 in the catalog; a channel is itself a `compensated_*` channel; source set

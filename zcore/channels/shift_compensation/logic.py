@@ -119,9 +119,10 @@ class Mapping:
     def correction(self, x_from: float, x_to: float) -> float:
         """Target shift caused by moving the source from x_from to x_to."""
 
-        if self.fit is None:
+        fit = self.fit  # both values from one fit, also when it is replaced now
+        if fit is None:
             raise ShiftCompensationError(f"{self.display_name}: not fitted")
-        return float(self.fit.evaluate(float(x_to)) - self.fit.evaluate(float(x_from)))
+        return float(fit.evaluate(float(x_to)) - fit.evaluate(float(x_from)))
 
     def to_dict(self) -> dict:
         return {
@@ -215,6 +216,22 @@ class ShiftCompensationLogic:
         self.events.publish(MappingsChanged())
 
     # ------------------------------------------------------------ state
+    @property
+    def lock(self) -> threading.RLock:
+        """Held for a change of several steps, so a write sees it as one."""
+        return self._lock
+
+    def effect_on(self, channels: Iterable[str]) -> dict[str, list]:
+        """What the active mappings make of the compensated channels among the
+        full names ``channels``; equal results mean the same writes."""
+        return {
+            channel: sorted(
+                repr((m.channels, m.fit.to_dict(), m.reference_value())) for m in self._mappings_of(channel)
+            )
+            for channel in channels
+            if channel.startswith(tuple(f"{group}_" for group in GROUPS))
+        }
+
     def mappings(self) -> list[Mapping]:
         with self._lock:
             return list(self._mappings)
@@ -254,15 +271,13 @@ class ShiftCompensationLogic:
             self._mappings = list(mappings)
         self._changed()
 
-    def _editable(self, mapping_id: str) -> Mapping:
-        mapping = self.get(mapping_id)
-        if mapping.active:
-            raise ShiftCompensationError(
-                f"{mapping.display_name} is active; deactivate it before editing"
-            )
-        return mapping
+    # What an active mapping keeps: other channels are another mapping, and a
+    # model or option counts from the next fit on.
+    _INACTIVE_ONLY = frozenset({"source_set", "source_read", "target_set", "target_read", "model", "options"})
 
     def update_mapping(self, mapping_id: str, **values) -> Mapping:
+        """Change settings of a mapping. An active one keeps its channels, and
+        its model and options change with ``fit``."""
         allowed = {
             "name",
             "source_set",
@@ -277,7 +292,11 @@ class ShiftCompensationLogic:
         if unknown:
             raise TypeError(f"cannot update {sorted(unknown)}")
         with self._lock:
-            mapping = self._editable(mapping_id)
+            mapping = self.get(mapping_id)
+            if mapping.active and self._INACTIVE_ONLY & set(values):
+                raise ShiftCompensationError(
+                    f"{mapping.display_name} is active: switch Active off to change its channels"
+                )
             for key, value in values.items():
                 if key == "options":
                     merged = dict(mapping.options)
@@ -288,38 +307,47 @@ class ShiftCompensationLogic:
         self._changed()
         return mapping
 
-    def set_points(self, mapping_id: str, source_values, shift_values, csv_name="") -> Mapping:
+    def set_points(
+        self, mapping_id: str, source_values, shift_values, csv_name="", *, model=None, options=None
+    ) -> Mapping:
+        """Give a mapping another table. An active one is fitted at once, with
+        ``model`` and ``options`` if given, and its table and fit are replaced
+        in one step; when the fit fails it keeps the old ones."""
         source_values = [float(v) for v in source_values]
         shift_values = [float(v) for v in shift_values]
         if len(source_values) != len(shift_values) or len(source_values) < 2:
             raise ValueError("a mapping needs at least two (source, shift) points")
         with self._lock:
-            mapping = self._editable(mapping_id)
+            mapping = self.get(mapping_id)
+            fit = None
+            if mapping.active:
+                model, options = self._fit_settings(mapping, model, options)
+                fit = fit_mapping(source_values, shift_values, model, options)
+                mapping.model, mapping.options = model, options
             mapping.source_values = source_values
             mapping.shift_values = shift_values
             mapping.csv_name = str(csv_name)
-            mapping.fit = None
+            mapping.fit = fit
             mapping.note = ""
         self._changed()
         return mapping
 
+    @staticmethod
+    def _fit_settings(mapping: Mapping, model, options) -> tuple[str, dict]:
+        return model or mapping.model, {**mapping.options, **(options or {})}
+
     def fit(self, mapping_id: str, model: str | None = None, options=None) -> FitResult:
+        """Fit the table again. When it fails, an active mapping keeps its
+        fit."""
         with self._lock:
-            mapping = self._editable(mapping_id)
-            if model is not None:
-                mapping.model = model
-            if options is not None:
-                merged = dict(mapping.options)
-                merged.update(options)
-                mapping.options = merged
+            mapping = self.get(mapping_id)
+            model, options = self._fit_settings(mapping, model, options)
+            if not mapping.active:
+                mapping.model, mapping.options = model, options
             if len(mapping.source_values) < 2:
                 raise MappingFitError("load a CSV before fitting")
-            result = fit_mapping(
-                mapping.source_values,
-                mapping.shift_values,
-                mapping.model,
-                mapping.options,
-            )
+            result = fit_mapping(mapping.source_values, mapping.shift_values, model, options)
+            mapping.model, mapping.options = model, options
             mapping.fit = result
             mapping.note = ""
         self._changed()

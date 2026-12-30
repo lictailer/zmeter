@@ -3,6 +3,7 @@ mock_device, and sim_device in ``SimDeviceShiftCompensationMainWindowTests``."""
 
 from __future__ import annotations
 
+import copy
 import os
 import tempfile
 import types
@@ -15,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import QtWidgets
 
+from zcore.channels.in_use import RunningWork
 from zcore.channels.catalog import DeviceCatalogBusyError
 from core.device_management import DeviceSnapshot
 from core.scan import Scan
@@ -147,12 +149,27 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertIn("not available", current.note)
         self.assertNotIn("compensated_target", self.window.setter_equipment_info)
 
-    def test_busy_reason_names_the_blocker(self):
-        self.assertEqual(self.window._shift_compensation_busy_reason(), "")
-        with mock.patch.object(
-            self.window.channels.host, "blockers", return_value=("queue thread",)
-        ):
-            self.assertEqual(self.window._shift_compensation_busy_reason(), "queue thread")
+    def test_a_running_scan_locks_only_the_mapping_it_uses(self):
+        used, other = self._fitted_mapping(), self._fitted_mapping()
+        self._activate(used)
+        channels = self.window.channels
+        work = RunningWork("the running scan 'map'", written=frozenset({f"compensated_target_{self.target}"}))
+        with mock.patch.object(channels.consumer, "running", return_value=(work,)):
+            self.assertEqual(channels.compensation_users(), {used.mapping_id: "the running scan 'map'"})
+            for change in (
+                lambda: self.logic.deactivate(used.mapping_id),
+                lambda: self.logic.fit(used.mapping_id, model="polynomial", options={"order": 2}),
+                lambda: self.logic.load_mappings([]),
+            ):
+                before = copy.deepcopy(self.logic.get(used.mapping_id))
+                with self.assertRaisesRegex(DeviceCatalogBusyError, "The running scan 'map' uses the mapping"):
+                    channels.change_compensation(change)
+                self.assertEqual(self.logic.get(used.mapping_id), before)
+            # Another name, and the other mapping, are free.
+            channels.change_compensation(lambda: self.logic.update_mapping(used.mapping_id, name="top"))
+            channels.change_compensation(lambda: self.logic.remove_mapping(other.mapping_id))
+        channels.change_compensation(lambda: self.logic.deactivate(used.mapping_id))
+        self.assertNotIn("compensated_target", self.window.setter_equipment_info)
 
     def test_write_and_read_are_recorded(self):
         record = self.window.channels.record
@@ -179,7 +196,8 @@ class ShiftCompensationMainWindowTests(unittest.TestCase):
         self.assertNotIn("default", labels)
         block = window.block(mapping.mapping_id)
         self.assertTrue(block.active_check.isChecked())
-        self.assertFalse(block.fit_button.isEnabled())
+        self.assertFalse(block.source_set_menu.isEnabled())
+        self.assertTrue(block.fit_button.isEnabled())
         window.close()
 
     def test_scan_record_and_participating_devices(self):

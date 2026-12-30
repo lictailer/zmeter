@@ -9,14 +9,21 @@ The catalog is one immutable snapshot (``catalog.py``). It is replaced as a
 whole when the artificial channel names, a Shift Compensation mapping, the
 "Use in scans" ticks or the device list change. A replacement
 
-1. is refused while a scan, the queue, a shutdown or another replacement runs
-   (``DeviceCatalogBusyError``),
+1. is refused during a shutdown or another replacement
+   (``DeviceCatalogBusyError``); a running scan or queue does not refuse it,
 2. is built completely before anything changes,
-3. is refused when a queued scan or an open window still names a channel that
-   would disappear (``DeviceCatalogReferenceError``),
+3. is refused when the running scan, an artificial channel or a device such as
+   autofocus uses a channel that would disappear
+   (``DeviceCatalogReferenceError``). Scans in the list may name it: they show
+   it as unresolved, cannot start, and one line names them,
 4. is installed together with the windows that list channels (``consumer``);
    when one of them fails, everything goes back to the previous catalog,
 5. is announced with ``CatalogChanged`` on ``bus``.
+
+What the running scan or queue item uses (``running``) keeps its settings: its
+artificial channels with their outputs, the mappings behind its compensated
+channels, and the scan ranges of the channels it writes
+(``ChannelInUseError``). Everything else can be changed meanwhile.
 
 What it needs from the devices comes through a ``ChannelHost``
 (``core/device_management/channel_host.py``). Qt-free. The catalog is replaced
@@ -34,10 +41,11 @@ from zcore.events import EventBus
 from zcore.safety import AuditLog, SafetyGate
 
 from .artificial import ARTIFICIAL_DEVICE, ArtificialChannelPair
-from .artificial_set import ArtificialChannels
+from .artificial_set import ArtificialChannels, ArtificialEntry
 from .polar import PolarChannel
 from .catalog import (
     CatalogChanged,
+    ChannelInUseError,
     DeviceCatalogBusyError,
     DeviceCatalogReferenceError,
     DeviceCatalogRollbackError,
@@ -45,6 +53,7 @@ from .catalog import (
     full_channels,
 )
 from .ids import ChannelId, UnknownChannelError
+from .in_use import RunningWork, resolve
 from .providers import HISTORY, LegacyProvider, RunnerProvider
 from .results import WriteSource
 from .service import ChannelService
@@ -89,10 +98,24 @@ class CatalogConsumer(Protocol):
     part in a replacement, so a failing window undoes it."""
 
     def blockers(self) -> tuple[str, ...]:
-        """Why the catalog cannot be replaced now (a scan, the queue)."""
+        """Why no device can be added now (a scan, the queue, a shutdown)."""
+
+    def closed(self) -> tuple[str, ...]:
+        """Why the catalog cannot be replaced at all now (a shutdown)."""
+
+    def running(self) -> tuple[RunningWork, ...]:
+        """The scans and queue items that run now, with the channels in their
+        settings."""
 
     def references(self, setters: set[str], getters: set[str], devices: set[str]) -> tuple[str, ...]:
-        """Where these channels and devices are still used."""
+        """The windows and devices, not the scans, that still use these
+        channels and devices."""
+
+    def queued(self, channels: set[str]) -> tuple[str, ...]:
+        """The scans in the queue that use these channels."""
+
+    def listed(self, setters: set[str], getters: set[str], devices: set[str]) -> tuple[str, ...]:
+        """The scans and manual sets in the scan list that name them."""
 
     def prepare(self, staged: DeviceCatalogSnapshot) -> object:
         """Get ready to show ``staged``; returns a plan. Undoes its own work
@@ -209,10 +232,12 @@ class SessionChannels:
     def rename_artificial(self, entry_id: int, name: str) -> None:
         """Another name in the list. The devices that set the center of this
         entry follow, so not while a scan can start a run of them."""
+        self.require_open()
         entry = self.artificial.entry(entry_id)
-        old, devices = entry.name, self._center_devices(entry.channel)
-        if devices:
-            self.require_idle()
+        old, devices = entry.name, set(self._center_devices(entry.channel))
+        for work in self.running() if devices else ():
+            for device in devices & set(map(self.device_of, work.channels)):
+                raise ChannelInUseError(work.name, f"{device}, which sets the center of '{old}'")
         self.artificial.rename(entry_id, name)
         logics = [getattr(panel, "logic", None) for panel in self._catalog.equipment.values()]
         told = []
@@ -350,21 +375,89 @@ class SessionChannels:
     # --- replacing the catalog ------------------------------------------
 
     def blockers(self) -> tuple[str, ...]:
-        """Why the catalog cannot be replaced now; empty when it can."""
+        """Why no device can be added now; empty when one can."""
         if self._replacing:
             return ("catalog replacement in progress",)
         moving = ("an artificial channel is moving",) if self.artificial.moving else ()
         found = [*moving, *self.host.blockers(), *(() if self.consumer is None else self.consumer.blockers())]
         return tuple(dict.fromkeys(found))
 
-    def require_idle(self) -> None:
+    def closed(self) -> tuple[str, ...]:
+        """Why nothing here can change now; empty when it can."""
+        if self._replacing:
+            return ("the channel list is changing",)
+        return (*self.host.blockers(), *(() if self.consumer is None else self.consumer.closed()))
+
+    def require_open(self) -> None:
         if threading.get_ident() != self._owner_thread:
             raise RuntimeError(
                 "device catalog snapshots must be prepared and applied on the UI thread"
             )
-        blockers = self.blockers()
-        if blockers:
-            raise DeviceCatalogBusyError(blockers)
+        closed = self.closed()
+        if closed:
+            raise DeviceCatalogBusyError(closed)
+
+    # --- what the running work uses ---------------------------------------
+
+    def running(self) -> tuple[RunningWork, ...]:
+        """The running scans, queue items and moves of the artificial channel
+        window, each with every channel it reaches."""
+        works = [] if self.consumer is None else list(self.consumer.running())
+        works.extend(
+            RunningWork(f"Set of '{entry.name}'", written=frozenset(self._artificial_names(entry)))
+            for entry in self.artificial.entries
+            if entry.channel.moving
+        )
+        catalog = self._catalog
+        return tuple(
+            resolve(
+                work,
+                depends_on=self.service.depends_on,
+                device_of=self.device_of,
+                equipment=catalog.equipment,
+                setters=full_channels(catalog.setter_channels),
+                getters=full_channels(catalog.getter_channels),
+            )
+            for work in works
+        )
+
+    def _artificial_names(self, entry: ArtificialEntry) -> list[str]:
+        return [f"{ARTIFICIAL_DEVICE}_{name}" for name in entry.channel.artificial_channels]
+
+    def artificial_user(self, entry_id: int, running: tuple[RunningWork, ...] | None = None) -> str:
+        """The running work that uses this artificial channel or one of its
+        outputs, "" when none does."""
+        running = self.running() if running is None else running
+        entry = self.artificial.entry(entry_id)
+        outputs = entry.channel.original_channels
+        names = {*self._artificial_names(entry), *outputs, *map(self.service.device_channel, outputs)}
+        return next((work.name for work in running if names & work.channels), "")
+
+    def compensation_users(self) -> dict[str, str]:
+        """``{mapping id: running work}`` of the active mappings in use."""
+        running = self.running()
+        users = {}
+        for mapping in self.compensation.mappings():
+            names = {f"{SOURCE_GROUP}_{mapping.source_set}", f"{TARGET_GROUP}_{mapping.target_set}"}
+            for work in running if mapping.active else ():
+                if names & work.channels:
+                    users.setdefault(mapping.mapping_id, work.name)
+        return users
+
+    def device_users(self, device: str) -> tuple[dict[str, str], dict[str, str]]:
+        """``({control channel: running work}, {readout channel: ...})`` of the
+        channels of ``device`` that the running work writes and reads."""
+        catalog = self._catalog
+        found = ({}, {})
+        for work in self.running():
+            for users, names, channels in (
+                (found[0], catalog.setter_channels.get(device, ()), work.written),
+                (found[1], catalog.getter_channels.get(device, ()), work.read),
+            ):
+                for name in names:
+                    if f"{device}_{name}" in channels:
+                        users.setdefault(name, work.name)
+        return found
 
     def refresh(self) -> DeviceCatalogSnapshot:
         """Rebuild the catalog from the current devices and virtual channels."""
@@ -373,11 +466,11 @@ class SessionChannels:
     def replace_devices(self, devices) -> DeviceCatalogSnapshot:
         """Replace the catalog by the one of ``devices`` (see the module
         docstring). Raises and changes nothing when it is refused or fails."""
-        self.require_idle()
+        self.require_open()
         self._replacing = True
         try:
             staged = self._build(devices)
-            self._check_references(staged)
+            unresolved = self._check_references(staged)
             consumer = self.consumer
             plan = None if consumer is None else consumer.prepare(staged)
             previous, previous_devices = self._catalog, self._devices
@@ -405,36 +498,80 @@ class SessionChannels:
                     self._log("ERROR", f"Cleaning up after a channel list change failed: {type(error).__name__}: {error}")
         finally:
             self._replacing = False
+        if unresolved:
+            self._log("WARNING", unresolved)
         self.bus.publish(CatalogChanged(staged))
         return staged
 
-    def change_artificial(self, mutate: Callable[[], Any]) -> Any:
+    def change_artificial(self, mutate: Callable[[], Any], entry_id: int | None = None) -> Any:
         """Run ``mutate()`` on the artificial channels (a new entry, another
         configuration) and replace the catalog. When it is refused or fails
-        everything goes back."""
-        self.require_idle()
-        previous = self.artificial.capture_state()
+        everything goes back. ``entry_id`` is the entry that ``mutate`` gives
+        another configuration or removes; it is refused while the running work
+        uses that entry, or one of its outputs before or after the change."""
+        self.require_open()
+        if entry_id is not None:
+            self._refuse_artificial_in_use(entry_id)
+        running = self.running()
+        in_use = {
+            entry.entry_id for entry in self.artificial.entries if self.artificial_user(entry.entry_id, running)
+        }
+        previous = self.artificial.capture_state(moving=in_use)
         try:
             result = mutate()
+            if any(entry.entry_id == entry_id for entry in self.artificial.entries):
+                self._refuse_artificial_in_use(entry_id)
             self.artificial.check_channel_names()
             self.refresh()
         except Exception:
             self.artificial.restore_state(previous)
             raise
+        kept = [entry for entry in self.artificial.entries if entry.entry_id == entry_id]
+        self._name_queued({name for entry in kept for name in self._artificial_names(entry)})
         return result
 
     def change_compensation(self, mutate: Callable[[], Any]) -> Any:
         """Run ``mutate()`` on the Shift Compensation mappings and replace the
-        catalog. When it is refused or fails the mappings go back."""
-        self.require_idle()
-        previous = self.compensation.capture_state()
+        catalog. When it is refused or fails the mappings go back. A change of
+        what the running work's compensated channels do is refused."""
+        self.require_open()
+        users = self.compensation_users()
+        used = {channel for work in self.running() for channel in work.channels}
+        with self.compensation.lock:  # a scan writes with the old or the new mappings
+            previous = self.compensation.capture_state()
+            before = self.compensation.effect_on(used)
+            everything = {
+                f"{group}_{channel}"
+                for group, channels in zip((SOURCE_GROUP, TARGET_GROUP), self.compensation.published_channels())
+                for channel in channels
+            }
+            effects = {channel: self.compensation.effect_on({channel}) for channel in everything}
+            try:
+                result = mutate()
+                if self.compensation.effect_on(used) != before:
+                    names = [m.display_name for m in previous if m.mapping_id in users]
+                    raise ChannelInUseError(
+                        next(iter(users.values()), "The running work"),
+                        f"the mapping {' and '.join(names)}" if names else "these channels",
+                    )
+            except Exception:
+                self.compensation.restore_state(previous)
+                raise
         try:
-            result = mutate()
             self.refresh()
         except Exception:
             self.compensation.restore_state(previous)
             raise
+        self._name_queued({c for c, effect in effects.items() if self.compensation.effect_on({c}) != effect})
         return result
+
+    def _name_queued(self, changed: set[str]) -> None:
+        """One line when scans in the queue use channels that work differently
+        now. A channel that is gone has its own line (``_check_references``)."""
+        changed &= set(full_channels(self._catalog.setter_channels))
+        queued = self.consumer.queued(changed) if changed and self.consumer is not None else ()
+        if queued:
+            self._log("INFO", f"{', '.join(sorted(changed))} changed. Used by {', '.join(queued)}: new settings apply.")
 
     def artificial_in_scan(self, channels, written) -> tuple[list[dict], list[str]]:
         """For a scan that uses ``channels`` (full names) and sets those in
@@ -493,16 +630,36 @@ class SessionChannels:
     def _guarded_call(self, device: str, call: Callable) -> Any:
         return self.host.bind(device, _generations(self._devices).get(device), call)()
 
-    def _check_references(self, staged: DeviceCatalogSnapshot) -> None:
+    def _refuse_artificial_in_use(self, entry_id: int) -> None:
+        user = self.artificial_user(entry_id)
+        if user:
+            raise ChannelInUseError(user, f"'{self.artificial.entry(entry_id).name}' or one of its outputs")
+
+    def _check_references(self, staged: DeviceCatalogSnapshot) -> str:
+        """Refuse ``staged`` when a channel that would disappear is in use. The
+        line that names the scans in the list that use such a channel."""
         current = self._catalog
         setters = full_channels(current.setter_channels) - full_channels(staged.setter_channels)
         getters = full_channels(current.getter_channels) - full_channels(staged.getter_channels)
         devices = set(current.equipment) - set(staged.equipment)
-        if self.consumer is None or not (setters or getters or devices):
-            return
-        references = tuple(dict.fromkeys(self.consumer.references(setters, getters, devices)))
+        if not (setters or getters or devices):
+            return ""
+        references = [
+            f"{work.name}: {channel}"
+            for work in self.running()
+            for channel in sorted((work.written & setters) | (work.read & getters))
+        ]
+        if self.consumer is not None:
+            references.extend(self.consumer.references(setters, getters, devices))
         if references:
-            raise DeviceCatalogReferenceError(setters, getters, references, devices)
+            raise DeviceCatalogReferenceError(setters, getters, tuple(dict.fromkeys(references)), devices)
+        listed = () if self.consumer is None else self.consumer.listed(setters, getters, devices)
+        if not listed:
+            return ""
+        return (
+            f"No longer available: {', '.join(sorted(setters | getters))}. Used by {', '.join(listed)}, "
+            "which cannot start until the channel exists again or another one is chosen."
+        )
 
     def _install(self, catalog: DeviceCatalogSnapshot, devices) -> None:
         self._catalog = catalog

@@ -565,9 +565,9 @@ class DeviceManager(QtCore.QObject):
     #
     # The Session (zcore/session.py) drives these through
     # core/device_management/session_host.py. After freeze() (Enter ZMeter)
-    # build_device and set_scan_filters need an idle manager, and
-    # terminate_device only undoes a build; connect_device and
-    # disconnect_device stay allowed.
+    # build_device needs an idle manager, and terminate_device only undoes a
+    # build; set_scan_filters, connect_device and disconnect_device stay
+    # allowed.
 
     def build_device(
         self,
@@ -777,12 +777,11 @@ class DeviceManager(QtCore.QObject):
     ) -> None:
         """Change one device's scan channel filters (the "Use in scans"
         ticks) without rebuilding it. The caller replaces the channel catalog
-        afterwards."""
+        afterwards, which refuses to drop a channel the running scan uses."""
 
         self._require_owner_thread("set_scan_filters")
         with self._lock:
             self._require_list_editable_locked("set_scan_filters")
-            self._require_idle_after_freeze_locked()
             record = self._records.get(device_id)
             if record is None:
                 raise DeviceManagerError(f"device '{device_id}' does not exist")

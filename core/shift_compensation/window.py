@@ -2,12 +2,13 @@
 
 Each block holds the CSV, the four channels, the fit choice and options,
 the fit result, the reference value, a plot of points and fit, and the
-Active switch.  An active mapping is read-only; deactivate it to edit.
+Active switch.  An active mapping keeps its channels; a new CSV or fit
+replaces the one in use in one step.
 
-Catalog-changing actions (activate, deactivate, delete or replace active
-mappings) go through ``apply_change(mutate)``, which the main window
-refuses while a scan runs or while a queued scan still uses a compensated
-channel.
+Every change of an active mapping goes through ``apply_change(mutate)``
+(``SessionChannels.change_compensation``), which refuses it while the running
+scan uses that mapping.  Such a mapping is read-only until the scan ends;
+``users()`` names them.
 """
 
 from __future__ import annotations
@@ -228,6 +229,7 @@ class MappingBlock(QtWidgets.QGroupBox):
         self.note_label.setStyleSheet("color: #b3261e;")
         layout.addWidget(self.note_label)
 
+        self._tips = {widget: widget.toolTip() for widget in self._edit_widgets()}
         self.name_edit.editingFinished.connect(self._on_name_changed)
         self.csv_button.clicked.connect(self._on_load_csv)
         for menu, key in (
@@ -257,14 +259,19 @@ class MappingBlock(QtWidgets.QGroupBox):
     def mapping(self) -> Mapping:
         return self.logic.get(self.mapping_id)
 
-    def _edit_widgets(self):
+    def _channel_menus(self):
         return (
-            self.name_edit,
-            self.csv_button,
             self.source_set_menu,
             self.source_read_menu,
             self.target_set_menu,
             self.target_read_menu,
+        )
+
+    def _edit_widgets(self):
+        return (
+            self.name_edit,
+            self.csv_button,
+            *self._channel_menus(),
             self.cosine_radio,
             self.polynomial_radio,
             self.period_edit,
@@ -310,7 +317,9 @@ class MappingBlock(QtWidgets.QGroupBox):
     def refresh(self, mapping: Mapping) -> None:
         self._refreshing = True
         try:
-            self.setTitle(mapping.display_name + ("   [active]" if mapping.active else ""))
+            user = self._window.user_of(mapping)
+            state = f"active, used by {user}" if user else "active"
+            self.setTitle(mapping.display_name + (f"   [{state}]" if mapping.active else ""))
             if not self.name_edit.hasFocus():
                 self.name_edit.setText(mapping.name)
             if mapping.source_values:
@@ -361,13 +370,18 @@ class MappingBlock(QtWidgets.QGroupBox):
             else:
                 self.x_ref_edit.setPlaceholderText("first CSV value")
             self.active_check.setChecked(mapping.active)
-            busy = self._window.busy
+            in_use = f"Used by {user}. Wait until it ends, or stop it first." if user else ""
             for widget in self._edit_widgets():
-                widget.setEnabled(not mapping.active and not busy)
+                kept = mapping.active and widget in self._channel_menus()
+                widget.setEnabled(not user and not kept)
+                widget.setToolTip(
+                    in_use or ("Switch Active off to change the channels." if kept else self._tips[widget])
+                )
             self.active_check.setEnabled(
-                not busy and (mapping.active or mapping.fit is not None)
+                not user and (mapping.active or mapping.fit is not None)
             )
-            self.delete_button.setEnabled(not busy)
+            self.delete_button.setEnabled(not user)
+            self.delete_button.setToolTip(in_use)
             self.note_label.setText(mapping.note)
             self.note_label.setVisible(bool(mapping.note))
         finally:
@@ -376,8 +390,9 @@ class MappingBlock(QtWidgets.QGroupBox):
             self._plot_window.show_mapping(mapping)
 
     def _run(self, action: Callable, failure: str):
+        """Run a change of this mapping; an active one asks first."""
         try:
-            return action()
+            return self._window.apply_change(action) if self.mapping().active else action()
         except Exception as exc:  # noqa: BLE001 - shown to the operator
             self._window.report(f"{failure}: {exc}", error=True)
             self._window.refresh_blocks()
@@ -412,16 +427,26 @@ class MappingBlock(QtWidgets.QGroupBox):
             self._window.report(f"CSV not loaded: {exc}", error=True)
             return False
         self._window.last_folder = os.path.dirname(path)
+        active = self.mapping().active
+        options = self._read_options() if active else None
+        if active and options is None:
+            return False
         result = self._run(
             lambda: self.logic.set_points(
-                self.mapping_id, source, shift, csv_name=os.path.basename(path)
+                self.mapping_id,
+                source,
+                shift,
+                csv_name=os.path.basename(path),
+                model=self._chosen_model() if active else None,
+                options=options,
             ),
             "CSV not loaded",
         )
         if result is not None:
-            self._window.report(
-                f"Loaded {len(source)} points from {os.path.basename(path)}."
-            )
+            message = f"Loaded {len(source)} points from {os.path.basename(path)}."
+            if active:
+                message += f" Fitted and in use: {result.fit.describe()}"
+            self._window.report(message)
         return result is not None
 
     def _on_channel_changed(self, key: str, menu: NestedMenu):
@@ -447,15 +472,18 @@ class MappingBlock(QtWidgets.QGroupBox):
     def _on_model_changed(self, _checked=None):
         if self._refreshing:
             return
-        model = MODEL_COSINE if self.cosine_radio.isChecked() else MODEL_POLYNOMIAL
+        model = self._chosen_model()
         self.cosine_options.setVisible(model == MODEL_COSINE)
         self.polynomial_options.setVisible(model == MODEL_POLYNOMIAL)
-        if model == self.mapping().model:
-            return
+        if model == self.mapping().model or self.mapping().active:
+            return  # an active mapping takes it with the next Fit or CSV
         self._run(
             lambda: self.logic.update_mapping(self.mapping_id, model=model),
             "Model not changed",
         )
+
+    def _chosen_model(self) -> str:
+        return MODEL_COSINE if self.cosine_radio.isChecked() else MODEL_POLYNOMIAL
 
     def _read_options(self) -> dict | None:
         try:
@@ -470,7 +498,7 @@ class MappingBlock(QtWidgets.QGroupBox):
         }
 
     def _on_options_changed(self, *_args):
-        if self._refreshing:
+        if self._refreshing or self.mapping().active:
             return
         options = self._read_options()
         if options is None or options == {
@@ -486,7 +514,7 @@ class MappingBlock(QtWidgets.QGroupBox):
         options = self._read_options()
         if options is None:
             return
-        model = MODEL_COSINE if self.cosine_radio.isChecked() else MODEL_POLYNOMIAL
+        model = self._chosen_model()
         result = self._run(
             lambda: self.logic.fit(self.mapping_id, model=model, options=options),
             "Fit failed",
@@ -538,10 +566,7 @@ class MappingBlock(QtWidgets.QGroupBox):
                 self._window.report(f"{self.mapping().display_name} is active.")
         else:
             done = self._run(
-                lambda: self._window.apply_change(
-                    lambda: self.logic.deactivate(self.mapping_id)
-                ),
-                "Not deactivated",
+                lambda: self.logic.deactivate(self.mapping_id), "Not deactivated"
             )
             if done is not None:
                 self._window.report(f"{self.mapping().display_name} is inactive.")
@@ -613,17 +638,16 @@ class ShiftCompensationWindow(QtWidgets.QWidget):
         apply_change: Callable[[Callable], object],
         value_record=None,
         parent=None,
-        busy_reason: Callable[[], str] | None = None,
+        users: Callable[[], dict[str, str]] | None = None,
         default_folder: Callable[[], str] | None = None,
     ):
         super().__init__(parent)
         self.logic = logic
         self._apply_change = apply_change
         self._value_record = value_record
-        self._busy_reason = busy_reason
+        self._read_users = users or dict
         self._default_folder = default_folder
-        self.busy = False
-        self.busy_text = ""
+        self._users: dict[str, str] = {}  # mapping id: the running scan
         self._blocks: dict[str, MappingBlock] = {}
         self._setter_choices = list(NO_CHOICES)
         self._getter_choices = list(NO_CHOICES)
@@ -636,43 +660,33 @@ class ShiftCompensationWindow(QtWidgets.QWidget):
         # the change to this window's thread.
         self._mappings_changed.connect(self.refresh_blocks)
         logic.events.subscribe(self._on_mappings_changed, MappingsChanged)
-        self._busy_timer = QtCore.QTimer(self)
-        self._busy_timer.setInterval(500)
-        self._busy_timer.timeout.connect(self.update_busy)
+        self._users_timer = QtCore.QTimer(self)
+        self._users_timer.setInterval(500)
+        self._users_timer.timeout.connect(self.update_users)
         self.refresh_blocks()
-        self.update_busy()
+        self.update_users()
 
     def _on_mappings_changed(self, _event) -> None:
         self._mappings_changed.emit()
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.update_busy()
-        self._busy_timer.start()
+        self.update_users()
+        self._users_timer.start()
 
     def hideEvent(self, event):
-        self._busy_timer.stop()
+        self._users_timer.stop()
         super().hideEvent(event)
 
-    def update_busy(self) -> None:
-        """Lock editing while a scan, queue item or catalog change runs."""
+    def update_users(self) -> None:
+        """Show which active mappings the running scan uses."""
+        users = self._read_users()
+        if users != self._users:
+            self._users = users
+            self.refresh_blocks()
 
-        reason = ""
-        if self._busy_reason is not None:
-            try:
-                reason = str(self._busy_reason() or "")
-            except Exception as exc:  # noqa: BLE001 - lock on doubt
-                reason = f"{type(exc).__name__}: {exc}"
-        busy = bool(reason)
-        if busy == self.busy and reason == self.busy_text:
-            return
-        self.busy = busy
-        self.busy_text = reason
-        for button in (self.add_button, self.load_button):
-            button.setEnabled(not busy)
-        self.busy_label.setText(f"Locked while busy: {reason}" if busy else "")
-        self.busy_label.setVisible(busy)
-        self.refresh_blocks()
+    def user_of(self, mapping: Mapping) -> str:
+        return self._users.get(mapping.mapping_id, "")
 
     def _start_folder(self) -> str:
         if self.last_folder:
@@ -712,11 +726,6 @@ class ShiftCompensationWindow(QtWidgets.QWidget):
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.published_label)
-        self.busy_label = QtWidgets.QLabel("")
-        self.busy_label.setStyleSheet("color: #8a5a00;")
-        self.busy_label.setWordWrap(True)
-        self.busy_label.hide()
-        layout.addWidget(self.busy_label)
 
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)

@@ -478,6 +478,7 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
             MainWindow.stop_equipments_for_scanning(lifecycle_target)
 
         probe_logic = SimpleNamespace(
+            channels=None,
             started=False,
             reset_flags=lambda: None,
             initialize_scan_data=lambda _info: None,

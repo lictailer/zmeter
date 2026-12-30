@@ -23,6 +23,8 @@ from core.queue_model import LiveQueueModel
 
 
 class _ProbeLogic:
+    channels = None
+
     def __init__(self, owner):
         self.owner = owner
         self.go_scan = False

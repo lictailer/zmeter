@@ -41,12 +41,12 @@ class WindowTests(unittest.TestCase):
             self.changes.append(mutate)
             return mutate()
 
-        self.busy = ""
+        self.users = {}
         self.window = ShiftCompensationWindow(
             logic=self.lab.logic,
             apply_change=apply_change,
             value_record=self.lab.channel_value_record,
-            busy_reason=lambda: self.busy,
+            users=lambda: dict(self.users),
             default_folder=lambda: self.folder.name,
         )
         self.window.refresh_channel_choices(
@@ -127,14 +127,32 @@ class WindowTests(unittest.TestCase):
         block.active_check.click()
         self.assertTrue(self.lab.logic.get(mapping.mapping_id).active)
         self.assertEqual(len(self.changes), 1)
-        for widget in (block.fit_button, block.csv_button, block.source_set_menu, block.period_edit):
-            self.assertFalse(widget.isEnabled())
+        self.assertFalse(block.source_set_menu.isEnabled())
+        self.assertIn("Switch Active off", block.source_set_menu.toolTip())
+        for widget in (block.fit_button, block.csv_button, block.period_edit):
+            self.assertTrue(widget.isEnabled())
         self.assertTrue(block.plot_button.isEnabled())
         self.assertIn("[active]", block.title())
 
         block.active_check.click()
         self.assertFalse(self.lab.logic.get(mapping.mapping_id).active)
-        self.assertTrue(block.fit_button.isEnabled())
+        self.assertTrue(block.source_set_menu.isEnabled())
+
+    def test_a_new_csv_on_an_active_mapping_is_fitted_and_in_use(self):
+        mapping, block = self._ready_block()
+        block.active_check.click()
+        path = os.path.join(self.folder.name, "again.csv")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("angle,shift\n0,0\n1,3\n2,6\n")
+        block.polynomial_radio.click()
+        block.order_spin.setValue(1)
+        changes = len(self.changes)
+        self.assertTrue(block.load_csv(path))
+        self.assertEqual(len(self.changes), changes + 1)  # one change, one refit
+        current = self.lab.logic.get(mapping.mapping_id)
+        self.assertTrue(current.active)
+        self.assertAlmostEqual(current.correction(0.0, 2.0), 6.0)
+        self.assertIn("in use", self.window.status_label.text())
 
     def test_refused_activation_is_reported_and_unchecked(self):
         mapping = self.window.add_mapping()
@@ -214,19 +232,25 @@ class WindowTests(unittest.TestCase):
         self.assertIn("Not activated", self.window.status_label.text())
         self.assertTrue(self.window.block(loaded.mapping_id).note_label.isVisibleTo(self.window))
 
-    def test_editing_is_locked_while_busy(self):
+    def test_only_the_mapping_the_running_scan_uses_is_locked(self):
         mapping, block = self._ready_block()
-        self.busy = "queue thread"
-        self.window.update_busy()
-        self.assertFalse(block.fit_button.isEnabled())
-        self.assertFalse(block.active_check.isEnabled())
-        self.assertFalse(self.window.add_button.isEnabled())
-        self.assertFalse(self.window.load_button.isEnabled())
-        self.assertIn("queue thread", self.window.busy_label.text())
-        self.busy = ""
-        self.window.update_busy()
-        self.assertTrue(block.fit_button.isEnabled())
-        self.assertTrue(block.active_check.isEnabled())
+        block.active_check.click()
+        _other, free = self._ready_block()
+        self.users = {mapping.mapping_id: "the running scan 'map'"}
+        self.window.update_users()
+        locked = (block.fit_button, block.csv_button, block.active_check, block.delete_button)
+        for widget in locked:
+            self.assertFalse(widget.isEnabled())
+        self.assertIn("used by the running scan 'map'", block.title())
+        self.assertIn("Wait until it ends", block.fit_button.toolTip())
+        for widget in (free.fit_button, free.csv_button, free.active_check, free.delete_button):
+            self.assertTrue(widget.isEnabled())
+        self.assertTrue(self.window.add_button.isEnabled())
+        self.users = {}
+        self.window.update_users()
+        for widget in locked:
+            self.assertTrue(widget.isEnabled())
+        self.assertNotIn("Wait until", block.fit_button.toolTip())
 
     def test_published_channels_are_listed(self):
         self.assertIn("none", self.window.published_label.text())

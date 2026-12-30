@@ -452,8 +452,9 @@ class Session:
         """Set one device's scan ranges and "Use in scans" ticks (the scan
         settings popup). The device is not rebuilt and stays connected.
 
-        After Enter ZMeter this needs an idle ZMeter, and a tick cannot be
-        taken away from a channel that a queued scan or a window still uses."""
+        After Enter ZMeter the scan range of a channel that the running scan
+        writes stays, and a tick cannot be taken away from a channel that the
+        running scan, an artificial channel or a device still uses."""
         with self._operation():
             item = self._item(name)
             self._require_valid(item, "given scan settings")
@@ -462,7 +463,7 @@ class Session:
             new_entry = replace(entry, scan_ranges=dict(scan_ranges), scan_channels=scan_channels)
             if new_entry == entry:
                 return item.view()
-            self._require_idle_session(f"change the scan settings of {name}")
+            self._require_ranges_free(entry, new_entry)
             if ticks_changed and item.built:
                 self.host.update_scan_channels(new_entry)
             item.entry = new_entry
@@ -518,12 +519,36 @@ class Session:
         try:
             self._channels.refresh()
         except DeviceCatalogReferenceError as exc:
-            raise SessionError(f"still used by {'; '.join(exc.references)}") from exc
+            raise SessionError(str(exc)) from exc
         self.update_scan_limits()
 
+    def in_use(self, name: str) -> tuple[Mapping[str, str], Mapping[str, str]]:
+        """``({control channel: running scan}, {readout channel: running
+        scan})`` of device ``name``: what keeps its scan range and tick now."""
+        with self._lock:
+            return ({}, {}) if self._channels is None else self._channels.device_users(name)
+
+    def closed(self) -> tuple[str, ...]:
+        """Why no scan setting can change now (a shutdown); empty when it
+        can."""
+        with self._lock:
+            return () if self._channels is None else self._channels.closed()
+
+    def _require_ranges_free(self, entry: DeviceEntry, new_entry: DeviceEntry) -> None:
+        if self._channels is None:
+            return
+        try:
+            self._channels.require_open()
+        except RuntimeError as exc:
+            raise SessionError(_text(exc)) from exc
+        users = self.in_use(entry.name)[0]
+        for channel in sorted(set(entry.scan_ranges) | set(new_entry.scan_ranges)):
+            if channel in users and entry.scan_ranges.get(channel) != new_entry.scan_ranges.get(channel):
+                raise SessionError(f"{users[channel]} writes {entry.name}_{channel}")
+
     def busy(self) -> tuple[str, ...]:
-        """Why no device can be added and no scan setting changed now (a scan
-        or the queue runs); empty when they can."""
+        """Why no device can be added now (a scan or the queue runs); empty
+        when one can."""
         with self._lock:
             return () if self._channels is None else self._channels.blockers()
 
