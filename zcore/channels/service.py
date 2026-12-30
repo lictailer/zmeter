@@ -325,7 +325,7 @@ class ChannelService:
     def has_history(self, channel: ChannelId | str) -> bool:
         """True when ZMeter keeps the last value set on ``channel``: the scan
         controls of declarative devices, and a compensated channel of one."""
-        full = self._history_channel(channel)
+        full = self.device_channel(channel)
         if full is None:
             return False
         try:
@@ -335,8 +335,8 @@ class ChannelService:
         provider = self._provider_for(device)
         return isinstance(provider, RunnerProvider) and provider.has_history(device, name)
 
-    def _history_channel(self, channel) -> str | None:
-        """The device channel behind ``channel``: itself, the channel a
+    def device_channel(self, channel: ChannelId | str) -> str | None:
+        """The device channel that a write to ``channel`` sets: itself, the channel a
         compensated channel writes, None for a channel without one."""
         full = _full(channel)
         try:
@@ -359,7 +359,7 @@ class ChannelService:
         full = _full(channel)
         if not self.has_history(channel):
             raise HistoryUnknownError(f"{full} has no History")
-        device, name = self._split(self._history_channel(channel))
+        device, name = self._split(self.device_channel(channel))
         return self._provider_for(device).history(device, name, fresh=fresh)
 
     def readback(self, output: ChannelId | str, source: str, *, fresh: bool = False):
@@ -385,7 +385,7 @@ class ChannelService:
         full = _full(channel)
         known = None
         if self.has_history(channel):
-            device, name = self._split(self._history_channel(channel))
+            device, name = self._split(self.device_channel(channel))
             known = self._provider_for(device).known_history(device, name)
         write = self.record.latest_write(full)
         return known, None if write is None else write.seq

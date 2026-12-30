@@ -2,7 +2,8 @@
 channels on the left, the page of the selected one on the right.
 
 The list itself is ``SessionChannels.artificial``
-(``zcore/channels/artificial_set.py``). Every change of it goes through
+(``zcore/channels/artificial_set.py``). Every change of it, except the name
+an entry has in the list, goes through
 ``SessionChannels.change_artificial``, so a channel that a scan still uses
 cannot disappear.
 """
