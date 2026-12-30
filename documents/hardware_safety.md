@@ -60,7 +60,7 @@ Output limits have two tiers ([ADR 003](decisions/003-v2-architecture.md), decis
 
 **Scan limit.** The scan range the operator sets for one channel of this setup: `scan_ranges` in the device config, with an empty side taken from the device limit. It never weakens the device limit, because both are checked. A scan range that reaches beyond the declared device limit is named in the log when the ranges are loaded. A missing scan range refuses nothing and is a warning permanently (decision of 2026-12-23, [ADR 003](decisions/003-v2-architecture.md) decision 4): a scan names the channels without one at its start, those behind artificial and compensated channels included, and a queue, router or window write to such a channel is named once per channel and session.
 
-A device added after Enter ZMeter gets its scan ranges before its channels can be used. Scan ranges and the "Use in scans" ticks change only while no scan and no queue runs.
+A device added after Enter ZMeter gets its scan ranges before its channels can be used. While a scan or a queue runs, the scan range of a channel that it writes cannot change, and a channel that is in use keeps its "Use in scans" tick; the other ones can change.
 
 Units and configuration:
 
