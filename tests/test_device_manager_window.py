@@ -33,6 +33,7 @@ from core.scan_logic import ScanLogic
 from tests.offline_visa import offline_runtime_services
 from tests.test_sim_device_parity import one_dimensional_scan
 from zcore.device_config import (
+    AddressChoice,
     DeviceConfig,
     DeviceEntry,
     FoundAddress,
@@ -471,6 +472,26 @@ class OrderTests(WindowTestCase):
                 self.click_row(name, column)
                 self.assertEqual(self.selected(), [row], (name, column))
         self.assertTrue(up.isEnabled())
+
+    def test_the_address_menu_opens_and_the_box_keeps_the_focus(self):
+        # Before, this crashed ZMeter: the name box and the address box took
+        # the focus from each other without end.
+        self.make_three()
+        self.window.activateWindow()
+        for row, name in enumerate(("a", "b", "c")):
+            box = self.address_box(name)
+            box.set_state(box.address, (AddressChoice("ONE", "ONE", "found"),))
+            option = QtWidgets.QStyleOptionComboBox()
+            box.initStyleOption(option)
+            arrow = box.style().subControlRect(
+                QtWidgets.QStyle.ComplexControl.CC_ComboBox, option,
+                QtWidgets.QStyle.SubControl.SC_ComboBoxArrow, box,
+            )
+            QtTest.QTest.mouseClick(box, QtCore.Qt.MouseButton.LeftButton, pos=arrow.center())
+            self.assertTrue(box.view().isVisible(), name)
+            box.hidePopup()
+            self.assertEqual(self.selected(), [row])
+            self.assertIn(self.window.focusWidget(), (box, box.lineEdit()))
 
     def test_the_selection_follows_the_device(self):
         up, down = self.make_three()
