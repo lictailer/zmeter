@@ -112,8 +112,10 @@ class AutoPositionLogic(QtCore.QThread):
                 self.check_ready()
             checkpoint(self.stop_event)
             self.result, self.reader, self.applied = None, None, False
+            # A new reference moves the outputs too, so the old point is gone.
+            self.commanded_point = None
             if kind == "position":
-                self.commanded_point, self.fallback = None, None
+                self.fallback = None
             self.last_outcome, self.last_error = "running", None
             self.last_output_directory = None
             if kind == "position":
@@ -252,7 +254,8 @@ class AutoPositionLogic(QtCore.QThread):
         return self.result if self.result is not None and self.last_outcome == "complete" else None
 
     # Getters never raise, so using them in a scan cannot stop the scan.
-    # x/y: point commanded by the last positioning run (corrected or fallback).
+    # x/y: point commanded by the last positioning run (corrected or fallback),
+    # NaN again after a new reference.
     def get_x(self): return self._nan(self.commanded_point[0] if self.commanded_point is not None else None)
     def get_y(self): return self._nan(self.commanded_point[1] if self.commanded_point is not None else None)
     # A polar artificial channel can take its center from here
@@ -262,7 +265,8 @@ class AutoPositionLogic(QtCore.QThread):
         return tuple(f"{ref.device}_{ref.channel}" for ref in (self.settings.map.x, self.settings.map.y))
 
     def center_point(self):
-        """The point the last run moved to (corrected or fallback), or None."""
+        """The point the last run moved to (corrected or fallback), or
+        None: no run yet, or none since a new reference."""
         return self.commanded_point
 
     # shift/correlation: only for an accepted match; NaN after a fallback/error.

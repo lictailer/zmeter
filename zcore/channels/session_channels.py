@@ -394,17 +394,24 @@ class SessionChannels:
             raise
         return result
 
-    def artificial_in_scan(self, channels) -> tuple[list[dict], list[str]]:
-        """For a scan that uses ``channels`` (full names): the record of each
-        artificial channel for the scan file, and one sentence for each output
-        that two of them move."""
-        used, waiting = set(), list(channels)
+    def artificial_in_scan(self, channels, written) -> tuple[list[dict], list[str]]:
+        """For a scan that uses ``channels`` (full names) and sets those in
+        ``written``: the record of each artificial channel for the scan file,
+        and one sentence for each output that two of them move."""
+        shared = self.artificial.shared_outputs(
+            self._with_dependencies(written),
+            lambda output: self.service.device_channel(output) or output,
+        )
+        return self.artificial.record(self._with_dependencies(channels)), shared
+
+    def _with_dependencies(self, channels) -> set[str]:
+        found, waiting = set(), list(channels)
         while waiting:
             channel = waiting.pop()
-            if channel not in used:
-                used.add(channel)
+            if channel not in found:
+                found.add(channel)
                 waiting.extend(self.service.depends_on(channel))
-        return self.artificial.record(used), self.artificial.shared_outputs(used)
+        return found
 
     def close(self) -> None:
         self.service.close()

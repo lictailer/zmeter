@@ -762,7 +762,7 @@ class FixedLevelTooltipTests(unittest.TestCase):
 
         expected = (
             "Locked: this level is an axis of the array getter andor_0_image. "
-            "To edit it, untick that getter with the Getters button."
+            "To edit it, untick that getter with the Getters button of the first unlocked level."
         )
         for widget in (level.master_add_one_pb, level.settle_time_spinbox, setter):
             self.assertFalse(widget.isEnabled())
