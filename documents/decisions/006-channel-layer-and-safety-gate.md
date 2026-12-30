@@ -228,6 +228,12 @@ runs, and its points stay NaN until one of its writes completes the pair. A
 scan-range or device-limit refusal of an original channel makes the point NaN
 but does not skip the lower levels, as before.
 
+Since the review of phase 2 every refused target skips the lower levels in the
+same way, also one that a scan range or a device limit refused. Before, the
+lower levels ran at the previous value and their rows and spectra were saved
+under the refused one, although the question before the start and the report at
+the end say that these points are NaN.
+
 ### 9. Safety gate (call 4, PR 16)
 
 `SafetyGate.check(spec, value, source)` in `zcore/safety.py` is the single

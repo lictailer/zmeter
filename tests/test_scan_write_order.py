@@ -337,7 +337,9 @@ class WriteOrderCases(unittest.TestCase):
 
     def test_scan_range_rejection_marks_the_point_nan(self):
         """mock_device_3 channel_A has the scan range [-1, 1]: the refused
-        points are NaN at their own level and their inner level still runs."""
+        points are NaN at their own level, and their inner level is skipped.
+        (Until the phase 2 review fixes the inner level was measured at the
+        previous value and saved under the refused one.)"""
         self.check(
             "scan_range_rejection",
             {

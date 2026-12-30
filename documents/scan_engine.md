@@ -95,7 +95,7 @@ Do not assume a vendor transport is thread-safe. If a device can also be used by
 
 ## Limits and skipped points
 
-Every write goes through the channel service (`zcore/channels/service.py`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)), whose safety gate refuses a value outside the device limit or the scan range ([hardware_safety.md](hardware_safety.md#ranges-units-and-configuration)); the artificial channel refuses a target outside its own limits. A refused write is a refused `WriteResult`: the setter is not called and the readouts of that point are `NaN`. Only the writes of the point itself count: a refused manual set before a level does not touch the level's points. The pending target of a split artificial pair is dropped at scan start and cleanup (`ChannelService.scan_boundary()`).
+Every write goes through the channel service (`zcore/channels/service.py`, [ADR 006](decisions/006-channel-layer-and-safety-gate.md)), whose safety gate refuses a value outside the device limit or the scan range ([hardware_safety.md](hardware_safety.md#ranges-units-and-configuration)); the artificial channel refuses a target outside its own limits. A refused write is a refused `WriteResult`: the setter is not called, the readouts of that point are `NaN`, and the levels below it are skipped, so their data is `NaN` too (unless a level below completes a split artificial pair). Only the writes of the point itself count: a refused manual set before a level does not touch the level's points. The pending target of a split artificial pair is dropped at scan start and cleanup (`ChannelService.scan_boundary()`).
 
 What the operator sees:
 

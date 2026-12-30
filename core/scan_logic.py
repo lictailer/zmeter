@@ -566,21 +566,19 @@ class ScanLogic(QtCore.QThread):
             if self._pause_gate() or self.received_stop:
                 return
 
-            # ADR 006 section 8: the readouts of a point are NaN when one of
-            # its writes was refused. A target the artificial channel itself
-            # refused also skips the lower levels.
+            # ADR 006 section 8: when a write of a point was refused, its
+            # readouts are NaN and the lower levels are skipped: they would
+            # be measured at the previous value.
             self._count_refused(current_level, results)
             refused_groups = [
-                self._coupled_group(result.channel) for result in results if result.refused_by_virtual
+                self._coupled_group(result.channel) for result in results if result.refused
             ]
             written = {result.channel for result in results}
             incomplete = [
                 group for group in incomplete if group in refused_groups or not group & written
             ]
             unreached = list(dict.fromkeys([*refused_groups, *incomplete]))
-            skip_current_point = bool(unreached) or any(
-                result.refused for result in results
-            )
+            skip_current_point = bool(unreached)
 
             if (not skip_current_point) and (not first_success_wait_done) and start_wait_time > 0:
                 time.sleep(start_wait_time)
@@ -712,11 +710,10 @@ class ScanLogic(QtCore.QThread):
             names, value, points = result.channel, result.value, 1
             pair = self._swept_pair(result.channel)
             if pair:
-                if result.refused_by_virtual:
-                    group = self._coupled_group(result.channel)
-                    if self._lower_level_completes(group, level_index):
-                        continue
-                    points = self._pair_points_below(pair, level_index)
+                group = self._coupled_group(result.channel)
+                if self._lower_level_completes(group, level_index):
+                    continue
+                points = self._pair_points_below(pair, level_index)
                 names, value = " and ".join(pair), f"{result.channel} = {result.value}"
             refused = self.refused_points.setdefault(
                 names, RefusedPoints(value=value, reason=result.reason)
