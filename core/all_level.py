@@ -125,7 +125,7 @@ class IndividualLevel(QtWidgets.QWidget):
             channel = self.individual_level_info.get(FIXED_AXIS_KEY, {}).get('channel', 'an array getter')
             widget.setToolTip(
                 f"Locked: this level is an axis of the array getter {channel}. "
-                "To edit it, untick that getter with the Getters button."
+                "To edit it, untick that getter with the Getters button of the first unlocked level."
             )
         elif widget in previous:
             widget.setToolTip(previous.pop(widget))
@@ -716,6 +716,8 @@ class AllLevelSetting(QtWidgets.QWidget):
         self.verticalLayout.removeWidget(w)
         w.deleteLater()
         self.all_level_info.pop(f'level{n-1}')
+        if self._popup_level == n - 1:
+            self._popup_level = None
         self._cleanup_stale_average_getters()
         self._refresh_getter_choices()
         self._refresh_record_labels()

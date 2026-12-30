@@ -93,6 +93,12 @@ class ChoiceTests(PopupCase):
         self.assertFalse(self.popup.clear_button.isEnabled())
         self.assertEqual(self.level(0).record_label.text(), "Record: (none)")
 
+    def test_the_popup_closes_with_its_level(self):
+        self.make(getters=(["daq_A"], []))
+        self.open(1)
+        self.editor.delete_level()
+        self.assertFalse(self.popup.isVisible())
+
     def test_averages_of_lower_levels(self):
         self.make(getters=(("daq_A", "lock_X"), ()))
         self.open(1)
