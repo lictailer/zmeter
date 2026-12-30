@@ -193,11 +193,15 @@ class RunnerProvider:
         def run():
             future = runner.submit(operation, Priority.SCAN)
             group.attach(index, future)
-            return future.result()
+            result = future.result()
+            if result.status is Status.TIMEOUT:
+                group.cannot_read(index)
+            return result
 
         try:
             return self._guard(device, run)
         except Exception as exc:  # the device manager refused the call
+            group.cannot_read(index)
             group.abort(f"{device}: {exc}")
             raise
 
