@@ -26,7 +26,6 @@ from .output_pair import ArtificialCenterChanged, ArtificialStateChanged, Output
 
 ROLES = ("along", "across", "angle", "center_x", "center_y")
 MOVER_ROLES = ROLES[:3]
-STEPS_PER_RANGE = 100  # small steps for outputs that do not ramp together
 
 
 class PolarChannel(OutputPairChannel):
@@ -73,6 +72,7 @@ class PolarChannel(OutputPairChannel):
             outputs,
             [tuple(limits[axis]) for axis in "xy"],
             [str(readbacks.get(axis) or "") for axis in "xy"],
+            config.get("ramp"),
         )
         self.artificial_channels = names
         self.angle = _finite(config.get("angle", 0.0), "angle")
@@ -160,21 +160,6 @@ class PolarChannel(OutputPairChannel):
             self.center[0] + along * cos - across * sin,
             self.center[1] + along * sin + across * cos,
         )
-
-    def _steps(self, target: dict[str, float], outputs: tuple[float, float]):
-        """A straight line of the outputs in steps of 1/100 of their range."""
-        start = self._present_outputs
-        count = 1
-        for name, here, there in zip(self.original_channels, start, outputs):
-            low, high = self.original_channel_limits[name]
-            if high > low:
-                count = max(count, math.ceil(abs(there - here) * STEPS_PER_RANGE / (high - low) - 1e-9))
-        steps = []
-        for index in range(1, count):
-            point = tuple(here + (there - here) * index / count for here, there in zip(start, outputs))
-            steps.append((self._from_outputs(point), point))
-        steps.append((dict(target), outputs))
-        return steps, not self._is_original_coordinate_within_limits(*start)
 
     def _arrived(self, target: dict[str, float]) -> None:
         self.angle = target[self.movers[2]]

@@ -401,8 +401,8 @@ moves them:
   still ends every output, and so does an error on the way.
 
 `zcore/ramp_group.py` holds the shared plan; every driver call still runs on
-its own Runner. Two moves that share a device take turns. Every other pair (an
-old-style device, or only one declared ramp) keeps the small steps unchanged.
+its own Runner. Two moves that share a device take turns. Outputs without a
+declared ramp keep the small steps; section 18 has a pair with only one ramp.
 A compensated target whose correction depends on the other output also keeps
 them.
 
@@ -484,6 +484,28 @@ because a linear channel is swept around a found spot too (reflection scans).
   artificial channel. From this the channel service knows that in one scan
   point the run comes before the writes of that channel.
 - The record in the scan file has `centers_used`: each center a move used.
+
+### 18. Direct outputs without a ramp (phase 2 U9)
+
+The small steps are for outputs whose device declares no ramp. For each output
+the config has `ramp`; False writes the target at once. The default is True,
+also for older files, because a gate must not jump unasked, and choosing
+another output sets it back to True.
+
+- A declared ramp is always used; False is refused for such an output.
+- When only one output declares a ramp, it moves first, at its own rate, and
+  then the other one, in steps or at once. (Before, both followed the small
+  steps. A step below the threshold of the device was written at once, so the
+  output moved faster than its declared rate.)
+- When only one of two direct outputs is written at once, the other one goes
+  on in steps of 1/100 of its range.
+- The limits, the scan ranges and the write log are the same with and without
+  a ramp.
+
+No move changes a ramp rate. In a move of two declared ramps the output with
+the shorter way is slower for that move only: the shared plan (`RampGroup`)
+divides the way into steps, and every move asks the devices for their rates
+again.
 
 ## Relation to earlier ADRs
 

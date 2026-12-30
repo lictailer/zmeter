@@ -216,6 +216,7 @@ class ArtificialPage(QtWidgets.QWidget):
             menu.setToolTip(
                 "The channel that tells where this output is now. History is the last value ZMeter set on it."
             )
+        self.ramp_boxes = [QtWidgets.QCheckBox() for _axis in "xy"]
         self.low_boxes = [NumberBox() for _axis in "xy"]
         self.high_boxes = [NumberBox() for _axis in "xy"]
         box = QtWidgets.QGroupBox("Outputs")
@@ -223,6 +224,7 @@ class ArtificialPage(QtWidgets.QWidget):
         rows = (
             ("Channel", (self.ocx_nested_menu, self.ocy_nested_menu)),
             ("Readback", (self.ocx_readback_menu, self.ocy_readback_menu)),
+            ("Ramp", self.ramp_boxes),
             ("Lowest", self.low_boxes),
             ("Highest", self.high_boxes),
         )
@@ -320,6 +322,7 @@ class ArtificialPage(QtWidgets.QWidget):
         return {
             "original_channels": dict(zip("xy", self._chosen_output_names())),
             "readbacks": {"x": self.ocx_readback_menu.name, "y": self.ocy_readback_menu.name},
+            "ramp": {axis: box.isChecked() for axis, box in zip("xy", self.ramp_boxes)},
             "original_channel_limits": {
                 axis: [low.value(), high.value()]
                 for axis, low, high in zip("xy", self.low_boxes, self.high_boxes)
@@ -449,6 +452,8 @@ class ArtificialPage(QtWidgets.QWidget):
                 lambda _name, o=output, r=readback: self._on_output_changed(o, r)
             )
             readback.menu_chosen.connect(self._on_edited)
+        for box in self.ramp_boxes:
+            box.toggled.connect(self._on_edited)
         for box in (*self.low_boxes, *self.high_boxes):
             box.valueChanged.connect(self._on_edited)
         for box in self.center_boxes:
@@ -513,7 +518,26 @@ class ArtificialPage(QtWidgets.QWidget):
         """Another output: offer its own readbacks and take its default."""
         self._refresh_readback_choices()
         self._show_readback(readback, self.logic.default_readback(output.name))
+        self._show_ramp(output, True)
         self._on_edited()
+
+    def _show_ramp(self, output: NestedMenu, ticked: bool) -> None:
+        """The Ramp tick of one output. A device with a ramp of its own always
+        uses it: the tick cannot be taken away."""
+        box = self.ramp_boxes[output is self.ocy_nested_menu]
+        own = self.logic.declares_ramp(output.name)
+        loading, self._loading = self._loading, True
+        box.setChecked(ticked)
+        self._loading = loading
+        box.setEnabled(not (own and ticked))  # a file without it is refused
+        box.setText("by the device" if own else "small steps")
+        box.setToolTip(
+            "The device ramps this output at the rate set in its own panel. When only this output "
+            "has a ramp, it moves first and then the other one."
+            if own
+            else "Ticked: go to the target in small steps, 1/100 of the range every 20 ms. "
+            "Not ticked: write the target at once."
+        )
 
     def refresh_readback_choices(self, getter_equipment_info: dict, history_channels) -> None:
         """The readout channels changed. A chosen readback that is gone is
@@ -524,6 +548,7 @@ class ArtificialPage(QtWidgets.QWidget):
         for output, readback in self._output_menus():
             if not (readback.name or readback.unresolved_name):
                 self._show_readback(readback, self.logic.default_readback(output.name))
+            self._show_ramp(output, self.ramp_boxes[output is self.ocy_nested_menu].isChecked())
 
     def refresh_channel_choices(self, setter_equipment_info: dict) -> None:
         """Refresh both existing menus without replacing their widgets.
@@ -569,8 +594,9 @@ class ArtificialPage(QtWidgets.QWidget):
         """Choose the outputs and readbacks of ``config``. Files saved before
         the readback choice have none: the default ones."""
         self.choose_outputs(tuple(str(config["original_channels"][axis]) for axis in "xy"))
-        readbacks = config.get("readbacks") or {}
+        readbacks, ramp = config.get("readbacks") or {}, config.get("ramp") or {}
         for axis, (output, readback) in zip("xy", self._output_menus()):
+            self._show_ramp(output, bool(ramp.get(axis, True)))
             chosen = str(readbacks.get(axis) or "")
             self._show_readback(readback, chosen or self.logic.default_readback(output.name))
 
