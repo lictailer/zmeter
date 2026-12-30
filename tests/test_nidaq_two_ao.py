@@ -83,6 +83,9 @@ class FakeWidgetLogic(QtCore.QObject):
     def assign_AO_target(self, channel, value):
         self.target_AO[channel] = value
 
+    def present_AO(self, channel):
+        return self.target_AO[channel]
+
     def start(self):
         # Fake loopback: the readback equals the last written target.
         self.jobs.append(self.job)

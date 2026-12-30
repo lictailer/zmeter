@@ -219,12 +219,16 @@ class NI6423(QtWidgets.QWidget):
         ao_channel = f"AO{ao_index}"
         step = float(self.ao_step_spinboxes[ao_index].value())
         # The feedback readings are paused during a scan: step from the last
-        # value written then, whoever wrote it.
+        # value written then, whoever wrote it, or from the last reading of an
+        # output that was not written since the connect.
         cached_val = None if self.scan_paused else self.ao_feedback_values.get(ao_channel)
         if cached_val is None:
-            cached_val = self.logic.target_AO.get(
-                ao_channel, float(self.ao_target_spinboxes[ao_index].value())
+            cached_val = self.logic.present_ao(ao_channel)
+        if cached_val is None:
+            self.status_label.setText(
+                f"ERR: the present value of {ao_channel} is not known; use Set"
             )
+            return False
 
         if fun == "p":
             target = float(cached_val) + step
