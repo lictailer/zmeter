@@ -34,6 +34,18 @@ IDENTITY_COORDINATES = (
 )
 
 
+def _outputs(write_channel):
+    """``(write, read)`` over outputs that keep what was written."""
+    values = {}
+
+    def write(value, channel):
+        answer = write_channel(value, channel)
+        values[channel] = value
+        return answer
+
+    return write, lambda channel: values.get(channel, 0.0)
+
+
 def make_logic(
     write_channel,
     *,
@@ -42,9 +54,10 @@ def make_logic(
     should_abort=None,
     resolve_device_label=None,
 ):
+    write_channel, read_channel = _outputs(write_channel)
     logic = ArtificialChannelLogic(ArtificialChannelPair(
         write_channel=write_channel,
-        read_channel=lambda _channel: 0.0,
+        read_channel=read_channel,
         original_channel_x_name="device_x_output",
         original_channel_y_name="device_y_output",
         artificial_channel_x_name="x",
@@ -65,9 +78,10 @@ def make_coupled_logic(
     read_channel=None,
     should_abort=None,
 ):
+    write_channel, read_outputs = _outputs(write_channel)
     logic = ArtificialChannelLogic(ArtificialChannelPair(
         write_channel=write_channel,
-        read_channel=read_channel or (lambda _channel: 0.0),
+        read_channel=read_channel or read_outputs,
         original_channel_x_name="device_A",
         original_channel_y_name="device_B",
         artificial_channel_x_name="n",

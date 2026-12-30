@@ -178,7 +178,7 @@ class RunTests(CenterCase):
         self.run_autoposition(1.0, 1.0)
         seen = []
         with mock.patch.object(
-            self.linear, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y))
+            self.linear, "_write_original_channel_pair", side_effect=lambda x, y, ctx: seen.append((x, y)) or [True, True]
         ):
             self.write(N, 4.0)
         self.assertEqual(seen[-1], (3.0, 3.0))

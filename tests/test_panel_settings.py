@@ -324,7 +324,7 @@ class RampStepTests(SettingsCase):
                 channel.apply_config({**config, "ramp_steps": {"step_percent": percent, "wait_ms": 0}})
                 self.assertEqual(channel.to_config()["ramp_steps"], {"step_percent": percent, "wait_ms": 0.0})
                 states = []
-                with mock.patch.object(channel, "_write_original_channel_pair", lambda *args: states.append(args)):
+                with mock.patch.object(channel, "_write_original_channel_pair", lambda *args: states.append(args) or [True, True]):
                     channel.set_channel_value(target, 0.0)
                     states.clear()
                     began = time.monotonic()

@@ -176,6 +176,7 @@ class OutputPairChannel:
         self._stop_move = threading.Event()
         self._reading_lock = threading.Lock()
         self._shared_reading = None  # (time, artificial values, names still to serve)
+        self._check_start = False  # compare the kept outputs with a reading before the next move
         self.original_channels: tuple[str, str] = ("", "")
         self.artificial_channels: tuple[str, ...] = ()
         self.original_channel_limits: dict[str, tuple[float, float]] = {}
@@ -470,6 +471,7 @@ class OutputPairChannel:
 
         self._drop_shared_reading()
         last_state = dict(self.state)
+        refused = set()
         for index, (values, step_outputs) in enumerate(steps):
             if self._should_abort_ramp():
                 self._emit_log("WARNING", f"{self._LOG} Ramp stopped on request.")
@@ -479,17 +481,30 @@ class OutputPairChannel:
                 return self._skip_outside_limits(step_outputs, is_scan_write)
             try:
                 if alone is None:
-                    self._write_original_channel_pair(*step_outputs, ctx)
+                    written = self._write_original_channel_pair(*step_outputs, ctx)
                 else:
                     other = names.index(alone) ^ 1
-                    self._write_original_channel(names[other], step_outputs[other], ctx)
+                    written = [True, True]
+                    written[other] = self._write_original_channel(names[other], step_outputs[other], ctx)
             except Exception as exc:
                 raise self._write_failure(exc) from exc
+            refused.update(name for name, done in zip(names, written) if not done)
+            if refused:
+                # A refused output stayed where it was; the other one goes on.
+                before = self._present_outputs
+                if before is None:
+                    self._sync_scan_target_to_commanded()
+                    self._forget_commanded_values()
+                    return {"skipped": False, "state": last_state}
+                step_outputs = tuple(
+                    there if done else here for here, there, done in zip(before, step_outputs, written)
+                )
+                values = self._from_outputs(step_outputs)
             self._commanded_artificial_values = dict(values)
             self._commanded_is_reading = False
             self._present_outputs = step_outputs
             self._settled_marks = self._output_marks(ctx)
-            if index == len(steps) - 1:
+            if index == len(steps) - 1 and not refused:
                 self._arrived(target)
             self.state = self._make_state(values, step_outputs)
             last_state = dict(self.state)
@@ -497,9 +512,13 @@ class OutputPairChannel:
             if index < len(steps) - 1:
                 time.sleep(self.ramp_wait_ms / 1000.0)
 
-        self._sync_scan_target_to_commanded()
-        if not is_scan_write:
-            self._log_applied(target, outputs)
+        if not refused:
+            self._sync_scan_target_to_commanded()
+            if not is_scan_write:
+                self._log_applied(target, outputs)
+        elif not is_scan_write:
+            self._sync_scan_target_to_commanded()
+        # Else the target of the scan stays, as in _skip_outside_limits.
         return {"skipped": False, "state": dict(self.state)}
 
     def _skip_outside_limits(self, outputs, is_scan_write) -> dict[str, Any]:
@@ -616,6 +635,8 @@ class OutputPairChannel:
     def _set_channel(self, channel_name, value, is_scan_write, ctx) -> dict[str, Any]:
         if channel_name not in self.movers:
             raise KeyError(f"Unknown channel '{channel_name}'. Channels that move: {self.movers}.")
+        if not is_scan_write:
+            self._check_start = True
         self._find_present_values(ctx)
         known = self._scan_target_artificial_values if is_scan_write else self._commanded_artificial_values
         target = {**known, channel_name: value}
@@ -634,6 +655,7 @@ class OutputPairChannel:
     def move(self, target: dict[str, float]) -> dict[str, Any]:
         """Set every mover at once (the Set button of the window)."""
         with self._one_move():
+            self._check_start = True
             return self._move_to({name: float(target[name]) for name in self.movers}, False, None)
 
     def _refuse(self, reason: str) -> dict[str, Any]:
@@ -762,8 +784,10 @@ class OutputPairChannel:
         or when something else moved an original channel since the last write.
         They stay None when a readback is unknown."""
         known = None not in self._commanded_artificial_values.values()
+        check, self._check_start = self._check_start, False
         if known and self._output_marks(ctx) == self._settled_marks:
-            return
+            if not check or not self._moved_unseen(ctx):
+                return
         if known:
             self._emit_log(
                 "INFO",
@@ -773,6 +797,24 @@ class OutputPairChannel:
             )
         originals = self._read_original_channels(ctx)
         self._take_as_commanded(originals, self._output_marks(ctx))
+
+    def _moved_unseen(self, ctx: VirtualContext | None) -> bool:
+        """An output without a History is off its last write by more than one
+        small step: its own panel moved it, or a new connection. Smaller
+        differences count as noise of the reading; taking them would let the
+        other artificial value drift from scan to scan."""
+        if self._present_outputs is None:
+            return False
+        if all(self.readback_of(name) == HISTORY for name in self.original_channels):
+            return False  # output_mark sees every change
+        reading = self._read_original_channels(ctx)
+        if reading is None:
+            return False
+        for name, here, kept in zip(self.original_channels, reading, self._present_outputs):
+            low, high = self.original_channel_limits[name]
+            if abs(here - kept) > self.ramp_step_percent / 100.0 * (high - low):
+                return True
+        return False
 
     def _take_as_commanded(self, originals: tuple[float, float] | None, marks: tuple) -> None:
         """Use a reading of the original channels as the commanded values. A
@@ -805,7 +847,8 @@ class OutputPairChannel:
 
     def forget_pending_target(self) -> None:
         """Drop the target of a pair that a scan left half written (scan start
-        and end)."""
+        and end), and check at the next move where the outputs are."""
+        self._check_start = True
         self._sync_scan_target_to_commanded()
 
     def _sync_scan_target_to_commanded(self) -> None:
@@ -844,36 +887,36 @@ class OutputPairChannel:
             return channel_name.rsplit("_", 1)[0]
         return channel_name
 
-    def _write_original_channel(self, name: str, value: float, ctx: VirtualContext | None) -> None:
+    def _write_original_channel(self, name: str, value: float, ctx: VirtualContext | None) -> bool:
+        """False when the write was refused."""
         if ctx is None:
-            self._write_channel(value, name)
-        else:
-            ctx.write(name, value)
+            return self._write_channel(value, name) is not False
+        return ctx.write(name, value).written
 
     def _write_original_channel_pair(
         self,
         original_channel_x_value: float,
         original_channel_y_value: float,
         ctx: VirtualContext | None = None,
-    ) -> None:
+    ) -> list[bool]:
         def write(value, channel):
-            self._write_original_channel(channel, value, ctx)
+            return self._write_original_channel(channel, value, ctx)
 
         x_device = self._resolve_device_label_for_channel(self.original_channels[0])
         y_device = self._resolve_device_label_for_channel(self.original_channels[1])
 
         if x_device == y_device:
-            write(original_channel_x_value, self.original_channels[0])
-            write(original_channel_y_value, self.original_channels[1])
-            return
+            return [
+                write(original_channel_x_value, self.original_channels[0]),
+                write(original_channel_y_value, self.original_channels[1]),
+            ]
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [
                 executor.submit(write, original_channel_x_value, self.original_channels[0]),
                 executor.submit(write, original_channel_y_value, self.original_channels[1]),
             ]
-            for future in futures:
-                future.result()
+            return [future.result() for future in futures]
 
     @staticmethod
     def _normalize_limit(
