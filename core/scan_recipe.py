@@ -21,6 +21,8 @@ import numpy as np
 
 from .brakets import Brakets
 
+# A count above this is a typing error; its list would fill the memory.
+MAX_POINTS = 10_000_000
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -87,6 +89,7 @@ def _complete_setter(setter) -> list[str]:
         return []
     span = end - start
     scale = max(abs(start), abs(end))
+    scale = scale if math.isfinite(scale) else 0.0
     wrong = []
     for key, value in (
         ("step", span / (points - 1) if points > 1 else 0),
@@ -132,7 +135,7 @@ def _is_number(value) -> bool:
 
 
 def _is_count(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_POINTS
 
 
 def _agree(key, stored, value, scale) -> bool:

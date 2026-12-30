@@ -237,6 +237,7 @@ var ZM = (function () {
   "use strict";
 
   const VERSION = "1";
+  const MAX_POINTS = 10000000;                      // core/scan_recipe.py
   const FORMAT_VERSION = 3;                         // core/scan_file_info.py RECIPE_FORMAT_VERSION
   const QUEUE_FILE = "queue.json";                  // core/queue_files.py
   const QUEUE_FORMAT = "zmeter_queue";
@@ -599,8 +600,11 @@ var ZM = (function () {
       linear.start = 0;
       linear.end = 1;
     }
-    if (!isNumber(linear.points)) linear.points = Array.isArray(linear.destinations) ? linear.destinations.length : 1;
-    linear.points = Math.max(1, Math.round(linear.points));
+    if (!isNumber(linear.points) && Array.isArray(linear.destinations)) linear.points = linear.destinations.length;
+    if (!Number.isInteger(linear.points) || linear.points < 1 || linear.points > MAX_POINTS) {
+      if (!setter.explicit) throw new Error(place + " cannot be a sweep with " + linear.points + " points");
+      linear.points = 1;
+    }
     setter.linear_setting = linear;
     completeLinear(setter, place, notes);
     setter.explicit_setting = has(setter, "explicit_setting") ? numberList(setter.explicit_setting) : [linear.start, linear.end];

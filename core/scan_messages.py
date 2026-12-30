@@ -154,6 +154,8 @@ def scan_file_problem(info):
                 or any(key not in linear for key in _LINEAR_KEYS)
                 or any(key not in setter for key in ("channel", "explicit", "explicit_setting"))
             ):
+                if isinstance(linear, dict) and "points" in linear and "span" not in linear:
+                    return f"{setter_key} of its {level_key} cannot be a sweep with {linear['points']!r} points"
                 return f"{setter_key} of its {level_key} is incomplete"
     plots = info.get("plots")
     if not isinstance(plots, dict) or any(

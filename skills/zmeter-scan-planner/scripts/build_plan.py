@@ -316,17 +316,6 @@ def check_plan(plan, system):
 
 # --------------------------------------------------------------- building --
 
-def _parse_method(text):
-    """'A+B,C' -> [['A', 'B'], 'C'] (as ZMeter's Brakets)."""
-    out = []
-    for chunk in re.split(r"\s*,\s*", text.strip()):
-        if not chunk:
-            continue
-        parts = [part.upper() for part in re.split(r"\s*\+\s*", chunk) if part]
-        out.append(parts if len(parts) > 1 else parts[0])
-    return out
-
-
 def _setter_entry(setter):
     values = _setter_values(setter)
     explicit = "values" in setter

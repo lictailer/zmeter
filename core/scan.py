@@ -2426,7 +2426,9 @@ class Scan(QtWidgets.QWidget):
         try:
             self.load_info(loaded_info, fileName)
             for note in notes:
-                self._notify(note)
+                self._log_warning(note, persist_current_run=False)
+            if notes:
+                self._show_message(" ".join([self.message_line.message(), *notes]), "WARNING")
         except Exception as e:
             self._log_error(
                 f"Load failed: {type(e).__name__}: {e}",

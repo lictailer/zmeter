@@ -36,6 +36,7 @@ from core.scan import Scan, plots_per_page_choice, read_scan_file
 from core.scan_file_info import RECIPE_FORMAT_VERSION
 from core.scan_info import ScanInfo
 from core.scan_logic import ScanLogic
+from core.scan_messages import scan_file_problem
 from core.scan_recipe import unpack_recipe
 from core.setup_capture import system_export
 from tests.test_scan_persistence import _PersistenceMainWindow
@@ -547,6 +548,19 @@ class ScanEditorTests(unittest.TestCase):
                     read["info"]["levels"]["level0"]["setters"]["setter0"]["linear_setting"],
                     expected["levels"]["level0"]["setters"]["setter0"]["linear_setting"],
                 )
+
+    def test_an_impossible_number_of_points_is_refused_like_zmeter(self):
+        for points in (None, 0, 2.5, 10**9):
+            with self.subTest(points=points):
+                info = json.loads(SCAN_FILES[0].read_text(encoding="utf-8"))
+                linear = info["levels"]["level0"]["setters"]["setter0"]["linear_setting"]
+                linear["points"] = points
+                if points is None:
+                    del linear["points"]
+                with self.assertRaisesRegex(RuntimeError, "cannot be a sweep with"):
+                    self._read(info)
+                unpack_recipe(info)
+                self.assertIsNotNone(scan_file_problem(info))
 
     def test_level_checks_and_point_totals_match_zmeter(self):
         base = json.loads(SCAN_FILES[0].read_text(encoding="utf-8"))

@@ -19,7 +19,9 @@ from core.queue_files import read_queue, save_queue
 from core.scan import Scan, read_scan_file
 from core.scan_file_info import stamp_recipe, stamp_scan_payload
 from core.scan_info import ScanInfo
+from core.scan_messages import scan_file_problem
 from core.scan_recipe import unpack_recipe
+from tests.test_array_getters import _ScanMainWindow
 from tests.test_scan_persistence import _PersistenceMainWindow
 
 TESTS = Path(__file__).resolve().parent
@@ -38,7 +40,11 @@ def _points(info):
     return {
         name: (
             np.asarray(level["setting_array"], dtype=float).tolist(),
-            [np.asarray(s["destinations"], dtype=float).tolist() for s in level["setters"].values()],
+            [
+                np.asarray(s["explicit_setting"] if s["explicit"] else s["linear_setting"]["destinations"], dtype=float)
+                .tolist()
+                for s in level["setters"].values()
+            ],
         )
         for name, level in info["levels"].items()
     }
@@ -56,11 +62,15 @@ def _setter(start=0.0, end=1.0, points=11, **more):
     return {"channel": "nidaq_0_AO0", "explicit": False, "linear_setting": linear, **more}
 
 
+def _numbered(*setters):
+    return ((f"setter{index}", setter) for index, setter in enumerate(setters))
+
+
 def _info(*setters, method=""):
     return {
         "name": "probe",
         "levels": {"level0": {
-            "setters": {f"setter{i}": setter for i, setter in enumerate(setters)},
+            "setters": dict(_numbered(*setters)),
             "setting_method": method, "getters": ["none"],
         }},
         "plots": {"line_plots": {}, "image_plots": {}},
@@ -134,6 +144,16 @@ class RecipeTests(unittest.TestCase):
             with self.subTest(damaged=damaged):
                 self.assertEqual(unpack_recipe({"levels": damaged}), [])
 
+    def test_an_impossible_number_of_points_is_refused_with_its_value(self):
+        for points in (0, 2.5, True, 10**9):
+            with self.subTest(points=points):
+                info = _info(_setter(points=points))
+                self.assertEqual(unpack_recipe(info), [])
+                self.assertEqual(
+                    scan_file_problem(info),
+                    f"setter0 of its level0 cannot be a sweep with {points!r} points",
+                )
+
     def test_recipes_written_before_format_3_have_the_same_points(self):
         for name, new in SAME_RECIPE.items():
             with self.subTest(name):
@@ -161,11 +181,11 @@ class RecipeWindowTests(unittest.TestCase):
         self.main_window = _PersistenceMainWindow(self.root)
         self.addCleanup(self.main_window.deleteLater)
 
-    def _window(self, path=None):
+    def _window(self, path=None, main_window=None):
         info = copy.deepcopy(ScanInfo)
         info["plots"] = {"line_plots": {}, "image_plots": {}}
         scan = Scan(name="probe", info=info, setter_equipment_info={}, getter_equipment_info={},
-                    main_window=self.main_window)
+                    main_window=main_window or self.main_window)
         self.addCleanup(scan.deleteLater)
         self.addCleanup(scan.close)
         if path is not None:
@@ -191,12 +211,39 @@ class RecipeWindowTests(unittest.TestCase):
                 again = self._window(saved).setting_payload()
                 np.testing.assert_equal(_points(again), used)
 
+    def test_every_kind_of_level_from_an_older_file_and_back(self):
+        """Fixed levels of an array getter, a sweep down, one point, NaN,
+        an explicit list and a setting method, first as a format 2 file."""
+        window = _ScanMainWindow(self.root)
+        self.addCleanup(window.deleteLater)
+        scan = self._window(main_window=window)
+        editor = scan.all_level_setting
+        editor.set_getter(0, "cam_frame", True)
+        level = scan.info["levels"][f"level{editor.fixed_level_count()}"]
+        level["setters"] = dict(_numbered(
+            _setter(1.0, -1.0, 5), _setter(2.0, 2.0, 1), _setter(float("nan"), float("nan"), 1),
+            _setter(explicit=True, explicit_setting=[0.3, float("nan"), 0.1]),
+        ))
+        level["setting_method"] = "A+D,B,C"
+        unpack_recipe(scan.info)
+        old = self.root / "format_2.json"
+        old.write_text(json.dumps(stamp_scan_payload(scan.info), default=list), encoding="utf-8")
+        self.assertIn('"format_version": 2', old.read_text(encoding="utf-8"))
+
+        loaded = self._window(old, main_window=window)
+        used = _points(loaded.setting_payload())
+        np.testing.assert_equal(used, _points(scan.info))
+        self.assertEqual(len(used), len(ScanInfo["levels"]) + 2)
+        again = self._window(self._save_setting(loaded, "new.json"), main_window=window)
+        np.testing.assert_equal(_points(again.setting_payload()), used)
+
     def test_load_says_when_the_values_of_a_sweep_disagree(self):
         path = self.root / "typed_by_hand.json"
         path.write_text(json.dumps(_info(_setter(step=0.5)) | {"format_version": 3}), encoding="utf-8")
         scan = self._window(path)
         note = "level0 setter A (nidaq_0_AO0): step did not fit start, end and points."
         self.assertIn(note, scan.message_line.message())
+        self.assertIn("1 channel not available on this setup", scan.message_line.message())
         self.assertIn(note, "\n".join(scan._display_log_history))
         self.assertEqual(scan.info["levels"]["level0"]["setters"]["setter0"]["linear_setting"]["points"], 11)
 
@@ -221,7 +268,7 @@ class RecipeWindowTests(unittest.TestCase):
         scan.update_alllevel_setting_array()
         scan.info["data"] = [np.zeros((1, 11))]
         path = self.root / "autosave.json"
-        path.write_text(json.dumps(stamp_scan_payload(scan.info), default=list), encoding="utf-8")
+        scan.auto_backup(True)
         before = json.loads((OLD_RECIPES / "linecut_vs_nE.json").read_text(encoding="utf-8"))
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(saved["format_version"], 2)
