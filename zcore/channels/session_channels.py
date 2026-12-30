@@ -195,6 +195,7 @@ class SessionChannels:
             "output_mark": self.service.output_mark,
             "default_readback": self.default_readback,
             "ramp_together": self._ramp_from_window,
+            "declares_ramp": lambda output: self.service.ramps_together([output]),
             "should_abort_ramp": lambda: self.stop_requested,
             "resolve_device_label": self.device_of,
             "center_devices": self._center_devices,

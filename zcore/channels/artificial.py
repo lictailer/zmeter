@@ -109,11 +109,13 @@ class ArtificialChannelPair(OutputPairChannel):
         *,
         original_channel_x_readback: str = "",
         original_channel_y_readback: str = "",
+        ramp: dict[str, bool] | None = None,
         center: tuple[float, float] | None = None,
         emit_signals: bool = True,
     ) -> dict[str, Any]:
         """Install a configuration; nothing is read or written. A readback ""
-        is the default one of its channel. ``center``: see
+        is the default one of its channel. ``ramp``: see
+        ``_install_outputs``. ``center``: see
         ``construct_coordinate_relation``."""
         self.original_channel_x_name = original_channel_x_name
         self.original_channel_y_name = original_channel_y_name
@@ -124,6 +126,7 @@ class ArtificialChannelPair(OutputPairChannel):
             (original_channel_x_name, original_channel_y_name),
             (original_channel_x_limits, original_channel_y_limits),
             (original_channel_x_readback, original_channel_y_readback),
+            ramp,
         )
         self.construct_coordinate_relation(coordinate_pairs, center)
         self._forget_commanded_values()
@@ -190,6 +193,7 @@ class ArtificialChannelPair(OutputPairChannel):
             tuple(limits["y"]),
             original_channel_x_readback=str(readbacks.get("x") or ""),
             original_channel_y_readback=str(readbacks.get("y") or ""),
+            ramp=config.get("ramp"),
             center=None if center is None else (float(center["x"]), float(center["y"])),
             emit_signals=emit_signals,
         )

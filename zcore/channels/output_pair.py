@@ -11,7 +11,7 @@ how its scan channels map to the two outputs and back:
 * ``_to_outputs(values)`` and ``_from_outputs(outputs)`` for one target,
   ``_preview_outputs(values)`` for arrays;
 * ``_steps(target, outputs)``: the small steps for outputs that do not ramp
-  together.
+  together, if not on a straight line of the outputs.
 
 Every type has a ``center``: the values of the two outputs where its lengths
 are 0. An autoposition run can set it (``take_center``; ADR 006, section 17).
@@ -31,8 +31,11 @@ from the readbacks only when there is none yet, or when something else moved an
 output since.
 
 Two outputs that both declare a ramp move together at their own rates
-(``ChannelService.ramp_together``, phase 2 U3). Any other pair is moved in the
-small steps of ``_steps``.
+(``ChannelService.ramp_together``, phase 2 U3). When only one declares a ramp,
+it moves first, at its own rate, and then the other one. Outputs without a
+declared ramp move in the small steps of ``_steps``. An output without a declared ramp can be set to go
+to its target in one write instead (``ramp`` in the config, phase 2 U9). No
+move changes a ramp rate: each one asks the devices for their rates again.
 
 Qt-free.
 """
@@ -62,6 +65,7 @@ ARTIFICIAL_DEVICE = "artificial_channel"
 # One reading of the two original channels serves the artificial channels of a
 # scan point for this long.
 SHARED_READING_AGE_S = 1.0
+STEPS_PER_RANGE = 100  # small steps for outputs that do not ramp together
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,7 @@ class OutputPairChannel:
     ``SessionChannels``; without them an original channel is its own readback.
     ``ramp_together(targets, should_stop=, on_step=)`` is that of
     ``ChannelService``; without it every move is made in small steps.
+    ``declares_ramp(output)``: the device of ``output`` ramps it.
     ``center_devices(channel)`` names the autoposition devices that set the
     center of ``channel``.
 
@@ -115,6 +120,7 @@ class OutputPairChannel:
         "artificial_channels",
         "original_channel_limits",
         "original_channel_readbacks",
+        "original_channel_ramps",
         "center",
         "_commanded_artificial_values",
         "_scan_target_artificial_values",
@@ -136,6 +142,7 @@ class OutputPairChannel:
         output_mark: Callable[[str], object] | None = None,
         default_readback: Callable[[str], str] | None = None,
         ramp_together: Callable[..., list | None] | None = None,
+        declares_ramp: Callable[[str], bool] | None = None,
         center_devices: Callable[["OutputPairChannel"], tuple[str, ...]] | None = None,
     ):
         self.events = EventBus()
@@ -145,6 +152,7 @@ class OutputPairChannel:
         self._output_mark_cb = output_mark or (lambda _output: None)
         self._default_readback_cb = default_readback or (lambda output: output)
         self._ramp_together_cb = ramp_together
+        self.declares_ramp = declares_ramp or (lambda _output: False)
         self._center_devices_cb = center_devices or (lambda _channel: ())
         self._should_abort_ramp_cb = should_abort_ramp
         self._resolve_device_label_cb = resolve_device_label
@@ -157,6 +165,7 @@ class OutputPairChannel:
         self.artificial_channels: tuple[str, ...] = ()
         self.original_channel_limits: dict[str, tuple[float, float]] = {}
         self.original_channel_readbacks: dict[str, str] = {}
+        self.original_channel_ramps: dict[str, bool] = {}
         self.center = (0.0, 0.0)
         self._centers_used: list[dict] = []
         self.state: dict[str, Any] = {}
@@ -177,11 +186,28 @@ class OutputPairChannel:
     def _preview_outputs(self, values: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError
 
-    def _steps(self, target: dict[str, float], outputs: tuple[float, float]):
+    def _steps(self, target: dict[str, float], outputs: tuple[float, float], jumps=(False, False)):
         """``(steps, found_outside)``: ``[(values, outputs), ...]`` up to and
         with the target. ``found_outside``: the outputs were read outside their
-        limits, and the steps only bring them back."""
-        raise NotImplementedError
+        limits, and the steps only bring them back.
+
+        Here a straight line of the outputs in steps of 1/100 of their range.
+        An output with ``jumps`` gets its target in the first step."""
+        start = self._present_outputs
+        count = 1
+        for name, here, there, jump in zip(self.original_channels, start, outputs, jumps):
+            low, high = self.original_channel_limits[name]
+            if high > low and not jump:
+                count = max(count, math.ceil(abs(there - here) * STEPS_PER_RANGE / (high - low) - 1e-9))
+        steps = []
+        for index in range(1, count):
+            point = tuple(
+                there if jump else here + (there - here) * index / count
+                for here, there, jump in zip(start, outputs, jumps)
+            )
+            steps.append((self._from_outputs(point), point))
+        steps.append((dict(target), outputs))
+        return steps, not self._is_original_coordinate_within_limits(*start)
 
     def _arrived(self, target: dict[str, float]) -> None:
         """The outputs reached ``target``; called before that state is
@@ -271,9 +297,15 @@ class OutputPairChannel:
 
     # --- configuration ------------------------------------------------------
 
-    def _install_outputs(self, outputs, limits, readbacks) -> None:
+    def _install_outputs(self, outputs, limits, readbacks, ramp=None) -> None:
         """Set the two outputs with their limits and readbacks ("" is the
-        default one). Nothing is read or written."""
+        default one). ``ramp`` (``{"x": bool, "y": bool}``, a missing one is
+        True): False writes the target at once, which is refused for an output
+        whose device declares a ramp. Nothing is read or written."""
+        ramp = dict(ramp or {})
+        for axis, name in zip("xy", outputs):
+            if not ramp.get(axis, True) and self.declares_ramp(str(name)):
+                raise ValueError(f"The device of {name} ramps it: tick Ramp for it.")
         self.original_channels = tuple(str(name) for name in outputs)
         self.original_channel_limits = {
             name: self._normalize_limit(limit, name)
@@ -282,6 +314,9 @@ class OutputPairChannel:
         self.original_channel_readbacks = {
             name: str(readback) for name, readback in zip(self.original_channels, readbacks) if readback
         }
+        self.original_channel_ramps = {
+            name: bool(ramp.get(axis, True)) for axis, name in zip("xy", self.original_channels)
+        }
 
     def _outputs_config(self) -> dict[str, Any]:
         return {
@@ -289,6 +324,7 @@ class OutputPairChannel:
             "readbacks": {
                 axis: self.readback_of(name) for axis, name in zip("xy", self.original_channels)
             },
+            "ramp": {axis: self.original_channel_ramps[name] for axis, name in zip("xy", self.original_channels)},
             "original_channel_limits": {
                 axis: [float(bound) for bound in self.original_channel_limits[name]]
                 for axis, name in zip("xy", self.original_channels)
@@ -370,21 +406,40 @@ class OutputPairChannel:
         if not self._is_original_coordinate_within_limits(*outputs):
             return self._skip_outside_limits(outputs, is_scan_write)
 
-        together = self._ramp_original_channels(target, outputs, is_scan_write, ctx)
-        if together is not None:
-            if together.get("applied") and not is_scan_write:
-                self._log_applied(target, outputs)
-            return together
+        names = self.original_channels
+        own_ramp = [name for name in names if self.declares_ramp(name)]
+        jumps = tuple(not (self.original_channel_ramps[name] or name in own_ramp) for name in names)
+        alone = own_ramp[0] if len(own_ramp) == 1 else None
+        if alone is not None:
+            # It moves first, at that ramp, and the other output follows.
+            self._find_present_values(ctx)
+            answer = self._ramp_original_channels(outputs, is_scan_write, ctx, [alone])
+            if answer:
+                return answer
+            if answer is None:
+                alone = None
+            else:
+                self._settle(alone, outputs, ctx)
+        else:
+            together = self._ramp_original_channels(outputs, is_scan_write, ctx)
+            if together is not None:
+                if together:
+                    return together
+                return self._arrived_together(target, outputs, is_scan_write, ctx)
 
         self._find_present_values(ctx)
         # Steps from outside the limits only bring an original channel back.
-        if self._present_outputs is None or None in self._commanded_artificial_values.values():
+        if all(jumps):
+            steps, found_outside = [(target, outputs)], False
+        elif self._present_outputs is None or None in self._commanded_artificial_values.values():
             self._emit_log(
                 "WARNING",
                 f"{self._LOG} The present values of {self.original_channels[0]} and "
                 f"{self.original_channels[1]} are unknown: the target is written without steps.",
             )
             steps, found_outside = [(target, outputs)], False
+        elif any(jumps) or alone is not None:
+            steps, found_outside = OutputPairChannel._steps(self, target, outputs, jumps)
         else:
             steps, found_outside = self._steps(target, outputs)
 
@@ -398,7 +453,11 @@ class OutputPairChannel:
             if not found_outside and not self._is_original_coordinate_within_limits(*step_outputs):
                 return self._skip_outside_limits(step_outputs, is_scan_write)
             try:
-                self._write_original_channel_pair(*step_outputs, ctx)
+                if alone is None:
+                    self._write_original_channel_pair(*step_outputs, ctx)
+                else:
+                    other = names.index(alone) ^ 1
+                    self._write_original_channel(names[other], step_outputs[other], ctx)
             except Exception as exc:
                 raise self._write_failure(exc) from exc
             self._commanded_artificial_values = dict(values)
@@ -440,19 +499,25 @@ class OutputPairChannel:
         self._emit_log("ERROR", f"{self._LOG} {error}")
         return error
 
-    def _ramp_original_channels(self, target, outputs, is_scan_write, ctx) -> dict[str, Any] | None:
-        """Move the two original channels together at the ramps of their
-        devices; None when they cannot (the caller steps instead). The devices
-        read where they are, so no present value is needed here."""
+    def _ramp_original_channels(self, outputs, is_scan_write, ctx, names=None) -> dict[str, Any] | None:
+        """Ramp the original channels ``names`` (default: both, together) to
+        their part of ``outputs`` at the rates of their devices. ``{}`` when
+        they arrived, None when they cannot (the caller steps instead), else
+        the answer of the move, which ended. The devices read where they are,
+        so no present value is needed here."""
         ramp = self._ramp_together_cb if ctx is None else ctx.ramp_together
         if ramp is None:
             return None
+        ramped = dict(zip(self.original_channels, outputs))
+        if names is not None:
+            ramped = {name: ramped[name] for name in names}
+        waiting = {name: self.state.get(name, "Unknown") for name in self.original_channels if name not in ramped}
         self._drop_shared_reading()
         try:
             results = ramp(
-                dict(zip(self.original_channels, outputs)),
+                ramped,
                 should_stop=self._should_abort_ramp,
-                on_step=self._show_step,
+                on_step=lambda originals: self._show_step({**waiting, **originals}),
             )
         except Exception as exc:
             self._forget_commanded_values()
@@ -476,6 +541,9 @@ class OutputPairChannel:
             self._forget_commanded_values()  # the next write reads where they are
             self._emit_log("WARNING", f"{self._LOG} Ramp stopped on request.")
             return {"skipped": False, "aborted": True, "state": dict(self.state)}
+        return {}
+
+    def _arrived_together(self, target, outputs, is_scan_write, ctx) -> dict[str, Any]:
         self._commanded_artificial_values = dict(target)
         self._commanded_is_reading = False
         self._present_outputs = outputs
@@ -484,7 +552,22 @@ class OutputPairChannel:
         self._sync_scan_target_to_commanded()
         self.state = self._make_state(target, outputs)
         self.events.publish(ArtificialStateChanged(self.state))
+        if not is_scan_write:
+            self._log_applied(target, outputs)
         return {"skipped": False, "applied": True, "state": dict(self.state)}
+
+    def _settle(self, name, outputs, ctx) -> None:
+        """``name`` arrived at its part of ``outputs``; the other output did
+        not move yet."""
+        if self._present_outputs is not None:
+            present = tuple(
+                there if output == name else here
+                for output, here, there in zip(self.original_channels, self._present_outputs, outputs)
+            )
+            self._commanded_artificial_values = self._from_outputs(present)
+            self._commanded_is_reading = False
+            self._present_outputs = present
+            self._settled_marks = self._output_marks(ctx)
 
     def _show_step(self, originals: dict[str, float]) -> None:
         """One step of ``ramp_together`` is done. An output that could not be
@@ -736,15 +819,21 @@ class OutputPairChannel:
             return channel_name.rsplit("_", 1)[0]
         return channel_name
 
+    def _write_original_channel(self, name: str, value: float, ctx: VirtualContext | None) -> None:
+        if ctx is None:
+            self._write_channel(value, name)
+        else:
+            ctx.write(name, value)
+
     def _write_original_channel_pair(
         self,
         original_channel_x_value: float,
         original_channel_y_value: float,
         ctx: VirtualContext | None = None,
     ) -> None:
-        write = self._write_channel
-        if ctx is not None:
-            write = lambda value, channel: ctx.write(channel, value)  # noqa: E731
+        def write(value, channel):
+            self._write_original_channel(channel, value, ctx)
+
         x_device = self._resolve_device_label_for_channel(self.original_channels[0])
         y_device = self._resolve_device_label_for_channel(self.original_channels[1])
 

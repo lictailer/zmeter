@@ -5,6 +5,7 @@ hardware."""
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests.gate_devices import GateLab
 from zcore.channels.results import WriteSource, WriteStatus
@@ -428,14 +429,112 @@ class ArtificialTests(GateCase):
             [(WriteSource.WINDOW.value, "g1_V", 0.5), (WriteSource.WINDOW.value, "g2_V", 0.5)],
         )
 
-    def test_one_gate_without_a_ramp_keeps_the_small_steps(self):
+    def test_a_gate_keeps_its_rate_next_to_an_output_without_a_ramp(self):
+        """It moves first, and then the other one in small steps."""
         lab = self.lab()
         lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
         lab.configure("g1_V", "g2_plain", limits=(-10.0, 10.0))
-        self.g1.threshold = 0.5
-        lab.write("n", 1.0)
-        # n runs over 40 V, so one step is 0.4 V of n: 0.2 V on each gate.
-        self.assertEqual([round(value, 9) for value in self.g2.levels], [0.2, 0.5])
+        self.g1.rate, self.g1.threshold = 20.0, 0.5
+        for source in (lambda n: lab.write("n", n), lambda n: lab.pair.set_artificial_channel_values(n, 0.0)):
+            lab.clear()
+            start = self.g1.level
+            source(4.0 if start == 0.0 else 0.0)
+            path = [start, *self.g1.levels]
+            self.assertEqual(len(self.g1.levels), 10)  # 0.2 V, not the threshold
+            self.assertAlmostEqual(max(abs(b - a) for a, b in zip(path, path[1:])), 0.2)
+            self.assertEqual(len(self.g2.levels), 10)  # 1/100 of 20 V
+            self.assertGreaterEqual(self.g2.writes[0][0], self.g1.writes[-1][0])
+            self.assertEqual(lab.levels(), (2.0 - start, 2.0 - start))
+
+    def test_a_stop_between_the_two_outputs_and_the_next_move(self):
+        lab = self.lab()
+        lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        lab.configure("g1_V", "g2_plain", limits=(-10.0, 10.0))
+        self.g1.rate = 50.0
+        self.g2.on_write = lambda value: value > 0.5 and lab.pair.stop()
+        self.assertFalse(lab.write("n", 4.0).written)
+        self.assertEqual(self.g1.level, 2.0)
+        stopped = self.g2.level
+        self.assertLess(stopped, 0.8)
+        self.assertAlmostEqual(lab.pair.state["n"], 2.0 + stopped)
+        self.g2.on_write = None
+        lab.clear()
+        lab.pair.set_artificial_channel_values(4.0, 0.0)
+        self.assertLessEqual(self.g2.levels[0] - stopped, 0.2 + 1e-9)
+        self.assertEqual(lab.levels(), (2.0, 2.0))
+
+    def test_many_moves_never_change_a_ramp_rate(self):
+        """The output with the shorter way is slowed down for one move only:
+        the last move is as fast as the first one."""
+        lab = self.lab()
+        self.g1.rate, self.g2.rate = 40.0, 20.0
+        counts = []
+        with mock.patch.object(type(self.g1), "set_rate") as set_rate:
+            for n, e in ((1.0, 0.9), (0.0, 0.0), (1.0, -0.9), (0.0, 0.0)) * 8:
+                lab.clear()
+                lab.pair.set_artificial_channel_values(n, e)
+                counts.append((len(self.g1.writes), len(self.g2.writes)))
+        set_rate.assert_not_called()
+        self.assertEqual((self.g1.rate, self.g2.rate), (40.0, 20.0))
+        # 0.95 V and 0.05 V, steps of 0.4 V and 0.2 V: the longer one decides.
+        self.assertEqual(counts, [(3, 3), (3, 3), (5, 5), (5, 5)] * 8)
+
+
+class DirectOutputTests(GateCase):
+    """The Ramp tick of an output whose device declares no ramp (U9)."""
+
+    def configure(self, output_x, output_y, **ramp):
+        lab = self.lab()
+        lab.pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        lab.configure(output_x, output_y, limits=(-10.0, 10.0), ramp=ramp)
+        return lab
+
+    def test_without_the_tick_both_get_the_target_in_one_write(self):
+        lab = self.configure("g1_plain", "g2_plain", x=False, y=False)
+        self.assertTrue(lab.write("n", 8.0).written)
+        lab.pair.set_artificial_channel_values(0.0, 6.0)
+        self.assertEqual((self.g1.levels, self.g2.levels), ([4.0, 3.0], [4.0, -3.0]))
+        self.assertTrue(lab.write("n", 40.0).refused)  # the limits stay
+        self.assertEqual(lab.levels(), (3.0, -3.0))
+
+    def test_the_default_is_the_ramp(self):
+        lab = self.configure("g1_plain", "g2_plain")
+        lab.write("n", 8.0)
+        self.assertGreater(len(self.g1.levels), 10)
+        self.assertEqual(lab.pair.to_config()["ramp"], {"x": True, "y": True})
+
+    def test_one_output_at_once_and_the_other_in_steps(self):
+        lab = self.configure("g1_plain", "g2_plain", x=False)
+        lab.write("n", 8.0)
+        self.assertEqual(set(self.g1.levels), {4.0})
+        steps = [b - a for a, b in zip([0.0, *self.g2.levels], self.g2.levels)]
+        self.assertEqual(len(steps), 20)
+        self.assertAlmostEqual(max(steps), 0.2)
+        self.assertEqual(lab.levels(), (4.0, 4.0))
+
+    def test_a_declared_ramp_and_a_direct_write(self):
+        lab = self.configure("g1_plain", "g2_V", x=False)
+        self.g2.rate = 50.0
+        self.assertTrue(lab.write("n", 8.0).written)
+        self.assertEqual(len(self.g2.levels), 8)  # 0.5 V each
+        self.assertEqual((self.g1.levels, self.g2.levels[-1]), ([4.0], 4.0))
+        self.assertEqual(lab.pair.read_channel_value("n"), 8.0)
+
+    def test_a_declared_ramp_without_the_tick_is_refused(self):
+        lab = self.configure("g1_plain", "g2_V", x=False)
+        before = lab.pair.to_config()
+        with self.assertRaisesRegex(ValueError, "g2_V ramps it: tick Ramp"):
+            lab.channels.change_artificial(
+                lambda: lab.pair.apply_config({**before, "ramp": {"x": False, "y": False}})
+            )
+        self.assertEqual(lab.pair.to_config(), before)
+
+    def test_a_stop_during_the_ramp_leaves_the_direct_output(self):
+        lab = self.configure("g1_plain", "g2_V", x=False)
+        self.g2.on_write = lambda value: value > 1.0 and lab.pair.stop()
+        self.assertFalse(lab.write("n", 8.0).written)
+        self.assertEqual(self.g1.levels, [])
+        self.assertLess(self.g2.level, 2.0)
 
 
 class CompensatedTargetTests(GateCase):

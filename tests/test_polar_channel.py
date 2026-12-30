@@ -236,6 +236,12 @@ class WindowTests(PolarCase):
         self.assertEqual(self.polar.to_config(), before)
         self.assertEqual(self.page.name_edits["along"].text(), "along")
 
+    def test_without_the_ramp_a_move_is_one_write(self):
+        self.polar.apply_config({**self.polar.to_config(), "ramp": {"x": False, "y": False}})
+        with mock.patch.object(self.polar, "_write_original_channel_pair") as written:
+            self.write(ALONG, 3.0)
+        self.assertEqual([call.args[:2] for call in written.call_args_list], [(3.0, 0.0)])
+
     def test_a_click_uses_the_new_angle(self):
         self.page.new_boxes[2].setValue(90.0)
         self.page.plot.sig_clicked.emit(1.0, 3.0)

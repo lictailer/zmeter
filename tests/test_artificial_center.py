@@ -527,6 +527,36 @@ class WindowTests(CenterCase):
         self.assertEqual(self.linear.center, (0.5, 1.0))
         self.assertEqual(self.outputs(), (0.0, 0.0))
 
+    def test_the_ramp_tick(self):
+        page = self.page
+        self.assertEqual([box.isChecked() for box in page.ramp_boxes], [True, True])
+        page.ramp_boxes[0].setChecked(False)
+        self.assertIn("press Set Config", page.message_label.text())
+        page.setconfig_pushButton.click()
+        saved = json.loads(json.dumps(self.linear.to_config()))
+        self.assertEqual(saved["ramp"], {"x": False, "y": True})
+        self.assertEqual([box.isChecked() for box in page.ramp_boxes], [False, True])
+        page._show_config({name: value for name, value in saved.items() if name != "ramp"})  # an older file
+        self.assertEqual([box.isChecked() for box in page.ramp_boxes], [True, True])
+        page._show_config(saved)
+        # Another output starts with the ramp again.
+        page.ocx_nested_menu.set_chosen_one("c_A")
+        page._on_output_changed(page.ocx_nested_menu, page.ocx_readback_menu)
+        self.assertTrue(page.ramp_boxes[0].isChecked())
+
+    def test_the_ramp_of_a_device_cannot_be_switched_off(self):
+        page = self.page
+        with mock.patch.object(self.linear, "declares_ramp", lambda output: output == "b_A"):
+            page._show_config({**self.linear.to_config(), "ramp": {"x": False, "y": True}})
+            self.assertEqual([box.isEnabled() for box in page.ramp_boxes], [True, False])
+            self.assertEqual([box.isChecked() for box in page.ramp_boxes], [False, True])
+            self.assertEqual(page.ramp_boxes[1].text(), "by the device")
+            page._show_config({**self.linear.to_config(), "ramp": {"x": True, "y": False}})  # a file
+            with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+                page.setconfig_pushButton.click()
+            self.assertIn("tick Ramp", warning.call_args.args[2])
+        self.assertEqual(self.linear.original_channel_ramps, {"a_A": True, "b_A": True})
+
     def test_a_run_shows_the_new_center(self):
         self.router.set_center(LINEAR, {"a_A": 1.0, "b_A": 2.0}, "autopos")
         self.app.processEvents()
