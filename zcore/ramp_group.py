@@ -87,7 +87,8 @@ class RampGroup:
         self._period = 0.0
         self.abort_reason = ""
         self.stop_requested = False  # ``should_stop()`` ended the move
-        self.unread: set[int] = set()  # members without a start value
+        self.reading: set[int] = set()  # members that began to read their start values
+        self.unread: set[int] = set()  # members whose start values cannot be read
 
     # --- the caller -------------------------------------------------------
 
