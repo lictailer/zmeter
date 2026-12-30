@@ -166,8 +166,12 @@ class SearchSettings:
     objective: str = "maximize"
     minimum_score_change: float = 0.0
     move_to_best: bool = True
-    # Added to the selected (measured or fitted) focus Z for the final move only.
+    # Added to the selected (measured or fitted) focus Z for the final move. A
+    # relative search is centered on the starting Z minus this offset.
     final_offset: float = 0.0
+    # Full sweeps only: go back to the sweep start before the last move, so Z
+    # arrives moving upward like the measured points (mechanical backlash).
+    approach_from_start: bool = True
 
     def validate(self) -> None:
         if self.method not in ("adaptive_brent", "grid", "sweep_maximum", "sweep_gaussian"):
@@ -176,6 +180,8 @@ class SearchSettings:
             raise ValueError("Unknown Z search bounds mode")
         if type(self.move_to_best) is not bool:
             raise ValueError("move_to_best must be a boolean")
+        if type(self.approach_from_start) is not bool:
+            raise ValueError("approach_from_start must be a boolean")
         if finite(self.start_offset, "Search start") >= finite(self.stop_offset, "Search stop"):
             raise ValueError("Search start offset must be below stop offset")
         if finite(self.absolute_lower, "Absolute lower Z") >= finite(self.absolute_upper, "Absolute upper Z"):
@@ -398,6 +404,8 @@ class FocusResult:
     selected_position: float | None = None
     gaussian_fit: GaussianFit | None = None
     fit_error: str | None = None
+    search_center: float | None = None  # Relative bounds only.
+    returned_to_start: bool = False  # After a run without a usable focus.
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -460,21 +468,53 @@ def run_focus(axis: ZAxis, source: FocusSource, settings: AutofocusSettings,
     """Adaptive/grid search, or a full sweep with measured/ Gaussian selection.
 
     Bounds are either relative to one measured starting position or absolute.
-    Edge maxima and flat curves are reported without a final best-position move.
+    With move_to_best, relative bounds are centered on the starting position
+    minus the final offset. Edge maxima, flat curves and other runs without a
+    usable focus go back to the starting position instead of a best position.
     Exceptions/stop leave axes where their last completed command placed them.
     """
     settings.validate()
     checkpoint(stop)
     z, search = settings.z, settings.search
     origin = z.validate_target(axis.position())
-    lower = z.validate_target(search.absolute_lower if search.bounds_mode == "absolute" else origin + search.start_offset)
-    upper = z.validate_target(search.absolute_upper if search.bounds_mode == "absolute" else origin + search.stop_offset)
+    # Without the final move the offset is never applied, so it is not removed.
+    offset = finite(search.final_offset, "Final position offset") if search.move_to_best else 0.0
+    if search.bounds_mode == "absolute":
+        search_center, first_guess = None, origin
+        lower, upper = search.absolute_lower, search.absolute_upper
+    else:
+        # The previous run left Z at its focus plus the offset. Center on the
+        # focus, so the range does not move with the offset.
+        search_center = first_guess = origin - offset
+        lower, upper = search_center + search.start_offset, search_center + search.stop_offset
+    z.validate_target(lower)
+    z.validate_target(upper)
     axis.validate_path(lower, upper)
+    turn = None
+    if search.move_to_best and search.approach_from_start and search.method.startswith("sweep_"):
+        # A negative offset moves the turning point down by the same amount, so
+        # the upward travel is as long as the sweep's own travel to the focus.
+        turn = lower + min(0.0, offset)
+        try:
+            z.validate_target(turn)
+            axis.validate_path(turn, turn)
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError(f"Turning point {turn:g} {z.unit} (sweep start {lower:g} + offset {offset:g}) "
+                             f"is not allowed; no move made ({exc})") from exc
     records = history if history is not None else []
     cache: dict[float, FocusSample] = {}
     position_cache: dict[float, FocusSample] = {}
     score_fn = METRICS[search.metric].score
     sign = 1 if search.objective == "maximize" else -1
+
+    def last_move(target):
+        """Move to the resting position, upward from the turning point if one is set."""
+        if turn is not None and turn < target:
+            axis.move_to(turn, stop)
+        actual = finite(axis.move_to(target, stop), "Final Z readback")
+        if abs(actual - target) > z.tolerance:
+            raise RuntimeError(f"Final Z failed to reach {target:g}; readback was {actual:g}")
+        return actual
 
     def evaluate(target, level):
         checkpoint(stop)
@@ -510,7 +550,7 @@ def run_focus(axis: ZAxis, source: FocusSource, settings: AutofocusSettings,
         status = "complete"
         if search.method == "adaptive_brent":
             try:
-                status = _adaptive_brent(evaluate, origin, lower, upper, search, z.tolerance, sign)
+                status = _adaptive_brent(evaluate, first_guess, lower, upper, search, z.tolerance, sign)
             except _EvaluationBudgetReached:
                 status = "max_evaluations"
         elif search.method.startswith("sweep_"):
@@ -539,6 +579,7 @@ def run_focus(axis: ZAxis, source: FocusSource, settings: AutofocusSettings,
             status = "boundary_peak"
         result = FocusResult(origin, best.position, best.score, list(records), status)
         result.selected_position = best.position
+        result.search_center = search_center
         if search.method == "sweep_gaussian" and status == "complete":
             try:
                 result.gaussian_fit = fit_gaussian(records, search, z.tolerance, stop)
@@ -554,19 +595,21 @@ def run_focus(axis: ZAxis, source: FocusSource, settings: AutofocusSettings,
             # The final target is the selected focus Z plus the configured offset.
             # It must respect the Z limits and the setter's own limits; it does
             # not have to lie inside the search interval.
-            target = result.selected_position + finite(search.final_offset, "Final position offset")
+            target = result.selected_position + offset
             try:
                 z.validate_target(target)
                 axis.validate_path(target, target)
             except (RuntimeError, ValueError) as exc:
                 raise ValueError(
-                    f"Final target {result.selected_position:g} + offset {search.final_offset:g} "
+                    f"Final target {result.selected_position:g} + offset {offset:g} "
                     f"= {target:g} {z.unit} is not allowed; no final move made ({exc})") from exc
-            final = finite(axis.move_to(target, stop), "Final Z readback")
-            if abs(final - target) > z.tolerance:
-                raise RuntimeError("Final Z position did not confirm the selected focus position plus offset")
+            result.final_position = last_move(target)
             result.applied = True
-            result.final_position = final
+        elif search.move_to_best:
+            # No usable focus. Staying at the end of the search would center the
+            # next relative run there, and every later run would move further away.
+            result.final_position = last_move(origin)
+            result.returned_to_start = True
         else:
             result.final_position = finite(axis.position(), "Final Z readback")
         return result

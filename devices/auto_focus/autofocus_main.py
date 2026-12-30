@@ -297,31 +297,49 @@ class AutofocusMain(QtWidgets.QWidget):
         self._number(form, "search.final_offset", "Final position offset (added to selected focus Z)", 0)
         self.fields["search.final_offset"].setToolTip(
             "Final Z = selected (measured or fitted) focus Z + this value, in the selected Z unit. "
-            "The target must stay inside the Z limits. Applies to panel and scan autofocus runs "
+            "The target must stay inside the Z limits. Relative search bounds are centered on the starting Z "
+            "minus this value. Applies to panel and scan autofocus runs "
             "as soon as editing finishes (Enter or leaving the field).")
         self.fields["search.final_offset"].editingFinished.connect(self._apply_final_offset)
+        self.approach_start = QtWidgets.QCheckBox("Go back to the sweep start before the final move (backlash)")
+        self.approach_start.setToolTip(
+            "Full sweeps only. Z goes to the sweep start, then up to the final position, so it arrives in the "
+            "same direction as the measured points. The focus must be further above the sweep start than the "
+            "backlash. Applies to panel and scan autofocus runs as soon as it is clicked.")
+        # clicked, not toggled: loading a setup into the controls must not apply it.
+        self.approach_start.clicked.connect(self._apply_approach_start)
+        form.addRow(self.approach_start)
         self._note(form, "Choose relative bounds or absolute Z endpoints; all Z values use the selected Z unit, not XY image coordinates. "
                    "Full sweeps measure evenly spaced Z positions from lower to upper, with no refinement. Gaussian mode fits a baseline plus "
                    "Gaussian and selects its center; a failed/poor fit does not apply a final focus move. Adaptive search probes both directions, "
                    "expands uphill to bracket a peak, then uses bounded Brent (parabolic / golden-section steps). "
                    "It assumes a reasonably single-peaked curve, not a guaranteed global optimum. Effective precision is at least "
                    "twice the position confirmation tolerance. Grid search retains the original fixed sampling/refinement. "
-                   "Both reuse samples. A flat curve, boundary peak or evaluation limit is reported without a final best-position move. "
+                   "Both reuse samples. After a flat curve, boundary peak, failed fit or evaluation limit, Z goes back to its "
+                   "starting position if the move to the selected focus is checked. "
                    "Stop leaves the last completed position. An in-flight device command may need to finish first.")
 
     def _apply_final_offset(self):
-        # Push only the offset into the live settings so scan-triggered runs use
-        # it without pressing a panel button; other unapplied edits stay unapplied.
         value = self.fields["search.final_offset"].value()
+        self._apply_search_value("final_offset", value, "Final position offset",
+                                 f"{value:g} {self.logic.settings.z.unit}")
+
+    def _apply_approach_start(self):
+        checked = self.approach_start.isChecked()
+        self._apply_search_value("approach_from_start", checked, "Go back to the sweep start:",
+                                 "on," if checked else "off,")
+
+    def _apply_search_value(self, name, value, label, shown):
+        # Push only this value into the live settings so scan-triggered runs use
+        # it without pressing a panel button; other unapplied edits stay unapplied.
         current = self.logic.settings
-        if current.search.final_offset == value:
+        if getattr(current.search, name) == value:
             return
         try:
-            self.logic.apply_settings(replace(current, search=replace(current.search, final_offset=value)))
-            self.status_label.setText(f"Final position offset {value:g} {current.z.unit} applied to the next autofocus run "
-                                      "(panel or scan)")
+            self.logic.apply_settings(replace(current, search=replace(current.search, **{name: value})))
+            self.status_label.setText(f"{label} {shown} applied to the next autofocus run (panel or scan)")
         except Exception as exc:
-            self.status_label.setText("Autofocus error: final position offset not applied: " + str(exc))
+            self.status_label.setText(f"Autofocus error: {label.rstrip(':').lower()} not applied: {exc}")
 
     def read_settings(self):
         groups = {"z": {}, "source": {}, "search": {}, "output": {}}
@@ -335,7 +353,8 @@ class AutofocusMain(QtWidgets.QWidget):
         groups["source"].update(mode=self.source_mode.currentData(), position_xy=self.set_xy.isChecked())
         groups["source"]["roi"] = tuple(int(v.strip()) for v in groups["source"]["roi"].split(","))
         groups["search"].update(metric=self.metric.currentData(), objective=self.objective.currentData(),
-                                move_to_best=self.move_best.isChecked(), method=self.search_method.currentData(),
+                                move_to_best=self.move_best.isChecked(),
+                                approach_from_start=self.approach_start.isChecked(), method=self.search_method.currentData(),
                                 bounds_mode=self.bounds_mode.currentData())
         groups["output"].update(enabled=self.save_runs.isChecked(), save_frames=self.save_frames.isChecked())
         settings = AutofocusSettings(ZSettings(**groups["z"]), SourceSettings(**groups["source"]), SearchSettings(**groups["search"]), OutputSettings(**groups["output"]))
@@ -364,6 +383,7 @@ class AutofocusMain(QtWidgets.QWidget):
         self.set_xy.setChecked(settings.source.position_xy)
         self.convert_distance.setChecked(settings.z.convert_to_distance)
         self.move_best.setChecked(settings.search.move_to_best)
+        self.approach_start.setChecked(settings.search.approach_from_start)
         self.save_runs.setChecked(settings.output.enabled)
         self.save_frames.setChecked(settings.output.save_frames)
         self._update_mode_fields()
@@ -389,7 +409,7 @@ class AutofocusMain(QtWidgets.QWidget):
         form.addRow(browse)
         form.addRow(self.save_frames)
         self._note(form, "Off by default. Each run gets a unique folder containing settings, completed samples, outcome and score-versus-Z PNG. "
-                   "Stopped/failed runs retain completed data. No automatic return move is made. Image saving can use substantial space.")
+                   "Stopped/failed runs retain completed data. Stop or an error makes no automatic return move. Image saving can use substantial space.")
 
     def _choose_output_directory(self):
         directory = QtWidgets.QFileDialog.getExistingDirectory(self, "Autofocus results directory")
@@ -456,6 +476,8 @@ class AutofocusMain(QtWidgets.QWidget):
             widget = self.fields.get(key) or self.pickers[key]
             widget.parentWidget().layout().setRowVisible(widget, show)
         self.set_xy.parentWidget().layout().setRowVisible(self.set_xy, mode == "point")
+        self.approach_start.parentWidget().layout().setRowVisible(
+            self.approach_start, self.search_method.currentData() in ("sweep_maximum", "sweep_gaussian"))
 
     def _z_backend_changed(self):
         self._update_controls()

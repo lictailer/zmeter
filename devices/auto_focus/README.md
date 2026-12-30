@@ -116,8 +116,9 @@ need an adapter; a driver call may block until its own timeout.
 All methods read the initial Z and validate the entire interval before acquisition
 or motion. **Search bounds coordinates** selects relative or absolute coordinates.
 In relative mode, **Search lower bound (relative to starting Z)** and **Search upper bound
-(relative to starting Z)** define the interval as `starting_Z + lower_bound`
-through `starting_Z + upper_bound`. The starting Z is read once per run. These
+(relative to starting Z)** define the interval as `center + lower_bound`
+through `center + upper_bound`. The center is the starting Z, read once per run,
+minus the **Final position offset** (see below). These
 are not XY image boundaries. Adaptive search chooses positions within the interval;
 full sweeps explicitly travel lower-to-upper. Relative JSON keys remain
 `start_offset` and `stop_offset`. Absolute mode uses `absolute_lower` and
@@ -140,7 +141,7 @@ full sweep width (solutions at these width bounds are rejected). Duplicate
 acknowledged positions are averaged for the fit. Both axes are normalized before
 fitting to accommodate distance units and signal scales. A fit assumes a Gaussian
 with constant baseline, not arbitrary/multipeaked data; high R² alone does not
-prove physical focus. `fit_failed` records the reason and leaves the last completed
+prove physical focus. `fit_failed` records the reason and returns to the starting
 Z, without a final fitted-position move or a silent measured-maximum fallback.
 
 Adaptive defaults:
@@ -163,7 +164,11 @@ Smaller requested precision is not a guarantee of optical accuracy. Reference:
 [SciPy scalar optimization](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize_scalar.html).
 
 `flat_signal`, `boundary_peak`, `fit_failed` and adaptive `max_evaluations` return normally
-without a final best move; inspect them before unattended measurements. A complete
+without a final best move; inspect them before unattended measurements. With
+**Move to selected focus Z** checked, these runs go back to the Z where the run
+started (`returned_to_start` in the result). Otherwise Z would stay at the end of
+the search, the next relative run would be centered there, and each later run
+would move further away. A complete
 interior selection can be applied when **Move to selected focus Z** is checked.
 The selected position is the measured best for all methods except Gaussian mode,
 which uses the accepted fitted center. Its readback is confirmed, but no extra
@@ -173,6 +178,12 @@ focus acquisition is performed there.
 added to the selected focus Z for the final move only: final Z = selected focus
 Z + offset. The selected position (and the `auto_focus_focus` scan value) stays
 the measured or fitted best; `final_position` in the result includes the offset.
+The next relative search is centered on the starting Z minus the offset, which is
+the previous focus (`search_center` in the result), so the range does not shift by
+the offset. The current offset is always subtracted: after moving Z by hand or
+changing the offset, the first run can be off center by that amount. Absolute
+bounds do not use the offset, and neither does a run with **Move to selected
+focus Z** unchecked.
 The target must lie inside the Z limits and the setter's own limits, but not
 necessarily inside the search interval; otherwise the run raises an error and
 makes no final move. The field applies as soon as editing finishes (Enter or
@@ -182,7 +193,21 @@ this field cannot be loaded by a ZMeter version older than v1.0-beta.6 (unknown
 key). Exceptions propagate
 to scan error handling. No implicit grid fallback or search-range expansion is added.
 
-Stop/error retains completed samples and the last completed position, with no
+**Go back to the sweep start before the final move (backlash)** (Z search tab, on
+by default, full sweeps only) is for mechanics with backlash. A full sweep measures
+while moving upward, so the focus it finds is only valid when Z arrives from below.
+Z first goes from the top of the sweep to the sweep start, then up to the final
+position. The return after a run without a usable focus uses the same path. With a
+negative offset the turning point is lower by the same amount; it must be inside
+the Z limits, otherwise the run is refused before any motion. The focus must be
+further above the sweep start than the backlash. The adaptive and grid methods
+measure in both directions, so this approach cannot correct them; use a full sweep
+on such mechanics. An offset that was tuned without this approach may contain the
+backlash: measure it again. The checkbox applies as soon as it is clicked. Setups
+saved without this setting load with it on, and setups saved with it cannot be
+loaded by an older ZMeter version (unknown key).
+
+Stop or an error retains completed samples and the last completed position, with no
 automatic return/home/zero. Autofocus Stop waits for any in-flight routed command
 to return; the actuator's own Stop controls its internal segmentation. Termination
 waits instead of destroying a live worker. Settings freeze during active work.
@@ -239,7 +264,7 @@ run** and choose a results directory. This is off by default. Each enabled run
 reserves a unique timestamp/UUID subfolder before acquisition/motion, then saves
 `run.json` with actual settings, completed samples, outcome/error and result, plus
 `focus_curve.png` (including a Gaussian curve when applicable). Stopped/failed
-runs save completed samples and their curve; no automatic return move is added.
+runs save completed samples and their curve; saving adds no motion.
 If **Also save every acquired image** is checked, each image is saved as raw
 non-pickled `.npy` plus a `.png`. Otherwise only the score data/curve are saved.
 Image saving can be large and adds acquisition latency. Single-point runs do not
@@ -294,7 +319,8 @@ python -B -m unittest discover -s devices/arduino_steppers/tests -p 'test_*.py' 
 ```
 
 Coverage: adaptive/grid and both full sweeps, off-grid Gaussian peaks/dips,
-poor/numerically failed fits, absolute/relative bounds, fit/measurement export
+poor/numerically failed fits, final approach with simulated backlash, search
+center with an offset, return after a failed run, absolute/relative bounds, fit/measurement export
 distinction, both travel directions, initial peak, boundary/flat
 signals, budget exhaustion, small synthetic image noise, quantized positions,
 legacy method migration, signed/offset conversion, native limits before motion,
@@ -318,5 +344,8 @@ board upload, physical mechanics tests or native Windows PowerPoint validation.
    wanted; independently verify the achieved focus/position. Then set a small
    final position offset (for example 1 Z unit), run again and verify that the
    final Z is the selected focus Z plus the offset; set an offset that would
-   leave the Z limits and verify the error and that no final move is made. Test Stop on a
+   leave the Z limits and verify the error and that no final move is made. With the
+   backlash checkbox on, watch Z go to the sweep start and then up to the final
+   position, and compare the signal there with the peak of the curve. Repeat with a
+   blocked signal and verify that Z returns to its starting position. Test Stop on a
    reviewed small-range sweep: no automatic return/home move should occur.
