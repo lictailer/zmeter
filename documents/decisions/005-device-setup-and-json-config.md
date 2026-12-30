@@ -472,7 +472,9 @@ Made precise in phase 2 U1 (channel and window update, block 1):
   formulas and setup capture refer to device names. Renaming is allowed only in
   the Device Manager, with a warning; nothing is rewritten automatically.
 - `config/device_config.json` is machine-local and not in git. Moving to a new
-  release folder needs one "Load from a previous ZMeter folder".
+  release folder needs one "Load from a previous ZMeter folder", or a copy of
+  the whole `config` folder, which also brings the artificial channels, the
+  Shift Compensation mappings and the settings (experience update part 3).
 - Old-style drivers show weaker statuses ("Connected (not verified)", "not
   declared") until phase 5.
 

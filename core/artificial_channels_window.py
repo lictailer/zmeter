@@ -74,7 +74,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         self.delete_button.clicked.connect(self._on_delete)
         self.entry_list.currentItemChanged.connect(self._show_selected)
         self.entry_list.itemChanged.connect(self._on_item_edited)
-        self._show_entries()
+        self.show_entries()
 
     @property
     def _list(self):
@@ -95,7 +95,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             if self.entry_list.item(row).data(ENTRY_ROLE) == entry_id:
                 self.entry_list.setCurrentRow(row)
 
-    def _show_entries(self, selected: int | None = None) -> None:
+    def show_entries(self, selected: int | None = None) -> None:
         """Make the list and the pages match the session."""
         selected = self.selected_id() if selected is None else selected
         entries = self._list.entries
@@ -140,7 +140,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             change=partial(self._channels.change_artificial, entry_id=entry.entry_id),
         )
         page.logic.setParent(page)
-        page.sig_configured.connect(self._show_entries)
+        page.sig_configured.connect(self.show_entries)
         return page
 
     # --- the buttons ------------------------------------------------------
@@ -151,9 +151,9 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             entry = self._channels.change_artificial(mutate, entry_id)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Artificial channel", str(exc))
-            self._show_entries()
+            self.show_entries()
             return False
-        self._show_entries(getattr(entry, "entry_id", None))
+        self.show_entries(getattr(entry, "entry_id", None))
         return True
 
     def create(self, kind: str) -> None:
@@ -173,7 +173,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self, "Rename", str(exc))
         # Not inside the edit that is just ending.
-        QtCore.QTimer.singleShot(0, self._show_entries)
+        QtCore.QTimer.singleShot(0, self.show_entries)
 
     def _on_delete(self) -> None:
         entry = self._list.entry(self.selected_id())

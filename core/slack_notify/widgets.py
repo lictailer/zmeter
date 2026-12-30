@@ -78,7 +78,7 @@ class SlackPanel(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.active_checkbox = QtWidgets.QCheckBox("Active")
         self.email_edit = QtWidgets.QLineEdit()
-        self.email_edit.setPlaceholderText("your Slack email (not saved)")
+        self.email_edit.setPlaceholderText("your Slack email")
         self.test_button = QtWidgets.QPushButton("Test")
         self.token_button = QtWidgets.QPushButton()
         self.status_label = QtWidgets.QLabel("")

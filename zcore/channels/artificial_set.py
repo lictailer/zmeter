@@ -101,6 +101,25 @@ class ArtificialChannels:
         gone = self.entry(entry_id)
         self._entries = tuple(entry for entry in self._entries if entry is not gone)
 
+    def to_config(self) -> list[dict]:
+        """Every entry with its name, for the config folder."""
+        return [{"name": entry.name, **entry.channel.to_config()} for entry in self._entries]
+
+    def load_config(self, items: list[dict]) -> None:
+        """Replace the list with ``to_config`` data."""
+        self._entries = ()
+        for item in items:
+            channel = self._factories[item["type"]]()
+            channel.apply_config(item)
+            name = str(item.get("name") or "").strip()
+            if any(entry.name == name for entry in self._entries):
+                raise ArtificialNameError(f"There are two artificial channels named '{name}'.")
+            self._add(item["type"], channel, name)
+
+    def is_default(self, entry: ArtificialEntry) -> bool:
+        """True when nothing of ``entry`` was ever set."""
+        return entry.channel.to_config() == self._factories[entry.type]().to_config()
+
     def check_channel_names(self) -> None:
         """Raise when two entries publish the same scan channel."""
         owners: dict[str, str] = {}

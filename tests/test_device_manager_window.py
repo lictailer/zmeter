@@ -1421,6 +1421,7 @@ class StartTests(unittest.TestCase):
                 return window
 
             with mock.patch.object(DeviceManagerStart, "create_window", create_window), \
+                    mock.patch.object(start_zmeter, "CONFIG_DIR", Path(directory)), \
                     mock.patch.object(start_zmeter.MainWindow, "show", lambda self: None):
                 code = start_zmeter.run_device_manager_start(self.app, options, search=FakeSearch())
             return code, captured["start"], json.loads(working.read_text(encoding="utf-8"))

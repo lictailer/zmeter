@@ -48,8 +48,8 @@ The ZMeter release workflow must produce the expected Windows ZIP and
 `deployment-manifest.json`, bind the artifact to the release tag/commit/channel,
 include the named environment YAML, and preserve the
 published source unchanged.
-The release never contains `config/device_config.json` (gitignored): each
-installed folder starts without it, and the Device Manager's first start offers
+The release contains nothing of the `config` folder except the example
+(gitignored): each installed folder starts without `config/device_config.json`, and the Device Manager's first start offers
 "Load from a previous ZMeter folder" ([ADR
 005](decisions/005-device-setup-and-json-config.md), decision 3).
 Folders marked `export-ignore` in `.gitattributes` (root `archive/` and the content of

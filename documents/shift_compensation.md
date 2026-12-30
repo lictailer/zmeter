@@ -144,6 +144,10 @@ area without post-alignment.
 replaces the window's mappings and re-activates the ones saved active when
 they pass the checks. Nothing is restored automatically at startup.
 
+**Save All Config** in the main window writes the same set to
+`config/shift_compensation_set.json`, which loads by itself after the next
+Enter ZMeter.
+
 Each scan output JSON gets a `shift_compensation` record with the scan name,
 serial, time and every active mapping, and the scan log gets one line per
 active mapping. Formats: [data_format.md](data_format.md).

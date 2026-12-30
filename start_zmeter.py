@@ -11,6 +11,7 @@ from core.scanlist import ScanListShutdownStopError, ScanListShutdownTimeoutErro
 from core.shared_runtime import RuntimeServices
 from zcore import watchdog
 from zcore.device_config import CONFIG_PATH, WORKBOOK_GONE, DeviceConfigFileError
+from zcore.saved_settings import SavedSettings
 from zui import watchdog_timer
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent
@@ -18,6 +19,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parent
 WATCHDOG_LOG_DIR = REPOSITORY_ROOT / "data" / "watchdog"
 # The write audit log (zcore/safety.py), next to it.
 WRITE_LOG_DIR = REPOSITORY_ROOT / "data" / "write_log"
+# What this ZMeter folder remembers (not under version control).
+CONFIG_DIR = REPOSITORY_ROOT / CONFIG_PATH.parent
 
 
 class StartupWindow(QtWidgets.QWidget):
@@ -108,6 +111,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
     start = None
     startup_window = None
     entered: dict[str, object] = {}
+    saved_settings = SavedSettings(CONFIG_DIR)
     try:
         startup_window = StartupWindow()
         startup_window.show()
@@ -152,6 +156,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
                     device_config_path=start.working_path,
                     device_manager_window=manager_window,
                     write_log_dir=WRITE_LOG_DIR,
+                    saved_settings=saved_settings,
                 )
                 main_window.setWindowTitle("Main Window")
                 main_window.show()
