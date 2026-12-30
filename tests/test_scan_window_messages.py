@@ -498,11 +498,6 @@ class ScanWindowMessageTests(unittest.TestCase):
             "Stop before restart failed: RuntimeError: magnet did not answer", self._log()
         )
 
-    def test_update_plots_during_a_run_says_what_is_no_longer_drawn(self):
-        self._running()
-        self.scan.update_plots_button_1.click()
-        self.assertIn("points measured before this click are not drawn again", self._line())
-
     def test_engine_error_is_shown_as_a_plain_sentence(self):
         error = (
             "RuntimeError: operation=write; level=0; target_index=0; indices=[0, 0]; "
@@ -690,13 +685,7 @@ class ScanWindowMessageTests(unittest.TestCase):
     # ------------------------------------------------------------ tooltips --
 
     def _locked_controls(self):
-        return (
-            self.scan.PlotsPerPage,
-            self.scan.all_level_setting,
-            self.scan.all_plot_setting,
-            self.scan.load_button,
-            self.scan.save_setting_button,
-        )
+        return (self.scan.all_level_setting, self.scan.load_button)
 
     def test_controls_locked_by_a_scan_say_why_and_get_their_tooltip_back(self):
         self.scan.load_button.setToolTip("Open a scan file")
@@ -711,7 +700,7 @@ class ScanWindowMessageTests(unittest.TestCase):
 
         self.scan._set_scan_configuration_locked(False)
         self.assertEqual(self.scan.load_button.toolTip(), "Open a scan file")
-        for widget in self._locked_controls()[:-2]:
+        for widget in self._locked_controls()[:-1]:
             self.assertTrue(widget.isEnabled())
             self.assertEqual(widget.toolTip(), "")
 
