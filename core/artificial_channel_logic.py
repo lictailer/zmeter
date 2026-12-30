@@ -39,14 +39,6 @@ class ArtificialChannelLogic(QtCore.QObject):
         elif isinstance(event, LogEntry):
             self.sig_log.emit(event.level.upper(), event.message)
 
-    @property
-    def RAMP_INTER_STEP_DELAY_S(self):
-        return self.pair.RAMP_INTER_STEP_DELAY_S
-
-    @RAMP_INTER_STEP_DELAY_S.setter
-    def RAMP_INTER_STEP_DELAY_S(self, seconds):
-        self.pair.RAMP_INTER_STEP_DELAY_S = seconds
-
     def __getattr__(self, name):
         # Only names this object does not have itself end up here.
         if name == "pair":  # not built yet

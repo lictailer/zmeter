@@ -123,6 +123,7 @@ def run_device_manager_start(app, options, *, search=None, registry=None) -> int
             working_path=_working_file(options.profile),
             registry=registry,
             search=search,
+            saved_settings=saved_settings,
         )
         if start.has_working_file:
             try:

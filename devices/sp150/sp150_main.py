@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 from PyQt6 import QtCore, QtWidgets, uic
 
 from core.shared_runtime.visa import VisaRuntime
 from zui.panel_changes import forward_panel_jobs
+from zui.panel_settings import PanelSetting, PanelSettingsBox
 
 from .sp150_hardware import SP150Hardware
 from .sp150_logic import SP150Logic
@@ -40,6 +42,20 @@ class SP150(QtWidgets.QWidget):
             empty_response_retries=empty_response_retries,
         )
         self._connect_signals()
+        self.settings_box = PanelSettingsBox(self, (
+            PanelSetting(
+                "downward_settle_s", "Wait after a move to a shorter wavelength", "s",
+                downward_settle_s, 0.0, 100.0, partial(setattr, self.logic, "downward_settle_s"),
+                "The time before the wavelength is read back and the scan goes on.",
+            ),
+            PanelSetting(
+                "upward_settle_s", "Wait after a move to a longer wavelength", "s",
+                upward_settle_s, 0.0, 100.0, partial(setattr, self.logic, "upward_settle_s"),
+                "The time before the wavelength is read back and the scan goes on.",
+            ),
+        ))
+        self.layout().addWidget(self.settings_box)
+        self.use_saved_settings = self.settings_box.use
         self.label_3.setText("ready")
 
     def _connect_signals(self) -> None:

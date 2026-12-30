@@ -183,6 +183,9 @@ class SessionHost(Protocol):
         """Enter ZMeter. ``order`` is the device list's order; the devices
         are listed in it from now on."""
 
+    def rename_saved_settings(self, name: str, new_name: str) -> None:
+        """The saved panel settings of ``name`` now belong to ``new_name``."""
+
     def update_scan_channels(self, entry: DeviceEntry) -> None:
         """The entry's "Use in scans" ticks changed. The device is not
         rebuilt; its connection stays."""
@@ -404,6 +407,7 @@ class Session:
             problem = new_name_problem(new_name, [n for n in self._names() if n != name])
             if problem:
                 raise SessionError(problem)
+            self.host.rename_saved_settings(name, new_name)
             self._rebuild(item, replace(item.entry, name=new_name))
             self._dirty = True
             self._emit(DeviceListChanged(self._names()))

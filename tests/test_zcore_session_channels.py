@@ -36,7 +36,7 @@ class SessionChannelsTestCase(unittest.TestCase):
 
     def map_artificial(self, x="a_A", y="b_A"):
         pair = self.channels.artificial.entries[0].channel
-        pair.RAMP_INTER_STEP_DELAY_S = 0.0
+        pair.ramp_wait_ms = 0.0
         pair.apply_configuration(
             original_channel_x_name=x,
             original_channel_y_name=y,

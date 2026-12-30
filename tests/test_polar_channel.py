@@ -33,7 +33,7 @@ class PolarCase(unittest.TestCase):
         self.set = self.channels.artificial
         self.entry = self.channels.change_artificial(lambda: self.set.create("polar"))
         self.polar = self.entry.channel
-        self.polar.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.polar.ramp_wait_ms = 0.0
         self.configure()
 
     def configure(self, limits=(-10.0, 10.0), outputs=("a_A", "b_A"), **rest):

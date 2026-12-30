@@ -58,7 +58,7 @@ class SetCase(unittest.TestCase):
 
     def configure(self, entry, x, y, names, limits=(-10.0, 10.0)):
         channel = entry.channel
-        channel.RAMP_INTER_STEP_DELAY_S = 0.0
+        channel.ramp_wait_ms = 0.0
         self.channels.change_artificial(
             lambda: channel.apply_configuration(
                 x, y, *names, channel.default_coordinate_pairs, limits, limits, emit_signals=False

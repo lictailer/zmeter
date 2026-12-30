@@ -64,7 +64,7 @@ class CoupledArtificialMainWindow:
             original_channel_y_limits=(-1.0, 1.0),
             resolve_device_label=lambda _channel: "shared_device",
         ))
-        self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.artificial_channel_logic.pair.ramp_wait_ms = 0.0
 
     @property
     def channel_service(self):

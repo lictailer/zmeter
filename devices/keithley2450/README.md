@@ -17,7 +17,7 @@ The instrument must use its own SCPI command set: front panel MENU > System > Se
 ## Connect, disconnect
 
 - Connect starts with a device clear (GPIB SDC: drops a reply left by an interrupted session, changes no setting), checks `*IDN?` and `*LANG?`, and matches the measure function to the source function (source voltage measures current, source current measures voltage).
-- Then it initializes the instrument, like sm's K2450 setup. Each setting is read first and written only when it differs, so a 2450 that is already set up with the output on gets no write: current limit 100 nA (`:SOUR:VOLT:ILIM`), voltage limit 21 V (`:SOUR:CURR:VLIM`), source delay auto and source readback on (both functions), display backlight on (`ON50` if it was off), current measure range fixed at 1 uA (`:SENS:CURR:RANG:AUTO OFF`, `:SENS:CURR:RANG`), and last the output on. The output turns on at the programmed level, which connect does not change.
+- Then it initializes the instrument, like sm's K2450 setup. Each setting is read first and written only when it differs, so a 2450 that is already set up with the output on gets no write: the saved current limit, default 100 nA (`:SOUR:VOLT:ILIM`), voltage limit 21 V (`:SOUR:CURR:VLIM`), source delay auto and source readback on (both functions), display backlight on (`ON50` if it was off), current measure range fixed at the saved range, default 1 uA (`:SENS:CURR:RANG:AUTO OFF`, `:SENS:CURR:RANG`), and last the output on. The output turns on at the programmed level, which connect does not change.
 - The 1 uA range is there for speed: a level change takes 18 ms on it and about 0.4 s on the fixed 100 nA range (lab test 2026-12-18), at the cost of a coarser current reading. A range set on the front panel after connect stays until the next connect; on the 100 nA range the 2450 falls behind the 20 Hz ramp steps and finishes a ramp after ZMeter reports it done.
 - Never sends `*RST` and changes no other range.
 - Disconnect and shutdown send nothing: the output stays on or off, at its level. There is no safe value.
@@ -34,6 +34,8 @@ Panel groups, top to bottom: Connection, Source, Measurement, Settings.
 | `source_current` | scan control and readout, A, -1.05 to 1.05 | Same for current. Refused while sourcing voltage |
 | `voltage`, `current` | scan readouts (`MultiParameter`) | One `:READ? "defbuffer1", SOUR, READ`: the source value (source readback) and the measurement. One read serves both channels at a scan point |
 | `nplc` | panel, 0.01 to 10, snapshot | Written to both measure functions, so a mode change keeps it |
+| `current_limit` | panel, 1 nA to 1.05 A, snapshot | Default 100 nA. Written at once, read back, saved, and set again at each connect. A value the 2450 does not take is an error and is not saved |
+| `current_range` | panel, `10 nA` to `1 A`, snapshot | Default `1 uA`, a fixed range. Same rules; the limit and the range must fit together |
 | `voltage_ramp_rate`, `voltage_ramp_threshold` | panel, V/s and V, snapshot | Default 1 V/s and 0.5 V |
 | `current_ramp_rate`, `current_ramp_threshold` | panel, A/s and A, snapshot | Default 1 uA/s and 0.25 uA |
 

@@ -33,6 +33,7 @@ class Fake2450:
         self.resistance = 1e6  # ohm, for the simulated measurement
         self.errors = []
         self.log = []
+        self.ignored = ()  # settings the instrument refuses without an answer
         self.closed = False
         # A reply left unread by an interrupted session: the next query
         # fails until a device clear.
@@ -70,6 +71,8 @@ class Fake2450:
     def _write(self, command):
         head, _, argument = command.partition(" ")
         head = head.upper()
+        if head in self.ignored:
+            return
         if head == ":SOUR:FUNC":
             self.source_function = argument.strip().upper()[:4]
         elif head == ":SENS:FUNC":

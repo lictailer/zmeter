@@ -7,9 +7,9 @@ import pyqtgraph as pg
 
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
-from zui.panel_changes import add_paused_label, forward_panel_jobs
+from zui.panel_changes import add_paused_label, change_text, forward_panel_jobs
 
-from .sr860_logic import SR860_Logic
+from .sr860_logic import DEFAULT_AMPLITUDE_RAMP_RATE, DEFAULT_DC_RAMP_RATE, SR860_Logic
 
 
 class SR860(QtWidgets.QWidget):
@@ -50,6 +50,9 @@ class SR860(QtWidgets.QWidget):
         # ----- logic / model layer -----
         self.visa_runtime = visa_runtime or VisaRuntime()
         self.logic = SR860_Logic(self.visa_runtime)
+        for box in (self.amplitude_ramp_rate_doubleSpinBox, self.dc_ramp_rate_doubleSpinBox):
+            box.setKeyboardTracking(False)  # a rate counts when it is typed out
+        self._saved = None
         self.amplitude_ramp_rate_doubleSpinBox.setValue(
             self.logic.amplitude_ramp_rate_v_per_s
         )
@@ -275,6 +278,18 @@ class SR860(QtWidgets.QWidget):
     def _force_stop_on_owner(self):
         self.stop_timer()
 
+    def use_saved_settings(self, group):
+        """The Device Manager gives the place where the ramp rates are
+        saved."""
+        for key, box, default in (
+            ("amplitude_ramp_rate", self.amplitude_ramp_rate_doubleSpinBox, DEFAULT_AMPLITUDE_RAMP_RATE),
+            ("dc_ramp_rate", self.dc_ramp_rate_doubleSpinBox, DEFAULT_DC_RAMP_RATE),
+        ):
+            rate = group.get(key, default)
+            if isinstance(rate, (int, float)) and box.minimum() <= rate <= box.maximum():
+                box.setValue(rate)
+        self._saved = group
+
     def set_amplitude_ramp_rate(self, value):
         try:
             rate = self.logic.configure_amplitude_ramp_rate(value)
@@ -282,6 +297,9 @@ class SR860(QtWidgets.QWidget):
             self._append_log(str(exc), level="ERROR")
             return
         self._append_log(f"Amplitude ramp rate set to {rate:g} V/s.", level="INFO")
+        if self._saved is not None:
+            self._saved.set("amplitude_ramp_rate", rate, DEFAULT_AMPLITUDE_RAMP_RATE)
+            self.panel_changed.emit(change_text("set_amplitude_ramp_rate", f"{rate:g} V/s"))
 
     def set_dc_ramp_rate(self, value):
         try:
@@ -290,6 +308,9 @@ class SR860(QtWidgets.QWidget):
             self._append_log(str(exc), level="ERROR")
             return
         self._append_log(f"DC ramp rate set to {rate:g} mV/s.", level="INFO")
+        if self._saved is not None:
+            self._saved.set("dc_ramp_rate", rate, DEFAULT_DC_RAMP_RATE)
+            self.panel_changed.emit(change_text("set_dc_ramp_rate", f"{rate:g} mV/s"))
 
     def stop_ramp_from_ui(self, _checked=False):
         self.logic.request_force_stop("SR860 Stop ramp button")

@@ -73,6 +73,7 @@ class PolarChannel(OutputPairChannel):
             [tuple(limits[axis]) for axis in "xy"],
             [str(readbacks.get(axis) or "") for axis in "xy"],
             config.get("ramp"),
+            config.get("ramp_steps"),
         )
         self.artificial_channels = names
         self.angle = _finite(config.get("angle", 0.0), "angle")

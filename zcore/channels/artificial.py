@@ -41,8 +41,6 @@ class ArtificialChannelPair(OutputPairChannel):
 
     type = "linear"
 
-    RAMP_DIVISOR = 100
-
     DEFAULT_ORIGINAL_CHANNEL_X_NAME = "nidaq_0_AO0"
     DEFAULT_ORIGINAL_CHANNEL_Y_NAME = "nidaq_0_AO1"
     DEFAULT_ARTIFICIAL_CHANNEL_X_NAME = "n"
@@ -110,11 +108,12 @@ class ArtificialChannelPair(OutputPairChannel):
         original_channel_x_readback: str = "",
         original_channel_y_readback: str = "",
         ramp: dict[str, bool] | None = None,
+        ramp_steps: dict[str, float] | None = None,
         center: tuple[float, float] | None = None,
         emit_signals: bool = True,
     ) -> dict[str, Any]:
         """Install a configuration; nothing is read or written. A readback ""
-        is the default one of its channel. ``ramp``: see
+        is the default one of its channel. ``ramp``, ``ramp_steps``: see
         ``_install_outputs``. ``center``: see
         ``construct_coordinate_relation``."""
         self.original_channel_x_name = original_channel_x_name
@@ -127,6 +126,7 @@ class ArtificialChannelPair(OutputPairChannel):
             (original_channel_x_limits, original_channel_y_limits),
             (original_channel_x_readback, original_channel_y_readback),
             ramp,
+            ramp_steps,
         )
         self.construct_coordinate_relation(coordinate_pairs, center)
         self._forget_commanded_values()
@@ -194,6 +194,7 @@ class ArtificialChannelPair(OutputPairChannel):
             original_channel_x_readback=str(readbacks.get("x") or ""),
             original_channel_y_readback=str(readbacks.get("y") or ""),
             ramp=config.get("ramp"),
+            ramp_steps=config.get("ramp_steps"),
             center=None if center is None else (float(center["x"]), float(center["y"])),
             emit_signals=emit_signals,
         )
@@ -396,12 +397,9 @@ class ArtificialChannelPair(OutputPairChannel):
     def _compute_artificial_step_sizes(self) -> tuple[float, float]:
         ax_low, ax_high = self.artificial_channel_limits[self.artificial_channel_x_name]
         ay_low, ay_high = self.artificial_channel_limits[self.artificial_channel_y_name]
-        step_x = self._ceil_to_one_significant_digit(
-            max(0.0, ax_high - ax_low) / float(self.RAMP_DIVISOR)
-        )
-        step_y = self._ceil_to_one_significant_digit(
-            max(0.0, ay_high - ay_low) / float(self.RAMP_DIVISOR)
-        )
+        steps = 100.0 / self.ramp_step_percent
+        step_x = self._ceil_to_one_significant_digit(max(0.0, ax_high - ax_low) / steps)
+        step_y = self._ceil_to_one_significant_digit(max(0.0, ay_high - ay_low) / steps)
         return step_x, step_y
 
     def _build_artificial_ramp_waypoints(

@@ -297,6 +297,7 @@ class RealQueueRunHidesTheScanWindowTests(unittest.TestCase):
             getter_equipment_info=GETTERS,
             main_window=self.main_window,
         )
+        self.scan_list.logic.wait_between_items_s = 0.0
         self.main_window.scanlist = self.scan_list
         self.addCleanup(self._cleanup_widgets)
 
@@ -616,6 +617,7 @@ class RealScansRunByTheQueueTests(unittest.TestCase):
             getter_equipment_info=GETTERS,
             main_window=self.main_window,
         )
+        self.scan_list.logic.wait_between_items_s = 0.0
         self.main_window.scanlist = self.scan_list
         self.addCleanup(self._cleanup_widgets)
 

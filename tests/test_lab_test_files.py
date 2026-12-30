@@ -407,7 +407,7 @@ class _Bench:
             original_channel_x_limits=data["original_channel_limits"]["x"],
             original_channel_y_limits=data["original_channel_limits"]["y"],
         ))
-        self.artificial_channel_logic.RAMP_INTER_STEP_DELAY_S = 0.0
+        self.artificial_channel_logic.pair.ramp_wait_ms = 0.0
 
         self.shift_compensation_logic = ShiftCompensationLogic(
             value_record=self.channel_value_record

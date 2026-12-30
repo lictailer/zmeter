@@ -267,6 +267,28 @@ class RampTests(DeviceCase):
         self.connect()
         self.assertEqual(self.runner.get("voltage_ramp_rate", source="panel").value, 2.5)
 
+    def test_current_limit_and_range_are_saved_and_set_before_the_output_turns_on(self):
+        self.assertTrue(self.runner.set("current_range", 1e-5, source="panel").ok)
+        self.assertTrue(self.runner.set("current_limit", 2e-6, source="panel").ok)
+        self.assertEqual((self.instrument.ilim, self.instrument.current_range), (2e-6, 1e-5))
+        self.assertTrue(self.runner.disconnect(source="test").ok)
+        self.instrument.front_panel(output=False)
+        self.instrument.ilim, self.instrument.current_range = 1e-3, 1e-7
+        self.instrument.clear_log()
+        self.assertTrue(self.runner.connect(ADDRESS, source="test").ok)
+        self.assertEqual(
+            writes(self.instrument.commands()),
+            [":SOUR:VOLT:ILIM 2e-06", ":SENS:CURR:RANG 1e-05", ":OUTP ON"],
+        )
+        self.assertEqual(self.runner.get("current_range", source="panel").value, 1e-5)
+
+    def test_a_limit_the_instrument_does_not_take_is_reported_and_not_saved(self):
+        self.instrument.ignored = (":SOUR:VOLT:ILIM",)
+        result = self.runner.set("current_limit", 5e-9, source="panel")
+        self.assertEqual(result.status, Status.FAILED)
+        self.assertIn("did not take the current limit 5e-09 A, it has 1.000000E-07 A", result.reason)
+        self.assertFalse(self.settings_path.exists())
+
     def test_source_current_is_refused_while_sourcing_voltage(self):
         result = self.runner.set("source_current", 1e-9, source="scan")
         self.assertEqual(result.status, Status.FAILED)
@@ -331,7 +353,7 @@ class ModeAndReadTests(DeviceCase):
         self.assertEqual(set(groups.values()), {"Source", "Settings"})
         self.assertEqual(
             [n for n, g in groups.items() if g == "Settings"],
-            ["nplc", "voltage_ramp_rate", "voltage_ramp_threshold", "current_ramp_rate",
+            ["nplc", "current_limit", "current_range", "voltage_ramp_rate", "voltage_ramp_threshold", "current_ramp_rate",
              "current_ramp_threshold"],
         )
 

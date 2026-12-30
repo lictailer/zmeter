@@ -83,7 +83,7 @@ class CenterCase(unittest.TestCase):
         outputs = {"original_channels": {"x": "a_A", "y": "b_A"}}
         limits = {"original_channel_limits": {"x": [-10.0, 10.0], "y": [-10.0, 10.0]}}
         for channel in (self.linear, self.polar):
-            channel.RAMP_INTER_STEP_DELAY_S = 0.0
+            channel.ramp_wait_ms = 0.0
             config = {**channel.to_config(), "readbacks": {}, **outputs, **limits}
             self.channels.change_artificial(lambda: channel.apply_config(config))
 

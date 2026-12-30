@@ -23,6 +23,7 @@ from zcore.device_config import (
     load_known_addresses,
 )
 from zcore.events import EventBus
+from zcore.saved_settings import SavedSettings
 from zcore.scan_settings import CHANNEL_DEFAULTS_PATH, load_channel_defaults
 from zcore.session import Session
 
@@ -43,6 +44,7 @@ class DeviceManagerStart:
         working_path: str | Path | None = None,
         registry: DriverRegistry | None = None,
         search=None,
+        saved_settings: SavedSettings | None = None,
     ):
         self.repository_root = Path(repository_root)
         self.working_path = Path(working_path) if working_path else self.repository_root / CONFIG_PATH
@@ -51,7 +53,7 @@ class DeviceManagerStart:
         self.runtime_services = runtime_services
         self.registry = registry or build_default_registry()
         self.drivers = self.registry.device_config_drivers()
-        self.manager = DeviceManager(self.registry, runtime_services)
+        self.manager = DeviceManager(self.registry, runtime_services, saved_settings)
         self.bus = EventBus()
         self.host = ManagerSessionHost(self.manager, bus=self.bus)
         self.channel_defaults, self.channel_default_warnings = self._load_channel_defaults()

@@ -10,6 +10,9 @@ import time
 from core.shared_runtime.visa import VisaRuntime
 from core.shared_runtime.visa_qt import VisaResourceRefresh
 from zui.panel_changes import change_text, forward_panel_jobs
+from zui.panel_settings import PanelSetting, PanelSettingsBox
+
+DEFAULT_RAMP_RATE_V_PER_S = 1.0
 
 
 class Keithley24xx(QtWidgets.QWidget):
@@ -26,9 +29,42 @@ class Keithley24xx(QtWidgets.QWidget):
         self.visa_refresh = VisaResourceRefresh(
             self.visa_runtime, self.address_cb, self
         )
-        self.ramp_rate_label.setText(
-            f"Current ramp rate: {self.logic.ramp_rate:.2e} V/s"
-        )
+        self.ramp_rate.setMinimum(0.01)  # a ramp cannot be switched off
+        self.settings_box = PanelSettingsBox(self, (
+            PanelSetting(
+                "current_compliance", "Current compliance", "A", 1e-5, 1e-9, 1.05,
+                lambda value: self.logic.configure_compliance(current_a=value),
+                "Highest current while the instrument sources voltage.",
+            ),
+            PanelSetting(
+                "voltage_compliance", "Voltage compliance", "V", 200.0, 2e-4, 1100.0,
+                lambda value: self.logic.configure_compliance(voltage_v=value),
+                "Highest voltage while the instrument sources current.",
+            ),
+            PanelSetting(
+                "ramp_updates", "Ramp steps per second", "1/s", 100.0, 5.0, 1000.0,
+                self.logic.update_points_per_sec,
+                "One ramp step is the ramp rate divided by this number.",
+            ),
+        ))
+        self.layout().addWidget(self.settings_box)
+        self._saved = None
+        self._use_ramp_rate(DEFAULT_RAMP_RATE_V_PER_S)
+
+    def use_saved_settings(self, group):
+        """The Device Manager gives the place where this device's settings are
+        saved."""
+        self.settings_box.use(group)
+        self._saved = group
+        rate = group.get("ramp_rate", DEFAULT_RAMP_RATE_V_PER_S)
+        low, high = self.ramp_rate.minimum(), self.ramp_rate.maximum()
+        if isinstance(rate, (int, float)) and low <= rate <= high:
+            self._use_ramp_rate(float(rate))
+
+    def _use_ramp_rate(self, rate):
+        self.ramp_rate.setValue(rate)
+        self.ramp_rate_label.setText(f"Current ramp rate: {rate:.2e} V/s")
+        self.logic.ramp_rate = rate
 
     def connect_visa(self, addr):
         if self.is_connected:
@@ -67,11 +103,9 @@ class Keithley24xx(QtWidgets.QWidget):
 
     def set_ramp_rate(self):
         val = float(self.ramp_rate.value())
-        t = f"Current ramp rate: {val:.2e} V/s"
-        self.ramp_rate_label.setText(t)
-        self.logic.ramp_rate = val
-        # Maintain backward-compatibility for any code that still reads volt_ramp_step
-        self.logic.volt_ramp_step = val / self.logic.points_per_sec
+        self._use_ramp_rate(val)
+        if self._saved is not None:
+            self._saved.set("ramp_rate", val, DEFAULT_RAMP_RATE_V_PER_S)
         self.panel_changed.emit(change_text("set_ramp_rate", f"{val:g} V/s"))
 
     def set_nplc_from_ui(self):

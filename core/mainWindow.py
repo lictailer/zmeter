@@ -199,6 +199,7 @@ class MainWindow(QtWidgets.QWidget):
             setter_equipment_info=self.setter_equipment_info,
             main_window=self,
             getter_equipment_info=self.getter_equipment_info,
+            saved_settings=self.saved_settings.group("queue"),
         )
         self.scanlist.show()
         self.scanlist.setWindowTitle("Scan List")

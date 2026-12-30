@@ -20,6 +20,7 @@ from zcore.channels import (
     WriteStatus,
 )
 from zcore.results import DeviceOperationError
+from zcore.saved_settings import SavedSettings
 
 from .scan import Scan, data_folder
 from .channel_check import (
@@ -45,6 +46,7 @@ from .slack_notify import SLACK_NOTIFICATION_CHANNEL
 # be tried again). Devices can no longer be added or removed while ZMeter runs.
 CLOSING_TEXT = "ZMeter is closing (if it stays open, close it again)."
 STOP_ON_FAILURE_LABEL = "Stop on failure"
+DEFAULT_QUEUE_WAIT_S = 2.0
 
 
 class QueueItemRefusedError(RuntimeError):
@@ -1265,6 +1267,7 @@ class ScanListLogic(QtCore.QThread):
     def __init__(self, queue_model=None):
         super().__init__()
         self.queue_model = queue_model or LiveQueueModel()
+        self.wait_between_items_s = DEFAULT_QUEUE_WAIT_S
 
     @property
     def current_worker(self):
@@ -1356,7 +1359,9 @@ class ScanListLogic(QtCore.QThread):
                 continue
             if self.queue_model.failure_stop_pending:
                 continue
-            QtCore.QThread.sleep(2)
+            wait_until = time.monotonic() + self.wait_between_items_s
+            while time.monotonic() < wait_until and not (self.stop_now_requested or self.stop_after_current):
+                QtCore.QThread.msleep(50)
 
         stop_reason = self.queue_model.run_stop_reason or "completed"
         self.sig_queue_stopped.emit(stop_reason)
@@ -1383,9 +1388,11 @@ class ScanList(QtWidgets.QWidget):
         setter_equipment_info=None,
         main_window=None,
         getter_equipment_info=None,
+        saved_settings=None,
     ):
         super().__init__()
         uic.loadUi(r"core/ui/scanlist.ui", self)
+        self._saved_settings = saved_settings or SavedSettings().group("queue")
         self.gridLayout.setColumnStretch(0, 1)  # available
         self.gridLayout.setColumnStretch(1, 0)  # separator line
         self.gridLayout.setColumnStretch(2, 1)  # queue
@@ -1487,6 +1494,21 @@ class ScanList(QtWidgets.QWidget):
         self.queue_model.set_stop_on_failure(True)
         self.stop_on_failure_checkBox.toggled.connect(
             self.queue_model.set_stop_on_failure
+        )
+        self.queue_wait_spinBox = QtWidgets.QDoubleSpinBox()
+        self.queue_wait_spinBox.setRange(0.0, 3600.0)
+        self.queue_wait_spinBox.setKeyboardTracking(False)
+        self.queue_wait_spinBox.setPrefix("Wait ")
+        self.queue_wait_spinBox.setSuffix(" s")
+        self.queue_wait_spinBox.setToolTip("The time between two queue items. Saved; default 2 s.")
+        saved_wait = self._saved_settings.get("wait_s", DEFAULT_QUEUE_WAIT_S)
+        self.queue_wait_spinBox.setValue(
+            saved_wait if isinstance(saved_wait, (int, float)) else DEFAULT_QUEUE_WAIT_S
+        )
+        self.logic.wait_between_items_s = self.queue_wait_spinBox.value()
+        self.queue_wait_spinBox.valueChanged.connect(self._on_queue_wait_changed)
+        self.horizontalLayout_4.insertWidget(
+            self.horizontalLayout_4.indexOf(self.stop_on_failure_checkBox) + 1, self.queue_wait_spinBox
         )
         self.start_pushButton.clicked.connect(self.start_queue)
         self.stop_pushButton.clicked.connect(self.stop_current_scan)
@@ -2419,6 +2441,10 @@ class ScanList(QtWidgets.QWidget):
         if self._log_ready:
             for line in lines:
                 self.logStatus_textEdit.append(line)
+
+    def _on_queue_wait_changed(self, seconds):
+        self.logic.wait_between_items_s = seconds
+        self._saved_settings.set("wait_s", seconds, DEFAULT_QUEUE_WAIT_S)
 
     def _remember_catalog_channels(
         self,

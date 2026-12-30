@@ -295,6 +295,10 @@ class MFLILogic(QtCore.QObject):
     def monitoring_request(self, enabled: bool):
         self._worker.monitoring(enabled)
 
+    def configure_ramp_rate(self, v_per_s: float):
+        """The rate of the next amplitude and DC moves."""
+        self._worker.hardware.ramp_rate_v_per_s = float(v_per_s)
+
     def request(self, action: str, *args, timeout_ms=10_000) -> Future:
         """Nonblocking UI API; completions arrive as signals on the UI thread."""
         if not self._worker.isRunning():

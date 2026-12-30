@@ -65,7 +65,11 @@ ARTIFICIAL_DEVICE = "artificial_channel"
 # One reading of the two original channels serves the artificial channels of a
 # scan point for this long.
 SHARED_READING_AGE_S = 1.0
-STEPS_PER_RANGE = 100  # small steps for outputs that do not ramp together
+# The small steps of outputs that do not ramp together: (lowest, default,
+# highest) of the settings ``ramp_steps`` of a channel. A wait may be 0; the
+# step has a highest value, so a move cannot become one jump by it.
+STEP_PERCENT = (0.01, 1.0, 10.0)
+STEP_WAIT_MS = (0.0, 20.0, 10000.0)
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,16 @@ class ArtificialCenterChanged:
     center: tuple[float, float]
 
 
+def _in_range(value, bounds, what: str, unit: str) -> float:
+    """``value`` as a number between the first and the last of ``bounds``;
+    None is the middle one."""
+    low, default, high = bounds
+    value = default if value is None else float(value)
+    if not low <= value <= high:
+        raise ValueError(f"The {what} must be {low:g} to {high:g} {unit}.")
+    return value
+
+
 class OutputPairChannel:
     """See the module docstring.
 
@@ -110,7 +124,6 @@ class OutputPairChannel:
     """
 
     type = ""
-    RAMP_INTER_STEP_DELAY_S = 0.02
     _LOG = "[ArtificialChannelLogic]"
     # Scan channels that change where the movers lead without moving. The
     # count of refused points before a scan leaves a sweep of them out.
@@ -121,6 +134,8 @@ class OutputPairChannel:
         "original_channel_limits",
         "original_channel_readbacks",
         "original_channel_ramps",
+        "ramp_step_percent",
+        "ramp_wait_ms",
         "center",
         "_commanded_artificial_values",
         "_scan_target_artificial_values",
@@ -166,6 +181,8 @@ class OutputPairChannel:
         self.original_channel_limits: dict[str, tuple[float, float]] = {}
         self.original_channel_readbacks: dict[str, str] = {}
         self.original_channel_ramps: dict[str, bool] = {}
+        self.ramp_step_percent = STEP_PERCENT[1]
+        self.ramp_wait_ms = STEP_WAIT_MS[1]
         self.center = (0.0, 0.0)
         self._centers_used: list[dict] = []
         self.state: dict[str, Any] = {}
@@ -191,14 +208,16 @@ class OutputPairChannel:
         with the target. ``found_outside``: the outputs were read outside their
         limits, and the steps only bring them back.
 
-        Here a straight line of the outputs in steps of 1/100 of their range.
+        Here a straight line of the outputs in steps of ``ramp_step_percent``
+        of their range.
         An output with ``jumps`` gets its target in the first step."""
         start = self._present_outputs
+        share = self.ramp_step_percent / 100.0
         count = 1
         for name, here, there, jump in zip(self.original_channels, start, outputs, jumps):
             low, high = self.original_channel_limits[name]
             if high > low and not jump:
-                count = max(count, math.ceil(abs(there - here) * STEPS_PER_RANGE / (high - low) - 1e-9))
+                count = max(count, math.ceil(abs(there - here) / share / (high - low) - 1e-9))
         steps = []
         for index in range(1, count):
             point = tuple(
@@ -297,15 +316,20 @@ class OutputPairChannel:
 
     # --- configuration ------------------------------------------------------
 
-    def _install_outputs(self, outputs, limits, readbacks, ramp=None) -> None:
+    def _install_outputs(self, outputs, limits, readbacks, ramp=None, ramp_steps=None) -> None:
         """Set the two outputs with their limits and readbacks ("" is the
         default one). ``ramp`` (``{"x": bool, "y": bool}``, a missing one is
         True): False writes the target at once, which is refused for an output
-        whose device declares a ramp. Nothing is read or written."""
-        ramp = dict(ramp or {})
+        whose device declares a ramp. ``ramp_steps`` (``{"step_percent":
+        number, "wait_ms": number}``, a missing one is the default): the small
+        steps. Nothing is read or written."""
+        ramp, ramp_steps = dict(ramp or {}), dict(ramp_steps or {})
+        step_percent = _in_range(ramp_steps.get("step_percent"), STEP_PERCENT, "ramp step", "% of the range")
+        wait_ms = _in_range(ramp_steps.get("wait_ms"), STEP_WAIT_MS, "wait after a ramp step", "ms")
         for axis, name in zip("xy", outputs):
             if not ramp.get(axis, True) and self.declares_ramp(str(name)):
                 raise ValueError(f"The device of {name} ramps it: tick Ramp for it.")
+        self.ramp_step_percent, self.ramp_wait_ms = step_percent, wait_ms
         self.original_channels = tuple(str(name) for name in outputs)
         self.original_channel_limits = {
             name: self._normalize_limit(limit, name)
@@ -325,6 +349,7 @@ class OutputPairChannel:
                 axis: self.readback_of(name) for axis, name in zip("xy", self.original_channels)
             },
             "ramp": {axis: self.original_channel_ramps[name] for axis, name in zip("xy", self.original_channels)},
+            "ramp_steps": {"step_percent": self.ramp_step_percent, "wait_ms": self.ramp_wait_ms},
             "original_channel_limits": {
                 axis: [float(bound) for bound in self.original_channel_limits[name]]
                 for axis, name in zip("xy", self.original_channels)
@@ -470,7 +495,7 @@ class OutputPairChannel:
             last_state = dict(self.state)
             self.events.publish(ArtificialStateChanged(self.state))
             if index < len(steps) - 1:
-                time.sleep(self.RAMP_INTER_STEP_DELAY_S)
+                time.sleep(self.ramp_wait_ms / 1000.0)
 
         self._sync_scan_target_to_commanded()
         if not is_scan_write:
