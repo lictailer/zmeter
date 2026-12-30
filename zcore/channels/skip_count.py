@@ -6,8 +6,9 @@ Nothing is read from or written to a device here. The count covers the scan
 and device limits of every swept channel and, for the artificial channel, the
 limits of its two original channels. It leaves out the points of
 ``compensated_target_*`` channels, because their correction depends on values
-that only exist during the scan, and of a polar channel whose center the scan
-moves; the report at the end of the scan has them.
+that only exist during the scan, and of an artificial channel whose center the
+scan moves, itself or with an autoposition run; the report at the end of the
+scan has them.
 
 A channel of an artificial channel that is not swept counts with its present
 value. The count looks at the targets, not at the ramps
@@ -54,9 +55,10 @@ def count_skipped_points(service, levels: Sequence[tuple[Sequence[str], np.ndarr
     found = []
     coupled = set()
     swept = {channel for level in rows for channel in level}
-    for group, preview, settings in service.coupled_previews():
+    for group, preview, settings, devices in service.coupled_previews():
         coupled |= group
-        if preview is not None and not settings & swept:
+        moved = settings & swept or devices & {channel.device for channel in swept}
+        if preview is not None and not moved:
             found.append(_count_group(service, group, preview, rows, sizes))
     for index, level in enumerate(rows):
         runs = prod(sizes[index + 1 :])

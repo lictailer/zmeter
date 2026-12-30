@@ -81,6 +81,27 @@ class DeviceCommandRouter(QtCore.QObject):
             ChannelId(device, channel), value, WriteSource.ROUTER
         )
 
+    # The center of an artificial channel, for a device that finds a position
+    # (devices/auto_position). ``outputs`` are the full names of the two
+    # channels it moves. Each raises ``ValueError`` when the center cannot
+    # come from there.
+
+    def artificial_names(self) -> tuple[str, ...]:
+        """The names in the list of the Artificial Channel window."""
+        return tuple(entry.name for entry in self.channels.artificial.entries)
+
+    def check_center(self, name: str, outputs) -> None:
+        self.channels.center_channel(name, outputs)
+
+    def prepare_center(self, name: str, outputs) -> None:
+        """Before the first move of a run."""
+        self.channels.center_channel(name, outputs).prepare_center_run()
+
+    def set_center(self, name: str, point: dict[str, float], device: str) -> None:
+        """The run of ``device`` left the outputs at ``point`` (``{output:
+        value}``): the new center."""
+        self.channels.center_channel(name, tuple(point)).take_center(point, device)
+
     def route_command(self, request: object) -> dict:
         if not isinstance(request, dict):
             return self._make_error_response(

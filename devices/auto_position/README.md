@@ -180,14 +180,17 @@ suffix keeps folders distinct. The key is exact in float64 scan data; display it
 with zero decimals when searching. Existing folders are not renamed, settings and
 reference formats are unchanged, and `run_key` is optional additive run metadata.
 
-### Linecuts through the found point
+### Scans around the found point
 
-A **Polar** artificial channel can take its center from this device: choose
-**Follow auto_position** in the Artificial Channel window. It must use the same
-two output channels as this map, X first; with Shift Compensation both use the
-compensated targets. After every run, corrected or fallback, the center is the
-commanded point plus the offset set there. Acquiring a new reference clears
-it: run a positioning before the next linecut.
+An artificial channel, linear or polar, can take its center from this device.
+Tick **Set the center of the artificial channel** in the **Auto Position** tab
+and choose the channel. After every run, corrected or fallback, the commanded
+point is the new (0, 0) of that channel. Acquiring a reference does not change
+it. Both must move the same two outputs; with Shift Compensation both use the
+compensated targets. A run that cannot set the center fails before it moves
+anything. The tick and the choice apply at once and are part of a saved setup;
+an older ZMeter refuses a setup saved with them. A new name in the Artificial
+Channel window is followed.
 
 ## Persistence, limits and lifecycle
 

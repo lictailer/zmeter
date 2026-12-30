@@ -15,6 +15,15 @@ from .position_logic import AutoPositionLogic
 class MapNumber(QtWidgets.QDoubleSpinBox):
     """Keep the compact scan row readable without hiding stored decimal places."""
 
+    def __init__(self):
+        super().__init__()
+        # The text has a point as the decimal mark, so read it that way too,
+        # whatever the system uses.
+        self.setLocale(QtCore.QLocale.c())
+
+    def validate(self, text, position):
+        return super().validate(text.replace(",", "."), position)
+
     def textFromValue(self, value):
         return f"{value:.{self.decimals()}f}".rstrip("0").rstrip(".") or "0"
 
@@ -147,6 +156,19 @@ class MapView(QtWidgets.QWidget):
             self.sig_point.emit(x, y)
 
 
+class CenterMenu(QtWidgets.QComboBox):
+    """Asks for its entries each time it opens, because the artificial
+    channels can be added and renamed at any time."""
+
+    def __init__(self, fill):
+        super().__init__()
+        self._fill = fill
+
+    def showPopup(self):
+        self._fill()
+        super().showPopup()
+
+
 class AutoPositionMain(QtWidgets.QWidget):
     route_commands_in_background = True
 
@@ -198,6 +220,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         self.logic.sig_busy.connect(self._set_busy)
         self.logic.finished.connect(lambda: self._set_busy(False))
         self.logic.sig_settings.connect(self.load_controls)
+        self.logic.sig_center_renamed.connect(self._show_center_target)
         self.logic.sig_reference.connect(self._reference_changed)
         self.logic.sig_map.connect(self._map_changed)
         self.logic.sig_result.connect(self._result_changed)
@@ -306,6 +329,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         self.shift_hint = QtWidgets.QLabel()
         self.shift_hint.setStyleSheet("color: #555555")
         form.addRow("", self.shift_hint)
+        self._center_row(form)
         self._number(form, "registration.minimum_correlation", "Minimum match correlation (0 to 1)", r.minimum_correlation, 0, 1)
         self.fields["registration.minimum_correlation"].setDecimals(3)
         self.fields["registration.minimum_correlation"].setSingleStep(0.05)
@@ -325,6 +349,70 @@ class AutoPositionMain(QtWidgets.QWidget):
         ):
             self._number(form, "registration." + key, label, getattr(r, key), low, high, integer)
 
+    def _center_row(self, form):
+        self.update_center = QtWidgets.QCheckBox("Set the center of the artificial channel")
+        self.update_center.setToolTip(
+            "Ticked: after every run the point it moved to is the new center, (0, 0), of this artificial channel, "
+            "linear or polar. Both must move the same two outputs.")
+        self.center_combo = CenterMenu(self._offer_centers)
+        self.center_combo.setToolTip("The entries of the Artificial Channel window.")
+        form.addRow(self.update_center, self.center_combo)
+        self.center_problem = QtWidgets.QLabel()
+        self.center_problem.setWordWrap(True)
+        self.center_problem.setStyleSheet("color: #b00020")
+        form.addRow("", self.center_problem)
+        self.update_center.toggled.connect(self._center_changed)
+        self.center_combo.activated.connect(self._center_changed)
+        for axis in "xy":
+            self.pickers[axis].channel.currentTextChanged.connect(self._show_center_problem)
+
+    def _offer_centers(self, chosen=None):
+        """Fill the menu with the artificial channels. A chosen one that is
+        gone stays in it."""
+        chosen = self.center_combo.currentData() or "" if chosen is None else chosen
+        names = list(self._router.artificial_names()) if self._router is not None else []
+        blocker = QtCore.QSignalBlocker(self.center_combo)
+        self.center_combo.clear()
+        for name in names:
+            self.center_combo.addItem(name, name)
+        if chosen and chosen not in names:
+            self.center_combo.addItem(f"{chosen} (not there)", chosen)
+        self.center_combo.setCurrentIndex(self.center_combo.findData(chosen) if chosen else 0)
+        del blocker
+
+    def _center_changed(self, *_):
+        if self.update_center.isChecked() and not self.center_combo.currentData():
+            self._offer_centers()
+        try:
+            self.logic.set_center_target(self.update_center.isChecked(), self.center_combo.currentData() or "")
+        except RuntimeError as exc:
+            self._error(str(exc))
+            self._show_center_target()  # as the runs use it
+        self._show_center_problem()
+
+    def _show_center_target(self, settings=None):
+        settings = settings or self.logic.settings
+        self._offer_centers(settings.center_channel)
+        blocker = QtCore.QSignalBlocker(self.update_center)
+        self.update_center.setChecked(settings.update_center)
+        del blocker
+        self._show_center_problem()
+
+    def _show_center_problem(self, *_):
+        """Say below the menu why the center cannot be set, for the X and Y
+        outputs chosen now. A run checks it again before it moves."""
+        problem, name = "", self.center_combo.currentData()
+        if self.update_center.isChecked() and self._router is not None:
+            refs = [self.pickers[axis].ref() for axis in "xy"]
+            try:
+                if not name:
+                    raise ValueError("There is no artificial channel yet. Make one in the Artificial Channel window.")
+                self._router.check_center(name, tuple(f"{ref.device}_{ref.channel}" for ref in refs))
+            except ValueError as exc:
+                problem = str(exc)
+        self.center_problem.setText(problem)
+        self.position_form.setRowVisible(self.center_problem, bool(problem))
+
     def read_settings(self):
         groups = {"map": {}, "registration": {}}
         for key, field in self.fields.items():
@@ -335,7 +423,8 @@ class AutoPositionMain(QtWidgets.QWidget):
         groups["map"].update({key: picker.ref() for key, picker in self.pickers.items()})
         groups["registration"].update(method=self.method.currentData(), preprocessing=self.preprocessing.currentData(), hann_window=self.hann.isChecked())
         result = PositionSettings(MapSettings(**groups["map"]), RegistrationSettings(**groups["registration"]),
-                                  (self.fields["point_x"].value(), self.fields["point_y"].value()), self.directory.text().strip())
+                                  (self.fields["point_x"].value(), self.fields["point_y"].value()), self.directory.text().strip(),
+                                  self.update_center.isChecked(), self.center_combo.currentData() or "")
         result.validate()
         return result
 
@@ -350,6 +439,7 @@ class AutoPositionMain(QtWidgets.QWidget):
         for key, picker in self.pickers.items():
             picker.set_ref(getattr(settings.map, key))
         self.directory.setText(settings.directory)
+        self._show_center_target(settings)
         self.method.setCurrentIndex(self.method.findData(settings.registration.method))
         self.preprocessing.setCurrentIndex(self.preprocessing.findData(settings.registration.preprocessing))
         self.hann.setChecked(settings.registration.hann_window)
@@ -403,6 +493,8 @@ class AutoPositionMain(QtWidgets.QWidget):
                          f"correlation {run['correlation']:.3f}")
         if run.get("point") is not None:
             lines.append(f"Spot now at: X {run['point'][0]:.6g} {ux}, Y {run['point'][1]:.6g} {uy}")
+            if run.get("center_of"):
+                lines.append(f"This is the new center of '{html_escape(run['center_of'])}'")
         elif run.get("last_commands"):
             cmds = run["last_commands"]
             lines.append(f"Spot left at last map command: X {cmds.get('x', float('nan')):.6g} {ux}, "
@@ -518,6 +610,8 @@ class AutoPositionMain(QtWidgets.QWidget):
     def _catalog_changed(self, catalog):
         for picker in self.pickers.values():
             picker.refresh(catalog)
+        self._offer_centers()
+        self._show_center_problem()
 
     def refresh_channels(self):
         if self._router is not None:

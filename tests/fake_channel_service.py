@@ -21,9 +21,8 @@ class FakeArtificialPair:
     a transform: ``refuse(name, value)`` True refuses a value."""
 
     artificial_channels = movers = ("n", "E")
-    previewable = False
     settings_channels = ()
-    waits_for = ()
+    center_devices = ()
     original_channels = ()
 
     def __init__(self, refuse=None):

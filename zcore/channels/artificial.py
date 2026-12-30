@@ -2,7 +2,9 @@
 voltages (ADR 006, section 7; phase 2 PR 14).
 
 The two artificial channels are an affine map of the two original channels,
-given by three coordinate pairs. Everything around the map (limits, readbacks,
+given by three coordinate pairs. Another center (the original values where both
+are 0) moves the three pairs along, so they always describe the map in use.
+Everything around the map (limits, readbacks,
 moves, the channel service) is in ``output_pair.py``. Qt-free.
 """
 
@@ -15,6 +17,7 @@ import numpy as np
 
 from .output_pair import (  # the names other modules import from here
     ARTIFICIAL_DEVICE,
+    ArtificialCenterChanged,
     ArtificialChannel,
     ArtificialStateChanged,
     ArtificialTargetChanged,
@@ -24,6 +27,7 @@ from .output_pair import (  # the names other modules import from here
 
 __all__ = [
     "ARTIFICIAL_DEVICE",
+    "ArtificialCenterChanged",
     "ArtificialChannel",
     "ArtificialChannelPair",
     "ArtificialStateChanged",
@@ -59,7 +63,6 @@ class ArtificialChannelPair(OutputPairChannel):
         "artificial_channel_limits",
         "coordinate_pairs",
         "_original_to_artificial_matrix",
-        "_original_to_artificial_offset",
         "_artificial_to_original_matrix",
         "equations",
         "inverse_equations",
@@ -106,10 +109,12 @@ class ArtificialChannelPair(OutputPairChannel):
         *,
         original_channel_x_readback: str = "",
         original_channel_y_readback: str = "",
+        center: tuple[float, float] | None = None,
         emit_signals: bool = True,
     ) -> dict[str, Any]:
         """Install a configuration; nothing is read or written. A readback ""
-        is the default one of its channel."""
+        is the default one of its channel. ``center``: see
+        ``construct_coordinate_relation``."""
         self.original_channel_x_name = original_channel_x_name
         self.original_channel_y_name = original_channel_y_name
         self.artificial_channel_x_name = artificial_channel_x_name
@@ -120,7 +125,7 @@ class ArtificialChannelPair(OutputPairChannel):
             (original_channel_x_limits, original_channel_y_limits),
             (original_channel_x_readback, original_channel_y_readback),
         )
-        self.construct_coordinate_relation(coordinate_pairs)
+        self.construct_coordinate_relation(coordinate_pairs, center)
         self._forget_commanded_values()
         self.state = self._make_state(None, None)
         if emit_signals:
@@ -152,6 +157,7 @@ class ArtificialChannelPair(OutputPairChannel):
             "coordinate_pairs": [
                 [pair(original), pair(artificial)] for original, artificial in self.coordinate_pairs
             ],
+            "center": dict(zip("xy", self.center)),
             "artificial_channel_limits": {
                 axis: pair(self.artificial_channel_limits[name])
                 for axis, name in zip("xy", self.artificial_channels)
@@ -166,11 +172,12 @@ class ArtificialChannelPair(OutputPairChannel):
 
     def apply_config(self, config: dict[str, Any], *, emit_signals: bool = False) -> None:
         """Install ``to_config`` data. Files saved before phase 2 U2 have no
-        readbacks (the default ones are used), before U4 no type."""
+        readbacks (the default ones are used), before U4 no type, before U8
+        no center (it follows from the pairs)."""
         original, artificial = config["original_channels"], config["artificial_channels"]
         limits = config["original_channel_limits"]
         readbacks = config.get("readbacks") or {}
-        pairs = config["coordinate_pairs"]
+        pairs, center = config["coordinate_pairs"], config.get("center")
         if len(pairs) != 3:
             raise ValueError("coordinate_pairs must contain exactly 3 pairs.")
         self.apply_configuration(
@@ -183,6 +190,7 @@ class ArtificialChannelPair(OutputPairChannel):
             tuple(limits["y"]),
             original_channel_x_readback=str(readbacks.get("x") or ""),
             original_channel_y_readback=str(readbacks.get("y") or ""),
+            center=None if center is None else (float(center["x"]), float(center["y"])),
             emit_signals=emit_signals,
         )
 
@@ -193,6 +201,7 @@ class ArtificialChannelPair(OutputPairChannel):
             tuple[tuple[float, float], tuple[float, float]],
             tuple[tuple[float, float], tuple[float, float]],
         ],
+        center: tuple[float, float] | None = None,
     ) -> dict[str, str]:
         """
         Build an affine original->artificial relation from three one-to-one pairs.
@@ -203,6 +212,9 @@ class ArtificialChannelPair(OutputPairChannel):
                 ((original_x2, original_y2), (artificial_x2, artificial_y2)),
                 ((original_x3, original_y3), (artificial_x3, artificial_y3)),
             )
+
+        The pairs give the center. A saved ``center`` is that of the pairs
+        without the rounding of this calculation, so it is used when it agrees.
         """
         if len(coordinate_pairs) != 3:
             raise ValueError(
@@ -234,10 +246,6 @@ class ArtificialChannelPair(OutputPairChannel):
             ],
             dtype=float,
         )
-        self._original_to_artificial_offset = np.array(
-            [artificial_x_coeff[2], artificial_y_coeff[2]], dtype=float
-        )
-
         det = float(np.linalg.det(self._original_to_artificial_matrix))
         if np.isclose(det, 0.0):
             raise ValueError(
@@ -247,7 +255,26 @@ class ArtificialChannelPair(OutputPairChannel):
         self._artificial_to_original_matrix = np.linalg.inv(
             self._original_to_artificial_matrix
         )
+        found = -self._artificial_to_original_matrix @ [artificial_x_coeff[2], artificial_y_coeff[2]]
+        if center is None or not np.allclose(found, center, rtol=0.0, atol=1e-9):
+            center = tuple(float(value) + 0.0 for value in found)  # no -0.0
+        self.center = center
+        self._update_equations()
+        self._update_artificial_limits()
+        return dict(self.equations)
 
+    def place_center(self, center: tuple[float, float]) -> None:
+        shift = [new - old for new, old in zip(center, self.center)]
+        self.coordinate_pairs = tuple(
+            (tuple(value + step for value, step in zip(original, shift)), artificial)
+            for original, artificial in self.coordinate_pairs
+        )
+        self.center = center
+        self._update_equations()
+        self._update_artificial_limits()
+
+    def _update_equations(self) -> None:
+        offset = -self._original_to_artificial_matrix @ self.center + 0.0
         self.equations = {
             self.artificial_channel_x_name: self._format_linear_equation(
                 lhs_name=self.artificial_channel_x_name,
@@ -255,7 +282,7 @@ class ArtificialChannelPair(OutputPairChannel):
                 rhs_y_name=self.original_channel_y_name,
                 rhs_x_coeff=self._original_to_artificial_matrix[0, 0],
                 rhs_y_coeff=self._original_to_artificial_matrix[0, 1],
-                bias=self._original_to_artificial_offset[0],
+                bias=offset[0],
             ),
             self.artificial_channel_y_name: self._format_linear_equation(
                 lhs_name=self.artificial_channel_y_name,
@@ -263,11 +290,10 @@ class ArtificialChannelPair(OutputPairChannel):
                 rhs_y_name=self.original_channel_y_name,
                 rhs_x_coeff=self._original_to_artificial_matrix[1, 0],
                 rhs_y_coeff=self._original_to_artificial_matrix[1, 1],
-                bias=self._original_to_artificial_offset[1],
+                bias=offset[1],
             ),
         }
 
-        inverse_offset = -self._artificial_to_original_matrix @ self._original_to_artificial_offset
         self.inverse_equations = {
             self.original_channel_x_name: self._format_linear_equation(
                 lhs_name=self.original_channel_x_name,
@@ -275,7 +301,7 @@ class ArtificialChannelPair(OutputPairChannel):
                 rhs_y_name=self.artificial_channel_y_name,
                 rhs_x_coeff=self._artificial_to_original_matrix[0, 0],
                 rhs_y_coeff=self._artificial_to_original_matrix[0, 1],
-                bias=float(inverse_offset[0]),
+                bias=self.center[0],
             ),
             self.original_channel_y_name: self._format_linear_equation(
                 lhs_name=self.original_channel_y_name,
@@ -283,12 +309,9 @@ class ArtificialChannelPair(OutputPairChannel):
                 rhs_y_name=self.artificial_channel_y_name,
                 rhs_x_coeff=self._artificial_to_original_matrix[1, 0],
                 rhs_y_coeff=self._artificial_to_original_matrix[1, 1],
-                bias=float(inverse_offset[1]),
+                bias=self.center[1],
             ),
         }
-
-        self._update_artificial_limits()
-        return dict(self.equations)
 
     def set_artificial_channel_values(self, x: float, y: float) -> dict[str, Any]:
         """Move both artificial channels (the Set button of the window)."""
@@ -304,27 +327,26 @@ class ArtificialChannelPair(OutputPairChannel):
         return dict(zip(self.artificial_channels, values))
 
     def _preview_outputs(self, values: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-        shifted = [
-            values[name] - offset
-            for name, offset in zip(self.artificial_channels, self._original_to_artificial_offset)
-        ]
+        x, y = (values[name] for name in self.artificial_channels)
         return tuple(
-            from_x * shifted[0] + from_y * shifted[1]
-            for from_x, from_y in self._artificial_to_original_matrix
+            center + from_x * x + from_y * y
+            for center, (from_x, from_y) in zip(self.center, self._artificial_to_original_matrix)
         )
 
     def _steps(self, target: dict[str, float], outputs: tuple[float, float]):
         names = self.artificial_channels
+        present = self._present_outputs
         start = tuple(self._commanded_artificial_values[name] for name in names)
+        found = self._commanded_is_reading
+        if not np.allclose(self._artificial_to_original_coordinate(*start), present, rtol=0.0, atol=1e-9):
+            # An autoposition run moved the outputs and the center.
+            start, found = self._original_to_artificial_coordinate(*present), True
         goal = tuple(target[name] for name in names)
         waypoints = self._build_artificial_ramp_waypoints(*start, *goal, *self._compute_artificial_step_sizes())
-        found_outside = False
-        if self._commanded_is_reading:
+        if found:
             # A reading is not written back, it may carry noise.
             waypoints = waypoints[1:] or [goal]
-            found_outside = not self._is_original_coordinate_within_limits(
-                *self._artificial_to_original_coordinate(*start)
-            )
+        found_outside = found and not self._is_original_coordinate_within_limits(*present)
         steps = [
             (dict(zip(names, point)), self._artificial_to_original_coordinate(*point)) for point in waypoints
         ]
@@ -339,9 +361,7 @@ class ArtificialChannelPair(OutputPairChannel):
         artificial_vec = np.array(
             [artificial_channel_x_value, artificial_channel_y_value], dtype=float
         )
-        original_vec = self._artificial_to_original_matrix @ (
-            artificial_vec - self._original_to_artificial_offset
-        )
+        original_vec = self._artificial_to_original_matrix @ artificial_vec + self.center
         return float(original_vec[0]), float(original_vec[1])
 
     def _original_to_artificial_coordinate(
@@ -350,10 +370,7 @@ class ArtificialChannelPair(OutputPairChannel):
         original_vec = np.array(
             [original_channel_x_value, original_channel_y_value], dtype=float
         )
-        artificial_vec = (
-            self._original_to_artificial_matrix @ original_vec
-            + self._original_to_artificial_offset
-        )
+        artificial_vec = self._original_to_artificial_matrix @ (original_vec - self.center)
         return float(artificial_vec[0]), float(artificial_vec[1])
 
     def _format_linear_equation(
@@ -516,13 +533,3 @@ class ArtificialChannelPair(OutputPairChannel):
                 float(max(artificial_y_values)),
             ),
         }
-
-        ax_low, ax_high = self.artificial_channel_limits[self.artificial_channel_x_name]
-        ay_low, ay_high = self.artificial_channel_limits[self.artificial_channel_y_name]
-
-        self._emit_log(
-            "INFO",
-            "[ArtificialChannelLogic] Artificial channel limits computed: "
-            f"{self.artificial_channel_x_name} in [{ax_low:.6f}, {ax_high:.6f}], "
-            f"{self.artificial_channel_y_name} in [{ay_low:.6f}, {ay_high:.6f}]"
-        )

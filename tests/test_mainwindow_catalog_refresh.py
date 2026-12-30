@@ -689,7 +689,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         states = []
         logic.sig_target_changed.connect(lambda value: targets.append(dict(value)))
         logic.sig_state_changed.connect(lambda value: states.append(dict(value)))
-        artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
+        artificial.name_edits[0].setText("renamed_n")
 
         with mock.patch.object(QtWidgets.QMessageBox, "warning"):
             self.assertFalse(artificial._on_set_config_clicked())
@@ -705,7 +705,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
 
         available_info["level0"]["setters"]["setter0"]["channel"] = "none"
         available_scan.all_level_setting.all_level_info = available_info
-        artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
+        artificial.name_edits[0].setText("renamed_n")
         with mock.patch.object(
             self.window.channels,
             "replace_devices",
@@ -734,7 +734,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
                 self.window.channels.catalog
             )
         )
-        artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
+        artificial.name_edits[0].setText("renamed_n")
 
         self.assertTrue(artificial._on_set_config_clicked())
 
@@ -764,7 +764,7 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         states = []
         logic.sig_target_changed.connect(lambda value: targets.append(dict(value)))
         logic.sig_state_changed.connect(lambda value: states.append(dict(value)))
-        artificial.artificialchannelnamex_textEdit.setPlainText("renamed_n")
+        artificial.name_edits[0].setText("renamed_n")
 
         with (
             mock.patch.object(self.window.channels, "_replacing", True),

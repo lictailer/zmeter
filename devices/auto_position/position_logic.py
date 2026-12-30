@@ -23,6 +23,7 @@ class AutoPositionLogic(QtCore.QThread):
     sig_reference = QtCore.pyqtSignal(object)
     sig_result = QtCore.pyqtSignal(object)
     sig_settings = QtCore.pyqtSignal(object)
+    sig_center_renamed = QtCore.pyqtSignal()
     sig_last_run = QtCore.pyqtSignal(object)  # dict describing the last positioning run
 
     def __init__(self, reader_factory=MapReader):
@@ -56,6 +57,29 @@ class AutoPositionLogic(QtCore.QThread):
         if self.is_busy():
             raise RuntimeError("Wait for the active auto-position operation")
         self.settings = settings
+
+    def set_center_target(self, update, channel):
+        """The tick and the menu of the panel. They apply at once, so a scan
+        that starts next uses them."""
+        if self.is_busy():
+            raise RuntimeError("Wait for the active auto-position operation")
+        self.settings = replace(self.settings, update_center=update and bool(channel), center_channel=channel)
+
+    def artificial_renamed(self, old, new):
+        """The chosen artificial channel has another name now."""
+        if self.settings.center_channel == old:
+            self.set_center_target(self.settings.update_center, new)
+            self.sig_center_renamed.emit()
+
+    def center_target(self):
+        """The artificial channel whose center every run sets, "" for none.
+        The session asks this too (``zcore/channels/session_channels.py``), so
+        in one scan point the run comes before the writes of that channel."""
+        return self.settings.center_channel if self.settings.update_center else ""
+
+    def output_names(self):
+        """Full names of the X and Y channels of the map."""
+        return tuple(f"{ref.device}_{ref.channel}" for ref in (self.settings.map.x, self.settings.map.y))
 
     def configure_command_router(self, router, source_device=None):
         if self.is_busy():
@@ -108,8 +132,11 @@ class AutoPositionLogic(QtCore.QThread):
         self.sig_busy.emit(True)
         try:
             self.settings.validate()
+            center_target = self.center_target() if kind == "position" else ""
             if kind == "position":
                 self.check_ready()
+            if center_target:
+                self.router.prepare_center(center_target, self.output_names())
             checkpoint(self.stop_event)
             self.result, self.reader, self.applied = None, None, False
             # A new reference moves the outputs too, so the old point is gone.
@@ -163,6 +190,9 @@ class AutoPositionLogic(QtCore.QThread):
                 self.reader.move(target, self.stop_event)
                 self.applied = True
                 self.commanded_point = tuple(target)
+                if center_target:
+                    self.router.set_center(
+                        center_target, dict(zip(self.output_names(), self.commanded_point)), self.device_label)
                 if rejection is None:
                     self.last_good_point = tuple(target)
                     self.sig_result.emit(self.result)
@@ -218,6 +248,7 @@ class AutoPositionLogic(QtCore.QThread):
             "point": self.commanded_point if outcome in ("complete", "fallback") else None,
             "last_commands": dict(self.reader.last_commands) if self.reader is not None else {},
             "fallback_source": (self.fallback or {}).get("target_source"),
+            "center_of": self.center_target() if outcome in ("complete", "fallback") else "",
             "units": (self.settings.map.x_unit, self.settings.map.y_unit),
             "folder": self.last_output_directory,
         }
@@ -258,17 +289,6 @@ class AutoPositionLogic(QtCore.QThread):
     # NaN again after a new reference.
     def get_x(self): return self._nan(self.commanded_point[0] if self.commanded_point is not None else None)
     def get_y(self): return self._nan(self.commanded_point[1] if self.commanded_point is not None else None)
-    # A polar artificial channel can take its center from here
-    # (zcore/channels/polar.py). Both are the values of this device's own map.
-    def center_outputs(self):
-        """Full names of the X and Y channels of the map."""
-        return tuple(f"{ref.device}_{ref.channel}" for ref in (self.settings.map.x, self.settings.map.y))
-
-    def center_point(self):
-        """The point the last run moved to (corrected or fallback), or
-        None: no run yet, or none since a new reference."""
-        return self.commanded_point
-
     # shift/correlation: only for an accepted match; NaN after a fallback/error.
     def get_shift_x(self): return self._nan(getattr(self._complete_result(), "shift_x", None))
     def get_shift_y(self): return self._nan(getattr(self._complete_result(), "shift_y", None))

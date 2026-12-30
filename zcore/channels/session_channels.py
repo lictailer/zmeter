@@ -186,8 +186,6 @@ class SessionChannels:
         return PolarChannel(
             lambda value, channel: self.service.write(channel, value, WriteSource.WINDOW).written,
             self.service.read,
-            center_source=self._center_source,
-            compensated_target=self._compensated_target,
             **self._output_callbacks(),
         )
 
@@ -199,21 +197,66 @@ class SessionChannels:
             "ramp_together": self._ramp_from_window,
             "should_abort_ramp": lambda: self.stop_requested,
             "resolve_device_label": self.device_of,
+            "center_devices": self._center_devices,
         }
 
-    def _center_source(self, device: str) -> object | None:
-        """The logic of ``device`` when it finds a center (``polar.py``)."""
-        logic = getattr(self._catalog.equipment.get(device), "logic", None)
-        return logic if callable(getattr(logic, "center_point", None)) else None
+    # --- centers from autoposition --------------------------------------
+    # A device that finds a position (devices/auto_position) can set the
+    # center of one artificial channel after each run. Its logic has
+    # ``center_target()``: the name of that artificial channel, "" for none,
+    # and ``artificial_renamed(old, new)``, which raises ``RuntimeError``
+    # during a run.
 
-    def center_devices(self) -> tuple[str, ...]:
-        """The devices a polar channel can take its center from."""
-        return tuple(name for name in self._catalog.equipment if self._center_source(name) is not None)
+    def rename_artificial(self, entry_id: int, name: str) -> None:
+        """Another name in the list. The devices that set the center of this
+        entry follow, so not while a scan can start a run of them."""
+        entry = self.artificial.entry(entry_id)
+        old, devices = entry.name, self._center_devices(entry.channel)
+        if devices:
+            self.require_idle()
+        self.artificial.rename(entry_id, name)
+        logics = [getattr(panel, "logic", None) for panel in self._catalog.equipment.values()]
+        told = []
+        try:
+            for logic in logics:
+                if callable(getattr(logic, "artificial_renamed", None)):
+                    logic.artificial_renamed(old, entry.name)
+                    told.append(logic)
+        except RuntimeError:
+            for logic in told:
+                logic.artificial_renamed(entry.name, old)
+            entry.name = old
+            raise
 
-    def _compensated_target(self, output: str) -> str | None:
-        if output not in self.compensation.published_channels()[1]:
-            return None
-        return f"{TARGET_GROUP}_{output}"
+    def _center_devices(self, channel) -> tuple[str, ...]:
+        """The devices that set the center of ``channel``."""
+        name = next((entry.name for entry in self.artificial.entries if entry.channel is channel), None)
+        found = []
+        for device, panel in self._catalog.equipment.items():
+            target = getattr(getattr(panel, "logic", None), "center_target", None)
+            if name is not None and callable(target) and target() == name:
+                found.append(device)
+        return tuple(found)
+
+    def center_channel(self, name: str, outputs):
+        """The artificial channel ``name``, whose center a device that moves
+        ``outputs`` wants to set. Raises ``ValueError`` when it cannot."""
+        channel = next((entry.channel for entry in self.artificial.entries if entry.name == name), None)
+        if channel is None:
+            raise ValueError(f"There is no artificial channel named '{name}'.")
+        corrected = self.compensation.published_channels()[1]
+        for output in (*outputs, *channel.original_channels):
+            if output in corrected:
+                raise ValueError(
+                    f"Shift Compensation corrects {output}. Use {TARGET_GROUP}_{output} "
+                    f"both in '{name}' and in autoposition."
+                )
+        if set(outputs) != set(channel.original_channels):
+            raise ValueError(
+                f"Autoposition moves {' and '.join(outputs)}, '{name}' moves "
+                f"{' and '.join(channel.original_channels)}. Both must move the same two outputs."
+            )
+        return channel
 
     # --- reading --------------------------------------------------------
 
@@ -397,12 +440,27 @@ class SessionChannels:
     def artificial_in_scan(self, channels, written) -> tuple[list[dict], list[str]]:
         """For a scan that uses ``channels`` (full names) and sets those in
         ``written``: the record of each artificial channel for the scan file,
-        and one sentence for each output that two of them move."""
+        and one sentence for each output or center that is set twice."""
         shared = self.artificial.shared_outputs(
             self._with_dependencies(written),
             lambda output: self.service.device_channel(output) or output,
         )
+        devices = {channel.device for channel in map(self._known_channel, written) if channel is not None}
+        for entry in self.artificial.used_by(written):
+            swept = [
+                name
+                for name in entry.channel.settings_channels
+                if f"{self.artificial.provider.device}_{name}" in written
+            ]
+            for device in devices & set(entry.channel.center_devices):
+                shared += [f"{name} is set by the scan and by {device}" for name in swept]
         return self.artificial.record(self._with_dependencies(channels)), shared
+
+    def _known_channel(self, name: str):
+        try:
+            return self.service.channel_id(name)
+        except KeyError:
+            return None
 
     def _with_dependencies(self, channels) -> set[str]:
         found, waiting = set(), list(channels)

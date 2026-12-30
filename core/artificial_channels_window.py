@@ -2,10 +2,9 @@
 channels on the left, the page of the selected one on the right.
 
 The list itself is ``SessionChannels.artificial``
-(``zcore/channels/artificial_set.py``). Every change of it, except the name
-an entry has in the list, goes through
+(``zcore/channels/artificial_set.py``). Every change of it goes through
 ``SessionChannels.change_artificial``, so a channel that a scan still uses
-cannot disappear.
+cannot disappear, or through ``rename_artificial``.
 """
 
 from __future__ import annotations
@@ -14,12 +13,12 @@ from collections.abc import Callable
 
 from PyQt6 import QtCore, QtWidgets
 
-from .artificial_channel_2d_main import ArtificialChannel2D
 from .artificial_channel_logic import ArtificialChannelLogic
+from .artificial_linear_page import ArtificialLinearPage
 from .artificial_page import ArtificialPage
 from .artificial_polar_page import ArtificialPolarPage
 
-PAGES = {"linear": ArtificialChannel2D, "polar": ArtificialPolarPage}
+PAGES = {"linear": ArtificialLinearPage, "polar": ArtificialPolarPage}
 ENTRY_ROLE = QtCore.Qt.ItemDataRole.UserRole
 
 
@@ -61,6 +60,7 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         splitter.setStretchFactor(1, 1)
         splitter.setChildrenCollapsible(False)
         splitter.setSizes([190, 1066])
+        self.resize(1256, 800)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(splitter)
@@ -138,7 +138,6 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
             history_channels=self._history,
             is_busy=self._is_busy,
             change=self._channels.change_artificial,
-            center_devices=self._channels.center_devices,
         )
         page.logic.setParent(page)
         page.sig_configured.connect(self._show_entries)
@@ -170,8 +169,8 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
 
     def _on_item_edited(self, item) -> None:
         try:
-            self._list.rename(item.data(ENTRY_ROLE), item.text())
-        except ValueError as exc:
+            self._channels.rename_artificial(item.data(ENTRY_ROLE), item.text())
+        except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self, "Rename", str(exc))
         # Not inside the edit that is just ending.
         QtCore.QTimer.singleShot(0, self._show_entries)
@@ -194,7 +193,6 @@ class ArtificialChannelsWindow(QtWidgets.QWidget):
         for page in self.pages.values():
             page.refresh_channel_choices(setters)
             page.refresh_readback_choices(getters, history_channels)
-            page.refresh_center_devices()
 
     def drafts(self) -> dict[int, tuple[str, str]]:
         """The output channels chosen on each page, set or not."""

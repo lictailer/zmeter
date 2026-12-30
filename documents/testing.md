@@ -429,12 +429,25 @@ The polar artificial channel (phase 2 U5):
 python -B -m unittest -v tests.test_polar_channel
 ```
 
-It checks positions at 0, 90 and tilted angles with a different scale on each
-output, the refused settings, a center that follows a fake autoposition device,
-three lines with a run before each one through the real scan engine, points
-outside the limits as NaN, the scan file record, and the page offscreen. That a
-good run and a fallback run both give the center is checked in
-`devices/auto_position/tests`. Not proven: any real motion.
+It checks positions at 0, 90 and tilted angles, the refused settings, points
+outside the limits as NaN, the scan file record, and the page offscreen. Not
+proven: any real motion.
+
+The center of an artificial channel, and its window (phase 2 U8):
+
+```powershell
+python -B -m unittest -v tests.test_artificial_center devices.auto_position.tests.test_position
+```
+
+It checks for both types that another center keeps the map, that a run sets the
+center of the chosen channel only and what happens to the values set before it,
+the refused choices, three lines with a run before each one through the real
+scan engine, a run in the same scan point, and the count of refused points. One
+case runs the real autoposition code over the real router on a calculated spot.
+The coordinate lines of the plot are compared with the channel; the page is
+checked offscreen (edits, a new center during edits, cursor values, a click).
+The device tests check that a good and a fallback run both set the center.
+Not proven: the look of the window on Windows, and any real motion.
 
 The getter popup of the scan window (phase 2 U6):
 
