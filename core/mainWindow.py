@@ -851,6 +851,9 @@ class MainWindow(QtWidgets.QWidget):
             on_config_preflight=self.preflight_artificial_channel_config,
             on_config_applied=self.channels.refresh,
             parent=None,
+            getter_equipment_info=self.channels.readout_channels(),
+            history_channels=self.channels.catalog.history_channels,
+            is_busy=lambda: bool(self.channels.blockers()),
         )
         self.artificialChanne2D_button.clicked.connect(
             self.open_artificial_channel_2d_window

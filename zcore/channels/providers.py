@@ -26,6 +26,16 @@ from .ids import ChannelId
 from .results import WriteSource
 from .specs import Access, ChannelKind, ChannelSpec, Origin
 
+# The readback choice "History": the last value ZMeter set on the channel
+# itself (``ChannelService.history``). It is not a channel, so it never shows
+# in a scan's readout list.
+HISTORY = "History"
+
+
+class HistoryUnknownError(RuntimeError):
+    """A channel has no History, or its value is not known."""
+
+
 CallableMaps = Mapping[str, Mapping[str, Callable[..., Any]]]
 
 
@@ -169,6 +179,24 @@ class RunnerProvider:
         if not result.is_ok:
             raise DeviceOperationError(runner.name, operation.describe(), result)
         return result.value
+
+    def has_history(self, device: str, name: str) -> bool:
+        """Scan controls with a value have a History; a trigger has none."""
+        runner = self._runners()[device]
+        return name in type(runner.device).spec().controls and runner.has_history(name)
+
+    def history(self, device: str, name: str, *, fresh: bool = False):
+        """The last value set on ``name`` since the connect, whoever set it;
+        read when nothing was set yet or with ``fresh`` (``Runner.history``)."""
+        runner = self._runners()[device]
+        result = self._guard(device, lambda: runner.history(name, source=Source.SCAN, fresh=fresh))
+        if not result.is_ok:
+            raise HistoryUnknownError(f"{device}_{name}: {result.reason}")
+        return result.value
+
+    def known_history(self, device: str, name: str):
+        """``history`` without asking the instrument; None when unknown."""
+        return self._runners()[device].known_history(name)
 
     def submit_panel_write(self, device: str, operation):
         """Submit a ``set`` operation of ``device``'s own panel and return the

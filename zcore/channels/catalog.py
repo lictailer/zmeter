@@ -159,8 +159,12 @@ class DeviceCatalogSnapshot:
         tuple[str, str],
         tuple[float, float],
     ]
+    # Full names of the control channels whose last set value ZMeter keeps
+    # (the readback choice "History").
+    history_channels: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "history_channels", frozenset(self.history_channels))
         object.__setattr__(self, "profile_name", str(self.profile_name))
         object.__setattr__(
             self,

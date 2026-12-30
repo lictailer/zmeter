@@ -406,7 +406,10 @@ class DeviceManagerMainWindowTests(unittest.TestCase):
                 reference("setter", "set", "default_count"),
             ),
         )
-        self.assertEqual(Scan._resolve_participating_device_ids(getter_only), ())
+        # Reading an artificial channel reads its original channels.
+        self.assertEqual(
+            Scan._resolve_participating_device_ids(getter_only), ("device_b", "device_a")
+        )
 
     def test_scan_has_no_generic_monitor_stop_path(self):
         self.assertFalse(hasattr(Scan, "_stop_all_equipment_monitors"))

@@ -748,7 +748,8 @@ class MainWindowCatalogRefreshTests(_ProfileDiscoveryTests, _CatalogWindowCase):
         )
         self.assertIn("renamed_n", logic.equations)
         self.assertEqual(len(observed_target_catalogs), 1)
-        self.assertEqual(len(observed_state_catalogs), 1)
+        # The new configuration, then where the two outputs are now.
+        self.assertEqual(len(observed_state_catalogs), 2)
         self.assertIn(
             "renamed_n",
             observed_target_catalogs[0].setter_channels["artificial_channel"],

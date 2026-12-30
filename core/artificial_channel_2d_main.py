@@ -6,6 +6,7 @@ from typing import Callable
 
 from PyQt6 import QtCore, QtWidgets, uic
 
+from zcore.channels.providers import HISTORY
 from zui.device_log import append_device_log, configure_device_log
 
 from .artificial_channel_logic import ArtificialChannelLogic
@@ -20,6 +21,10 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         on_config_preflight: Callable[..., None] | None = None,
         on_config_applied: Callable[[], None] | None = None,
         parent: QtWidgets.QWidget | None = None,
+        *,
+        getter_equipment_info: dict | None = None,
+        history_channels=(),
+        is_busy: Callable[[], bool] | None = None,
     ):
         super().__init__(parent)
         uic.loadUi("core/ui/artificial_channel_2D.ui", self)
@@ -30,9 +35,12 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         configure_device_log(self.log_plainTextEdit)
         self._on_config_preflight = on_config_preflight
         self._on_config_applied = on_config_applied
+        self._is_busy = is_busy or (lambda: False)
         self._available_original_channels: set[str] = set()
 
-        self._install_nested_menus(setter_equipment_info)
+        self._install_nested_menus(
+            setter_equipment_info, getter_equipment_info or {}, history_channels
+        )
         self._connect_signals()
         self._load_from_logic_config()
         self._update_target_labels(self.logic.state)
@@ -53,7 +61,7 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         print(message)
         self._append_log(level, message)
 
-    def _install_nested_menus(self, setter_equipment_info: dict):
+    def _install_nested_menus(self, setter_equipment_info: dict, getter_equipment_info, history_channels):
         channel_choices, available_channels = self._build_channel_choices(
             setter_equipment_info
         )
@@ -73,6 +81,20 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         self.OCx_nest.deleteLater()
         self.OCy_nest.deleteLater()
 
+        self._readback_choices, _ = self._build_channel_choices(getter_equipment_info)
+        self._history_channels = frozenset(history_channels)
+        self.ocx_readback_menu = NestedMenu(order=24)
+        self.ocy_readback_menu = NestedMenu(order=25)
+        for column, menu, text in (
+            (2, self.ocx_readback_menu, "x: "),
+            (4, self.ocy_readback_menu, "y: "),
+        ):
+            menu.label.setText(text)
+            menu.button.setText("")
+            menu.setToolTip(self.readback_label.toolTip())
+            self.gridLayout.addWidget(menu, 12, column, 1, 2)
+        self._refresh_readback_choices()
+
     @staticmethod
     def _build_channel_choices(setter_equipment_info: dict):
         channel_choices = []
@@ -89,6 +111,41 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         if not channel_choices:
             channel_choices = [{"none": ["none"]}]
         return channel_choices, available_channels
+
+    def _output_menus(self):
+        return (
+            (self.ocx_nested_menu, self.ocx_readback_menu),
+            (self.ocy_nested_menu, self.ocy_readback_menu),
+        )
+
+    def _refresh_readback_choices(self) -> None:
+        """The readback menu of each output: the readout channels, and
+        History first when ZMeter keeps the last value set on the output."""
+        for output, readback in self._output_menus():
+            history = [HISTORY] if output.name in self._history_channels else []
+            readback.set_choices([*history, *deepcopy(self._readback_choices)])
+
+    def _show_readback(self, menu: NestedMenu, readback: str) -> None:
+        if readback:
+            menu.set_chosen_one(readback)
+        else:
+            menu.name = menu.unresolved_name = ""
+            menu.button.setText("choose")
+
+    def _on_output_changed(self, output: NestedMenu, readback: NestedMenu) -> None:
+        """Another output: offer its own readbacks and take its default."""
+        self._refresh_readback_choices()
+        self._show_readback(readback, self.logic.default_readback(output.name))
+
+    def refresh_readback_choices(self, getter_equipment_info: dict, history_channels) -> None:
+        """The readout channels changed. A chosen readback that is gone is
+        shown as unresolved; an output that had none gets its default."""
+        self._readback_choices, _ = self._build_channel_choices(getter_equipment_info)
+        self._history_channels = frozenset(history_channels)
+        self._refresh_readback_choices()
+        for output, readback in self._output_menus():
+            if not (readback.name or readback.unresolved_name):
+                self._show_readback(readback, self.logic.default_readback(output.name))
 
     def refresh_channel_choices(self, setter_equipment_info: dict) -> None:
         """Refresh both existing menus without replacing their widgets.
@@ -124,6 +181,11 @@ class ArtificialChannel2D(QtWidgets.QWidget):
     def _connect_signals(self):
         self.setconfig_pushButton.clicked.connect(self._on_set_config_clicked)
         self.setvalue_pushButton.clicked.connect(self._on_set_value_clicked)
+        self.readvalue_pushButton.clicked.connect(self._on_read_clicked)
+        for output, readback in self._output_menus():
+            output.menu_chosen.connect(
+                lambda _name, o=output, r=readback: self._on_output_changed(o, r)
+            )
         if hasattr(self, "saveconfig_pushButton"):
             self.saveconfig_pushButton.clicked.connect(self._on_save_config_clicked)
         if hasattr(self, "loadconfig_pushButton"):
@@ -135,6 +197,9 @@ class ArtificialChannel2D(QtWidgets.QWidget):
     def _load_from_logic_config(self):
         self.ocx_nested_menu.set_chosen_one(self.logic.original_channel_x_name)
         self.ocy_nested_menu.set_chosen_one(self.logic.original_channel_y_name)
+        self._refresh_readback_choices()
+        for name, (_output, readback) in zip(self.logic.original_channels, self._output_menus()):
+            self._show_readback(readback, self.logic.readback_of(name))
 
         self.artificialchannelnamex_textEdit.setPlainText(
             self.logic.artificial_channel_x_name
@@ -263,6 +328,8 @@ class ArtificialChannel2D(QtWidgets.QWidget):
                 coordinate_pairs=coordinate_pairs,
                 original_channel_x_limits=x_limits,
                 original_channel_y_limits=y_limits,
+                original_channel_x_readback=self.ocx_readback_menu.name,
+                original_channel_y_readback=self.ocy_readback_menu.name,
                 emit_signals=False,
             )
             if self._on_config_applied is not None:
@@ -291,7 +358,39 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             f"mapped to {self.logic.original_channel_x_name}/"
             f"{self.logic.original_channel_y_name}.",
         )
+        # Nothing was written; show where the two outputs are now.
+        self._show_present_values()
         return True
+
+    def _show_present_values(self) -> bool:
+        try:
+            state = self.logic.read_all_channel_values(adopt=not self._is_busy())
+        except Exception as exc:
+            self._log_event("WARNING", f"[ArtificialChannel2D] {exc}")
+            return False
+        unknown = [
+            name for name in self.logic.original_channels if isinstance(state[name], str)
+        ]
+        if unknown:
+            self._log_event(
+                "WARNING",
+                f"[ArtificialChannel2D] The present value of {' and '.join(unknown)} is unknown. "
+                "Choose a readback channel, then press Set in config.",
+            )
+        return not unknown
+
+    def _on_read_clicked(self):
+        if self._show_present_values():
+            state = self.logic.state
+            self._log_event(
+                "INFO",
+                "[ArtificialChannel2D] Read "
+                + ", ".join(
+                    f"{name}={self._format_value(state[name])}"
+                    for name in (*self.logic.original_channels, *self.logic.artificial_channels)
+                )
+                + ".",
+            )
 
     def _on_set_value_clicked(self):
         target_x = self.ACx_setvalue_doubleSpinBox.value()
@@ -335,6 +434,10 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             "original_channels": {
                 "x": self.logic.original_channel_x_name,
                 "y": self.logic.original_channel_y_name,
+            },
+            "readbacks": {
+                axis: self.logic.readback_of(name)
+                for axis, name in zip("xy", self.logic.original_channels)
             },
             "artificial_channels": {
                 "x": self.logic.artificial_channel_x_name,
@@ -405,6 +508,8 @@ class ArtificialChannel2D(QtWidgets.QWidget):
             artificial_channels = config["artificial_channels"]
             coordinate_pairs_raw = config["coordinate_pairs"]
             original_limits = config["original_channel_limits"]
+            # Files saved before the readback choice have none: the default.
+            readbacks = config.get("readbacks") or {}
 
             original_channel_x_name = str(original_channels["x"])
             original_channel_y_name = str(original_channels["y"])
@@ -456,6 +561,10 @@ class ArtificialChannel2D(QtWidgets.QWidget):
         try:
             self.ocx_nested_menu.set_chosen_one(original_channel_x_name)
             self.ocy_nested_menu.set_chosen_one(original_channel_y_name)
+            self._refresh_readback_choices()
+            for axis, (output, readback) in zip("xy", self._output_menus()):
+                chosen = str(readbacks.get(axis) or "")
+                self._show_readback(readback, chosen or self.logic.default_readback(output.name))
             self.artificialchannelnamex_textEdit.setPlainText(artificial_channel_x_name)
             self.artificialchannelnamey_textEdit.setPlainText(artificial_channel_y_name)
 

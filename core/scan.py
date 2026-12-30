@@ -1575,8 +1575,6 @@ class Scan(QtWidgets.QWidget):
         for reference in self.channel_references():
             if reference.kind.startswith("plot_"):
                 continue
-            if reference.access != "set" and reference.channel.startswith("artificial_channel_"):
-                continue
             selected.update(spec.id.device for spec in service.physical_channels(reference.channel))
         return tuple(device for device in service.devices() if device in selected)
 

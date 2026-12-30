@@ -101,6 +101,27 @@ class WindowTests(unittest.TestCase):
         block.x_ref_edit.editingFinished.emit()
         self.assertEqual(self.lab.logic.get(mapping.mapping_id).x_ref, 30.0)
 
+    def test_history_is_the_default_readback_where_there_is_one(self):
+        self.lab.logic.set_available_channels(
+            self.lab.SETTERS, self.lab.GETTERS, history_channels={"rot_angle"}
+        )
+        mapping = self.window.add_mapping()
+        block = self.window.block(mapping.mapping_id)
+        block.source_set_menu.set_chosen_one("rot_angle")
+        block.target_set_menu.set_chosen_one("daq_AO0")
+        current = self.lab.logic.get(mapping.mapping_id)
+        self.assertEqual(current.channels, ("rot_angle", "History", "daq_AO0", ""))
+        self.assertIn("History", block.source_read_menu.choice_names)
+        self.assertNotIn("History", block.target_read_menu.choice_names)
+        self.assertEqual(current.source_label, "rot_angle")
+        # A readback the user chose stays; History goes with its channel.
+        block.target_read_menu.set_chosen_one("daq_AI0")
+        block.target_set_menu.set_chosen_one("daq_AO1")
+        block.source_set_menu.set_chosen_one("daq_AO0")
+        self.assertEqual(
+            self.lab.logic.get(mapping.mapping_id).channels, ("daq_AO0", "", "daq_AO1", "daq_AI0")
+        )
+
     def test_activate_locks_the_block_and_deactivate_unlocks(self):
         mapping, block = self._ready_block()
         block.active_check.click()

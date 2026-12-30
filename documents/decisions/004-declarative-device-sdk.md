@@ -274,6 +274,10 @@ Made precise by ramps, stops and polling (phase 1, PR 5, `zcore/runner.py`):
   Reading a served component again, or any write, action or lifecycle step,
   reads the hardware again. Sources never share a read, so a scan never gets
   a value read before its own step.
+- `history(name)` answers the last value written to a parameter since the
+  connect, whoever wrote it, without a queue entry or a driver call (phase 2
+  U2, [ADR 006](006-channel-layer-and-safety-gate.md) section 13). A
+  parameter not written yet is read once.
 - `wait_stable(name)` runs on the caller's thread and reads through the
   queue, so the device stays free between readings. Every reading must lie
   within the tolerance of a target (by default the last value written

@@ -143,6 +143,22 @@ p, li { white-space: pre-wrap; }
           </property>
          </widget>
         </item>
+        <item row="12" column="1">
+         <widget class="QLabel" name="readback_label">
+          <property name="minimumSize">
+           <size>
+            <width>80</width>
+            <height>0</height>
+           </size>
+          </property>
+          <property name="toolTip">
+           <string>Where the present value of each original channel comes from. History is the last value ZMeter set.</string>
+          </property>
+          <property name="text">
+           <string>Readback</string>
+          </property>
+         </widget>
+        </item>
         <item row="1" column="2" colspan="2">
          <widget class="QTextEdit" name="OCx_nest">
           <property name="sizePolicy">
@@ -733,6 +749,28 @@ p, li { white-space: pre-wrap; }
           </property>
          </widget>
         </item>
+        <item row="1" column="7" rowspan="2">
+         <widget class="QPushButton" name="readvalue_pushButton">
+          <property name="minimumSize">
+           <size>
+            <width>40</width>
+            <height>80</height>
+           </size>
+          </property>
+          <property name="maximumSize">
+           <size>
+            <width>100</width>
+            <height>16777215</height>
+           </size>
+          </property>
+          <property name="toolTip">
+           <string>Read the two original channels through their readbacks and show the present values. Writes nothing.</string>
+          </property>
+          <property name="text">
+           <string>Read</string>
+          </property>
+         </widget>
+        </item>
         <item row="2" column="0">
          <widget class="QLabel" name="ACy_label">
           <property name="minimumSize">
@@ -768,7 +806,7 @@ p, li { white-space: pre-wrap; }
            </size>
           </property>
           <property name="text">
-           <string>Target</string>
+           <string>Current</string>
           </property>
          </widget>
         </item>

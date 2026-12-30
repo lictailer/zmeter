@@ -31,7 +31,7 @@ from zcore.runner import ResultFuture
 from zcore.safety import AuditLog, SafetyGate
 
 from .ids import ChannelId, UnknownChannelError
-from .providers import LegacyProvider, RunnerProvider
+from .providers import HISTORY, HistoryUnknownError, LegacyProvider, RunnerProvider
 from .results import (
     OUTSIDE_DEVICE_LIMIT,
     WriteResult,
@@ -295,6 +295,76 @@ class ChannelService:
             value = provider.read(device, name, full)
         self.record.record_read(full, value)
         return value
+
+    # --- readback of a control channel -------------------------------------
+
+    def has_history(self, channel: ChannelId | str) -> bool:
+        """True when ZMeter keeps the last value set on ``channel``: the scan
+        controls of declarative devices, and a compensated channel of one."""
+        full = self._history_channel(channel)
+        if full is None:
+            return False
+        try:
+            device, name = self._split(full)
+        except KeyError:
+            return False
+        provider = self._provider_for(device)
+        return isinstance(provider, RunnerProvider) and provider.has_history(device, name)
+
+    def _history_channel(self, channel) -> str | None:
+        """The device channel behind ``channel``: itself, the channel a
+        compensated channel writes, None for a channel without one."""
+        full = _full(channel)
+        try:
+            device, name = self._split(channel)
+        except KeyError:
+            return None
+        provider = self._provider_for(device)
+        if not isinstance(provider, VirtualProvider):
+            return full
+        try:
+            return getattr(provider.channel(name, full), "writes_to", None)
+        except KeyError:
+            return None
+
+    def history(self, channel: ChannelId | str, *, fresh: bool = False):
+        """The last value set on ``channel`` since its device connected, from
+        a scan, the queue, a panel or a stopped ramp; with ``fresh`` the
+        instrument is asked, if it can answer. Raises
+        ``HistoryUnknownError`` when there is none."""
+        full = _full(channel)
+        if not self.has_history(channel):
+            raise HistoryUnknownError(f"{full} has no History")
+        device, name = self._split(self._history_channel(channel))
+        return self._provider_for(device).history(device, name, fresh=fresh)
+
+    def readback(self, output: ChannelId | str, source: str, *, fresh: bool = False):
+        """The present value of control channel ``output`` from its readback
+        ``source``: ``HISTORY`` or a readout channel. For a compensated target
+        the correction is taken off, so it is the value a write would need.
+        ``fresh``: also ``HISTORY`` asks the instrument."""
+        value = self.history(output, fresh=fresh) if source == HISTORY else self.read(source)
+        full = _full(output)
+        device, name = self._split(output)
+        provider = self._provider_for(device)
+        if isinstance(provider, VirtualProvider):
+            virtual = provider.channel(name, full)
+            requested = getattr(virtual, "requested_value", None)
+            if requested is not None:
+                value = requested(value, VirtualContext(self, full, virtual.depends_on))
+        return value
+
+    def output_mark(self, channel: ChannelId | str):
+        """Changes whenever ``channel`` is set through ZMeter or its device is
+        connected again. A caller that keeps the mark of its own last write
+        sees that something else moved the channel since."""
+        full = _full(channel)
+        known = None
+        if self.has_history(channel):
+            device, name = self._split(self._history_channel(channel))
+            known = self._provider_for(device).known_history(device, name)
+        write = self.record.latest_write(full)
+        return known, None if write is None else write.seq
 
     # --- several channels ------------------------------------------------
 

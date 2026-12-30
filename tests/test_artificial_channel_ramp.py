@@ -19,6 +19,7 @@ from PyQt6 import QtWidgets
 from core.artificial_channel_2d_main import ArtificialChannel2D
 from core.artificial_channel_logic import ArtificialChannelLogic
 from zcore.channels.artificial import ArtificialChannelPair
+from zcore.channels.providers import HISTORY
 from core.mainWindow import MainWindow
 from core.scan_logic import ScanLogic
 from tests.fake_channel_service import FakeArtificialPair, FakeChannelService
@@ -79,22 +80,29 @@ def make_coupled_logic(
 
 
 class ArtificialChannelRampTests(unittest.TestCase):
-    def test_artificial_getters_return_commanded_values_without_hardware_reads(self):
-        def unexpected_read(_channel):
-            raise AssertionError("Artificial getter must not read original channels")
+    def test_artificial_getters_calculate_back_from_the_original_channels(self):
+        values = {"device_A": 0.25, "device_B": -0.25}
+        reads = []
+
+        def read(channel):
+            reads.append(channel)
+            return values[channel]
 
         logic = make_coupled_logic(
-            lambda _value, _channel: None,
-            read_channel=unexpected_read,
+            lambda value, channel: values.__setitem__(channel, value), read_channel=read
         )
 
         self.assertEqual(logic.read_channel_value("n"), 0.0)
-        self.assertEqual(logic.read_channel_value("E"), 0.0)
+        self.assertEqual(logic.read_channel_value("E"), 0.5)
+        # One reading of the original channels serves both.
+        self.assertEqual(reads, ["device_A", "device_B"])
+        self.assertEqual(logic.read_channel_value("E"), 0.5)
+        self.assertEqual(len(reads), 4)
 
         logic.set_artificial_channel_values(0.4, -0.2)
 
-        self.assertEqual(logic.read_channel_value("n"), 0.4)
-        self.assertEqual(logic.read_channel_value("E"), -0.2)
+        self.assertAlmostEqual(logic.read_channel_value("n"), 0.4)
+        self.assertAlmostEqual(logic.read_channel_value("E"), -0.2)
 
     def test_noisy_boundary_read_cannot_corrupt_the_next_ramp(self):
         writes = []
@@ -114,14 +122,15 @@ class ArtificialChannelRampTests(unittest.TestCase):
         )
         logic.set_artificial_channel_values(0.0, -2.0)
         writes.clear()
+        read_count = 0
 
-        measured_n = logic.read_channel_value("n")
-        result = logic.set_artificial_channel_values(0.0, -1.9, is_scan_write=True)
+        result = logic.set_channel_value("E", -1.9, is_scan_write=True)
 
-        self.assertEqual(measured_n, 0.0)
+        # The start is the last target, not a reading: no read, no noise.
         self.assertEqual(read_count, 0)
         self.assertFalse(result["skipped"])
-        self.assertTrue(writes)
+        self.assertEqual(writes[0], ("device_A", -1.0))
+        self.assertAlmostEqual(logic.read_channel_value("n"), 0.00087)
         self.assertEqual(logic._commanded_artificial_values, {"n": 0.0, "E": -1.9})
 
     def test_target_is_emitted_before_each_applied_waypoint(self):
@@ -323,7 +332,8 @@ class ArtificialChannelRampTests(unittest.TestCase):
             original_channel_x_limits=(-1.0, 1.0),
             original_channel_y_limits=(-1.0, 1.0),
         )
-        self.assertEqual(logic._commanded_artificial_values, {"n": 0.0, "E": 0.0})
+        # Set Config writes and reads nothing; the next use reads.
+        self.assertEqual(logic._commanded_artificial_values, {"n": None, "E": None})
         self.assertEqual(
             logic._scan_target_artificial_values,
             logic._commanded_artificial_values,
@@ -355,6 +365,9 @@ class ArtificialChannelRampTests(unittest.TestCase):
         logic.sig_state_changed.connect(
             lambda state: applied_states.append(dict(state))
         )
+        logic.pair.set_artificial_channel_values(0.0, 0.0)
+        writes.clear()
+        abort_checks = 0
 
         result = logic.set_channel_value("x", 0.10, is_scan_write=True)
 
@@ -365,7 +378,6 @@ class ArtificialChannelRampTests(unittest.TestCase):
             logic._commanded_artificial_values,
         )
         self.assertEqual(result["state"]["x"], 0.02)
-        self.assertEqual(logic.read_channel_value("x"), 0.02)
         self.assertEqual(applied_states[-1], result["state"])
         self.assertEqual(
             [value for channel, value in writes if channel == "device_x_output"],
@@ -401,6 +413,54 @@ class ArtificialChannelWidgetTests(unittest.TestCase):
             self.assertEqual(widget.ACy_currentvalue_label.text(), "-0.050000")
             self.assertEqual(widget.OCx_value_label.text(), "0.100000")
             self.assertEqual(widget.OCy_value_label.text(), "-0.050000")
+        finally:
+            widget.close()
+
+    def test_readback_menus_offer_history_only_where_there_is_one(self):
+        values = {"gate_V": 0.5, "daq_AO0": 0.25}
+        writes = []
+        pair = ArtificialChannelPair(
+            write_channel=lambda value, channel: writes.append((channel, value)),
+            read_channel=values.__getitem__,
+            readback=lambda output, source, fresh=False: values[output],
+            default_readback=lambda output: {"gate_V": HISTORY, "daq_AO0": "daq_AO0"}.get(output, ""),
+        )
+        widget = ArtificialChannel2D(
+            ArtificialChannelLogic(pair),
+            {"gate": ["V"], "daq": ["AO0", "AO1"]},
+            getter_equipment_info={"gate": ["V", "I"], "daq": ["AO0"], "artificial_channel": ["n"]},
+            history_channels={"gate_V"},
+        )
+        try:
+            x, y = widget.ocx_readback_menu, widget.ocy_readback_menu
+
+            def choose(menu, channel):
+                action = next(a for a in menu._iter_leaf_actions(menu.menu) if a.data() == channel)
+                menu.update_name(action)
+
+            choose(widget.ocx_nested_menu, "gate_V")
+            choose(widget.ocy_nested_menu, "daq_AO1")
+            self.assertEqual(x.choice_names, {HISTORY, "gate_V", "gate_I", "daq_AO0"})
+            self.assertEqual(x.name, HISTORY)
+            self.assertEqual(y.choice_names, {"gate_V", "gate_I", "daq_AO0"})
+            self.assertEqual((y.name, y.button.text()), ("", "choose"))
+            choose(widget.ocy_nested_menu, "daq_AO0")
+            self.assertEqual(y.name, "daq_AO0")
+
+            self.assertTrue(widget._on_set_config_clicked())
+            self.assertEqual(writes, [])
+            self.assertEqual(widget.ACx_currentvalue_label.text(), "0.750000")
+            self.assertEqual(widget.ACy_currentvalue_label.text(), "0.250000")
+            self.assertEqual(
+                widget._get_current_config_for_save()["readbacks"], {"x": HISTORY, "y": "daq_AO0"}
+            )
+            values["daq_AO0"] = 0.5
+            widget.readvalue_pushButton.click()
+            self.assertEqual(widget.ACx_currentvalue_label.text(), "1.000000")
+            self.assertEqual(writes, [])
+
+            widget.refresh_readback_choices({"daq": ["AI0"]}, set())
+            self.assertEqual((y.name, y.unresolved_name), ("", "daq_AO0"))
         finally:
             widget.close()
 
