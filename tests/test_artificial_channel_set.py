@@ -227,7 +227,7 @@ class WindowTests(SetCase):
         return [entries.item(row).text() for row in range(entries.count())]
 
     def test_new_copy_and_delete(self):
-        self.window.new_button.click()
+        self.window.create("linear")
         self.assertEqual(self.names(), ["Linear", "Linear 2"])
         self.assertEqual(self.window.current_page.logic.artificial_channels, ("n2", "E2"))
         self.window.select(self.first.entry_id)
@@ -244,11 +244,11 @@ class WindowTests(SetCase):
         self.assertEqual(self.names(), [])
         self.assertIsNone(self.window.current_page)
         self.assertFalse(self.window.delete_button.isEnabled())
-        self.window.new_button.click()
+        self.window.create("linear")
         self.assertEqual(self.names(), ["Linear"])
 
     def test_rename_in_the_list(self):
-        self.window.new_button.click()
+        self.window.create("linear")
         item = self.window.entry_list.currentItem()
         item.setText("Top cell")
         self.app.processEvents()
@@ -262,7 +262,7 @@ class WindowTests(SetCase):
     def test_a_refused_new_shows_the_reason(self):
         self.host.busy = ("scan running",)
         with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
-            self.window.new_button.click()
+            self.window.create("linear")
         self.assertIn("scan running", warning.call_args.args[2])
         self.assertEqual(self.names(), ["Linear"])
 
@@ -284,7 +284,7 @@ class WindowTests(SetCase):
                 self.assertEqual(json.load(handle), self.first.channel.to_config())
 
     def test_the_output_menus_follow_the_channel_list(self):
-        self.window.new_button.click()
+        self.window.create("linear")
         self.window.refresh_channels({"z": ["V"]}, {"z": ["V"]}, frozenset())
         for page in self.window.pages.values():
             self.assertEqual(page.ocx_nested_menu.choice_names, {"z_V"})

@@ -272,6 +272,16 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(router.writes, [])
             self.assertEqual(path.read_text(), "existing data")
 
+    def test_a_new_reference_clears_the_point_a_polar_channel_follows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logic, _router = self.make_logic(directory)
+            logic.acquire_reference()
+            logic.set_position(1)
+            self.assertIsNotNone(logic.center_point())
+            logic.acquire_reference()
+            self.assertIsNone(logic.center_point())
+            self.assertTrue(np.isnan(logic.get_x()))
+
     def test_rejected_match_falls_back_to_reference_point_then_last_good_point(self):
         with tempfile.TemporaryDirectory() as directory:
             logic, router = self.make_logic(directory)
@@ -279,6 +289,7 @@ class PositionWorkflowTests(unittest.TestCase):
             logic.sig_last_run.connect(runs.append)
             for name in ("get_x", "get_y", "get_shift_x", "get_correlation", "get_status"):
                 self.assertTrue(np.isnan(getattr(logic, name)()))
+            self.assertIsNone(logic.center_point())
             logic.acquire_reference()
             good_template = router.template.copy()
             g = logic.settings.map
@@ -288,6 +299,8 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual((router.values[g.x], router.values[g.y]), (0, 0))
             self.assertEqual(logic.get_status(), 0)
             self.assertEqual((logic.get_x(), logic.get_y()), (0, 0))
+            self.assertEqual(logic.center_point(), (0, 0))  # what a polar artificial channel follows
+            self.assertEqual(logic.center_outputs(), (f"{g.x.device}_{g.x.channel}", f"{g.y.device}_{g.y.channel}"))
             self.assertTrue(np.isnan(logic.get_shift_x()))
             data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
             self.assertEqual(data["status"], "fallback")
@@ -303,12 +316,14 @@ class PositionWorkflowTests(unittest.TestCase):
             self.assertEqual(logic.set_position(1), 1)
             good = (logic.get_x(), logic.get_y())
             self.assertAlmostEqual(good[0], -0.006, delta=0.0002)
+            self.assertEqual(logic.center_point(), good)
             self.assertEqual(logic.get_status(), 1)
             self.assertEqual(runs[-1]["outcome"], "complete")
             # 3) A shift beyond 25% of the map is rejected: move to the last good point, not the map corner.
             router.shift = (0, 15)
             self.assertEqual(logic.set_position(1), 0)
             self.assertEqual((router.values[g.x], router.values[g.y]), good)
+            self.assertEqual(logic.center_point(), good)
             self.assertEqual(logic.get_status(), 0)
             data = json.loads((Path(logic.last_output_directory) / "run.json").read_text())
             self.assertEqual(data["fallback"]["target_source"], "last_good_point")

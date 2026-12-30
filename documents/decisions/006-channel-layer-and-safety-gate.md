@@ -222,7 +222,8 @@ bench check after call 4.
 
 Rules for the artificial channel since PR 14: when it refuses its target, the
 readouts of that point are NaN and the lower levels are skipped, unless the
-level below writes the other channel of the pair. In that case the lower level
+level below writes the other channel of the pair (since phase 2 U5: any level
+below, with levels in between that do not write the pair). In that case the lower level
 runs, and its points stay NaN until one of its writes completes the pair. A
 scan-range or device-limit refusal of an original channel makes the point NaN
 but does not skip the lower levels, as before.
@@ -423,12 +424,50 @@ with one linear entry, n and E, as before.
   delete, Set Config) and undoes it when the catalog refuses it, as
   `change_compensation` does. It replaced the separate preflight check.
 - Each entry is one coupled group. A refused outer target of one entry is
-  completed only by a write to the same entry on the level below.
+  completed only by a write to the same entry on a level below.
 - Two entries of one scan that move the same output are allowed. The scan
   start warns; the last write of a point decides. The mark of the other
   entry's write (`output_mark`) makes the first one read its outputs again.
 - A scan output file records every entry the scan uses (`artificial_channels`
   in [data_format.md](../data_format.md)).
+
+### 16. The polar artificial channel (phase 2 U5)
+
+`OutputPairChannel` (`zcore/channels/output_pair.py`) holds what every type of
+artificial channel shares: the two outputs with limits and readbacks, moves,
+Stop, and the count of refused points. A type adds its map between scan
+channels and outputs. `ArtificialChannelPair` is the linear type, `PolarChannel`
+(`zcore/channels/polar.py`) the polar one, for linecuts:
+
+- Scan channels `along`, `across`, `angle`, `center_x` and `center_y`. 0
+  degrees points to +x, the angle grows counter-clockwise. `along` and `across`
+  are in micrometers with a scale per volt for each output, else in volts. The
+  center and its offset are in the units of the outputs.
+- A write of `along`, `across` or `angle` moves at once. A write of the center
+  moves nothing; the next of those writes uses it. In one scan point the center
+  is written first, whatever the order of the setters. A center swept on a
+  level inside the lines has no effect until the next write of a line channel;
+  `centers_used` shows what was used.
+- The center is set by hand or follows a device. A device that can be followed
+  has `center_outputs()` and `center_point()` on its logic (auto_position has).
+  The point is asked for at every move, so a run that fell back to its last
+  good point counts too. Before the first run, and after a new reference until
+  the next run, a write is refused.
+- To follow a device both outputs need a readback, because each run moves them
+  and the next move must start from where they are.
+- Set Config refuses to follow a device that drives other outputs, or the same
+  ones in the other order, and an output that an active Shift Compensation
+  mapping corrects: both must then use the compensated target. The same check
+  runs before every move, because either side can change later.
+- While the center follows a device, `along` and `across` keep the values set
+  last, since every run moves the outputs. A run in the same scan point comes
+  before the channel's own write.
+- An artificial channel can be swept over more than two levels, with levels
+  between them that do not write it: `across`, then an autoposition run, then
+  `along`.
+- The count before a scan leaves out a polar channel whose center the scan
+  writes or a device gives; the report at the end has its refused points.
+- The record in the scan file has `centers_used`: each center a move used.
 
 ## Relation to earlier ADRs
 

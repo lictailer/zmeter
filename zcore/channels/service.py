@@ -652,15 +652,20 @@ class ChannelService:
         a group stops at an ``aborted`` result. A group with virtual channels
         runs after the groups it depends on (``_group_dependencies``): a
         compensated target after its compensated source, and both after the
-        plain writes to their devices. Returns the results in the order the
-        groups ran. When a group fails, the failure of the first group in
+        plain writes to their devices. In a group, a setting of an artificial
+        channel that moves nothing (the center of a polar one) goes before the
+        channels that move. Returns the results in the order the groups ran. When a group fails, the failure of the first group in
         submission order is raised as a ``ChannelIOError`` after every group
         of that phase has finished.
         """
 
+        settings = {
+            channel.full for _names, _preview, found in self.coupled_previews() for channel in found
+        }
+
         def run(items):
             results = []
-            for channel, value in items.items():
+            for channel, value in sorted(items.items(), key=lambda item: _full(item[0]) not in settings):
                 try:
                     result = self.write(channel, value, source, scan_point=scan_point)
                 except Exception as exc:
@@ -780,13 +785,11 @@ class ChannelService:
         )
 
     def coupled_previews(self):
-        """``(channels, preview)`` of each coupled group that can tell before
-        a scan which targets it would refuse."""
+        """``(channels, preview, settings)`` of each coupled group; ``preview``
+        is None when it cannot tell before a scan which targets it would
+        refuse."""
         return tuple(
-            (group, preview)
-            for provider in self._virtual_providers()
-            for group, preview in provider.coupled_previews()
-            if preview is not None
+            found for provider in self._virtual_providers() for found in provider.coupled_previews()
         )
 
     def spec(self, channel: ChannelId | str) -> ChannelSpec:

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from itertools import count
 from typing import Any
 
-from .artificial import artificial_provider
+from .output_pair import OutputPairChannel, artificial_provider
 
 
 class ArtificialNameError(ValueError):
@@ -28,7 +28,7 @@ class ArtificialNameError(ValueError):
 class ArtificialEntry:
     entry_id: int
     name: str
-    channel: Any  # ArtificialChannelPair
+    channel: OutputPairChannel
 
     @property
     def type(self) -> str:
@@ -168,7 +168,7 @@ class ArtificialChannels:
     def record(self, scan_channels) -> list[dict]:
         """What a scan file keeps of each artificial channel the scan uses."""
         return [
-            {"name": entry.name, **entry.channel.to_config()} for entry in self.used_by(scan_channels)
+            {"name": entry.name, **entry.channel.record()} for entry in self.used_by(scan_channels)
         ]
 
     def shared_outputs(self, scan_channels, device_channel=str) -> list[str]:

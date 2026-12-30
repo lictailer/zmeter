@@ -17,6 +17,7 @@ Qt-free.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Protocol
 
 from .ids import ChannelId
@@ -143,16 +144,26 @@ class VirtualContext:
         return result
 
 
+@dataclass(frozen=True)
+class CoupledGroup:
+    """Channels ``names`` of one device that form one point together (an
+    artificial channel). ``preview(targets)``, or None, tells which targets the
+    group would refuse and where they put its original channels
+    (``zcore/channels/skip_count.py``); a sweep of one of ``settings`` changes
+    that, so ``preview`` says nothing then."""
+
+    names: tuple[str, ...]
+    preview: Callable | None = None
+    settings: tuple[str, ...] = ()
+
+
 class VirtualProvider:
     """The virtual channels of one device name.
 
     ``channels()`` returns ``{name: VirtualChannel}``; it is read at every
     call, because a configuration change can rename or replace them.
-    ``groups()`` returns ``[(names, preview), ...]``: channels that form one
-    point together (an artificial pair). ``preview(targets)``, or None, tells
-    which targets the group would refuse and where they put its original
-    channels (``zcore/channels/skip_count.py``). ``reset()`` is called at scan
-    start and end.
+    ``groups()`` returns the ``CoupledGroup``s among them. ``reset()`` is
+    called at scan start and end.
     """
 
     origin = Origin.VIRTUAL
@@ -162,7 +173,7 @@ class VirtualProvider:
         device: str,
         channels: Callable[[], Mapping[str, VirtualChannel]],
         *,
-        groups: Callable[[], list[tuple[tuple[str, ...], Callable | None]]] | None = None,
+        groups: Callable[[], list[CoupledGroup]] | None = None,
         reset: Callable[[], None] | None = None,
     ):
         self.device = device
@@ -188,14 +199,18 @@ class VirtualProvider:
             self._reset()
 
     def coupled_groups(self) -> tuple[frozenset[ChannelId], ...]:
-        return tuple(group for group, _preview in self.coupled_previews())
+        return tuple(self._ids(group.names) for group in self._groups() if len(group.names) > 1)
 
-    def coupled_previews(self) -> tuple[tuple[frozenset[ChannelId], Callable | None], ...]:
+    def coupled_previews(self) -> tuple[tuple[frozenset[ChannelId], Callable | None, frozenset[ChannelId]], ...]:
+        """``(channels, preview, settings)`` of each coupled group."""
         return tuple(
-            (frozenset(ChannelId(self.device, name) for name in names), preview)
-            for names, preview in self._groups()
-            if len(names) > 1
+            (self._ids(group.names), group.preview, self._ids(group.settings))
+            for group in self._groups()
+            if len(group.names) > 1
         )
+
+    def _ids(self, names) -> frozenset[ChannelId]:
+        return frozenset(ChannelId(self.device, name) for name in names)
 
     def spec(self, device: str, name: str, full: str | None = None) -> ChannelSpec:
         return self.channel(name, full).spec

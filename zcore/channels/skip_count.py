@@ -6,10 +6,11 @@ Nothing is read from or written to a device here. The count covers the scan
 and device limits of every swept channel and, for the artificial channel, the
 limits of its two original channels. It leaves out the points of
 ``compensated_target_*`` channels, because their correction depends on values
-that only exist during the scan; the report at the end of the scan has them.
+that only exist during the scan, and of a polar channel whose center the scan
+moves; the report at the end of the scan has them.
 
-Where only one channel of the artificial pair is swept, the other one counts
-with its present value. The count looks at the targets, not at the ramps
+A channel of an artificial channel that is not swept counts with its present
+value. The count looks at the targets, not at the ramps
 between them: after a target that a scan range refused, the ramp to the next
 one can start outside the range, and that point is refused as well.
 
@@ -52,9 +53,11 @@ def count_skipped_points(service, levels: Sequence[tuple[Sequence[str], np.ndarr
     sizes = [np.asarray(targets).shape[1] for _setters, targets in levels]
     found = []
     coupled = set()
-    for group, preview in service.coupled_previews():
+    swept = {channel for level in rows for channel in level}
+    for group, preview, settings in service.coupled_previews():
         coupled |= group
-        found.append(_count_pair(service, group, preview, rows, sizes))
+        if preview is not None and not settings & swept:
+            found.append(_count_group(service, group, preview, rows, sizes))
     for index, level in enumerate(rows):
         runs = prod(sizes[index + 1 :])
         for channel, values in level.items():
@@ -106,23 +109,23 @@ def _limits_text(service, spec, values) -> str:
     ) or "not a finite number"
 
 
-def _count_pair(service, group, preview, rows, sizes) -> SkippedPoints | None:
-    """The artificial pair is one target. It is complete at the innermost
-    level that writes one of its channels."""
-    first, second = sorted(group, key=lambda channel: channel.full)
-    used = [index for index, level in enumerate(rows) if first in level or second in level]
-    if not used:
+def _count_group(service, group, preview, rows, sizes) -> SkippedPoints | None:
+    """The channels of one artificial channel are one target. It is complete
+    at the innermost level that writes one of them; a channel counts with its
+    innermost sweep, and one that is not swept with its present value."""
+    level_of: dict[ChannelId, int] = {}
+    for index, level in enumerate(rows):
+        for channel in group & level.keys():
+            level_of.setdefault(channel, index)
+    if not level_of:
         return None
-    inner = used[0]
-    outer = next(
-        (index for index in used[1:] if (set(rows[index]) & group) - set(rows[inner])), None
-    )
+    used = sorted(set(level_of.values()), reverse=True)  # outermost first
+    inner = used[-1]
     targets = {}
-    for channel in (first, second):
-        if channel in rows[inner]:
-            targets[channel.name] = _hold(rows[inner][channel])[np.newaxis, :]
-        elif outer is not None:
-            targets[channel.name] = _hold(rows[outer][channel])[:, np.newaxis]
+    for channel, index in level_of.items():
+        shape = [1] * len(used)
+        shape[used.index(index)] = sizes[index]
+        targets[channel.name] = _hold(rows[index][channel]).reshape(shape)
     refused, originals = preview(targets)
     for name, values in originals.items():
         try:
@@ -131,13 +134,12 @@ def _count_pair(service, group, preview, rows, sizes) -> SkippedPoints | None:
             continue
         refused = refused | service.gate.refused(spec, values, WriteSource.SCAN)
     written = np.zeros(sizes[inner], dtype=bool)
-    for channel in (first, second):
-        if channel in rows[inner]:
-            written |= ~np.isnan(rows[inner][channel])
-    outer_points = 1 if outer is None else sizes[outer]
-    refused = np.broadcast_to(refused, (outer_points, sizes[inner])) & written
+    for channel in group & rows[inner].keys():
+        written |= ~np.isnan(rows[inner][channel])
+    outer_points = prod(sizes[index] for index in used[:-1])
+    refused = np.broadcast_to(refused, [sizes[index] for index in used]) & written
     runs = prod(sizes[inner + 1 :]) // outer_points
-    names = [channel.full for channel in (first, second) if any(channel in level for level in rows)]
+    names = sorted(channel.full for channel in group if any(channel in level for level in rows))
     return SkippedPoints(
         " and ".join(names),
         int(refused.sum()) * runs,
