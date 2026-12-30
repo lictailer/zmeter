@@ -325,7 +325,7 @@ class ChannelService:
     def has_history(self, channel: ChannelId | str) -> bool:
         """True when ZMeter keeps the last value set on ``channel``: the scan
         controls of declarative devices, and a compensated channel of one."""
-        full = self._history_channel(channel)
+        full = self.device_channel(channel)
         if full is None:
             return False
         try:
@@ -335,8 +335,8 @@ class ChannelService:
         provider = self._provider_for(device)
         return isinstance(provider, RunnerProvider) and provider.has_history(device, name)
 
-    def _history_channel(self, channel) -> str | None:
-        """The device channel behind ``channel``: itself, the channel a
+    def device_channel(self, channel: ChannelId | str) -> str | None:
+        """The device channel that a write to ``channel`` sets: itself, the channel a
         compensated channel writes, None for a channel without one."""
         full = _full(channel)
         try:
@@ -351,21 +351,23 @@ class ChannelService:
         except KeyError:
             return None
 
-    def history(self, channel: ChannelId | str):
+    def history(self, channel: ChannelId | str, *, fresh: bool = False):
         """The last value set on ``channel`` since its device connected, from
-        a scan, the queue, a panel or a stopped ramp. Raises
+        a scan, the queue, a panel or a stopped ramp; with ``fresh`` the
+        instrument is asked, if it can answer. Raises
         ``HistoryUnknownError`` when there is none."""
         full = _full(channel)
         if not self.has_history(channel):
             raise HistoryUnknownError(f"{full} has no History")
-        device, name = self._split(self._history_channel(channel))
-        return self._provider_for(device).history(device, name)
+        device, name = self._split(self.device_channel(channel))
+        return self._provider_for(device).history(device, name, fresh=fresh)
 
-    def readback(self, output: ChannelId | str, source: str):
+    def readback(self, output: ChannelId | str, source: str, *, fresh: bool = False):
         """The present value of control channel ``output`` from its readback
         ``source``: ``HISTORY`` or a readout channel. For a compensated target
-        the correction is taken off, so it is the value a write would need."""
-        value = self.history(output) if source == HISTORY else self.read(source)
+        the correction is taken off, so it is the value a write would need.
+        ``fresh``: also ``HISTORY`` asks the instrument."""
+        value = self.history(output, fresh=fresh) if source == HISTORY else self.read(source)
         full = _full(output)
         device, name = self._split(output)
         provider = self._provider_for(device)
@@ -383,7 +385,7 @@ class ChannelService:
         full = _full(channel)
         known = None
         if self.has_history(channel):
-            device, name = self._split(self._history_channel(channel))
+            device, name = self._split(self.device_channel(channel))
             known = self._provider_for(device).known_history(device, name)
         write = self.record.latest_write(full)
         return known, None if write is None else write.seq
@@ -547,15 +549,20 @@ class ChannelService:
         a group stops at an ``aborted`` result. A group with virtual channels
         runs after the groups it depends on (``_group_dependencies``): a
         compensated target after its compensated source, and both after the
-        plain writes to their devices. Returns the results in the order the
-        groups ran. When a group fails, the failure of the first group in
+        plain writes to their devices. In a group, a setting of an artificial
+        channel that moves nothing (the center of a polar one) goes before the
+        channels that move. Returns the results in the order the groups ran. When a group fails, the failure of the first group in
         submission order is raised as a ``ChannelIOError`` after every group
         of that phase has finished.
         """
 
+        settings = {
+            channel.full for _names, _preview, found in self.coupled_previews() for channel in found
+        }
+
         def run(items):
             results = []
-            for channel, value in items.items():
+            for channel, value in sorted(items.items(), key=lambda item: _full(item[0]) not in settings):
                 try:
                     result = self.write(channel, value, source, scan_point=scan_point)
                 except Exception as exc:

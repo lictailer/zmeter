@@ -338,7 +338,9 @@ last step of a stopped ramp). The Runner keeps it, so no driver changes.
   the channel is read once with its declared `get` and that value is kept.
   Without a `get` it is unknown, never 0 (`HistoryUnknownError`).
 - A change on the instrument's front panel is not seen. A readback on a real
-  readout channel sees it.
+  readout channel sees it, and so does the Read button of the artificial
+  channel, which asks the instrument also for a History readback
+  (`readback(..., fresh=True)`); that reading becomes the History.
 - History is not a channel: it is not in the scan's readout list. It is the
   readback choice `HISTORY` of `ChannelService.readback(output, source)`.
 - Old-style devices have no History; the user picks a readout channel.
@@ -352,7 +354,8 @@ Rules of the artificial channel since U2:
 
 - Reading `n` or `E` calculates it from the readbacks of the two original
   channels; before, it returned the last requested value. One reading of the
-  two serves both `n` and `E` of a scan point.
+  two serves both `n` and `E` of a scan point. When a readback is unknown (a
+  gate disconnected or failed) the reading is NaN, never the last target.
 - Set Config writes nothing and starts from no assumed position. Before, the
   position was taken as n = E = 0 and the first move wrote those voltages.
 - A write that changes only `n` keeps the last target of `E`, so readback noise
@@ -435,11 +438,17 @@ channels and outputs. `ArtificialChannelPair` is the linear type, `PolarChannel`
   are in micrometers with a scale per volt for each output, else in volts. The
   center and its offset are in the units of the outputs.
 - A write of `along`, `across` or `angle` moves at once. A write of the center
-  moves nothing; the next of those writes uses it.
+  moves nothing; the next of those writes uses it. In one scan point the center
+  is written first, whatever the order of the setters. A center swept on a
+  level inside the lines has no effect until the next write of a line channel;
+  `centers_used` shows what was used.
 - The center is set by hand or follows a device. A device that can be followed
   has `center_outputs()` and `center_point()` on its logic (auto_position has).
   The point is asked for at every move, so a run that fell back to its last
-  good point counts too. Before the first run a write is refused.
+  good point counts too. Before the first run, and after a new reference until
+  the next run, a write is refused.
+- To follow a device both outputs need a readback, because each run moves them
+  and the next move must start from where they are.
 - Set Config refuses to follow a device that drives other outputs, or the same
   ones in the other order, and an output that an active Shift Compensation
   mapping corrects: both must then use the compensated target. The same check

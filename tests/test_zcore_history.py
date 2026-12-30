@@ -49,6 +49,18 @@ class RunnerHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(self.history("plain").value, 0.71)
         self.assertEqual(self.driver.reads, 1)
 
+    def test_a_fresh_history_asks_the_instrument_and_is_kept(self):
+        self.connect()
+        self.runner.set("plain", 0.2, source=Source.PANEL)
+        self.driver.level = 0.9  # on the front panel
+        self.assertEqual(self.history("plain").value, 0.2)
+        fresh = self.runner.history("plain", source=Source.PANEL, fresh=True)
+        self.assertEqual((fresh.value, self.driver.reads), (0.9, 1))
+        self.assertEqual((self.history("plain").value, self.driver.reads), (0.9, 1))
+        # A channel that cannot be read keeps the value set last.
+        self.runner.set("offset", 0.5, source=Source.PANEL)
+        self.assertEqual(self.runner.history("offset", source=Source.PANEL, fresh=True).value, 0.5)
+
     def test_a_channel_without_get_is_unknown_until_it_is_set(self):
         self.connect()
         result = self.history("offset")
@@ -207,6 +219,23 @@ class ArtificialReadbackTests(unittest.TestCase):
         self.assertTrue(all(result.written for result in results))
         self.assertAlmostEqual(self.lab.drivers["g1"].offset, 0.3)
         self.assertAlmostEqual(self.lab.drivers["g2"].offset, 0.2)
+
+    def test_the_read_button_finds_gates_set_by_hand_and_the_next_move_starts_there(self):
+        self.lab.write("n", 1.0)
+        self.lab.drivers["g1"].level, self.lab.drivers["g2"].level = 1.5, -0.5  # front panels
+        state = self.lab.pair.read_all_channel_values()
+        self.assertEqual((state["n"], state["E"]), (1.0, 2.0))
+        self.lab.clear()
+        self.lab.write("n", 1.1)
+        self.assertGreaterEqual(min(self.lab.drivers["g1"].levels), 1.5)
+        np.testing.assert_allclose(self.lab.levels(), (1.55, -0.45))
+
+    def test_reading_with_a_lost_gate_gives_no_target_as_a_reading(self):
+        self.lab.write("n", 1.0)
+        self.assertAlmostEqual(self.lab.read("n"), 1.0)
+        self.lab.runners["g1"].disconnect(source=Source.TEST)
+        self.assertTrue(math.isnan(self.lab.read("n")))
+        self.assertTrue(math.isnan(self.lab.read("E")))
 
     def test_the_read_button_does_not_change_the_targets_of_a_running_scan(self):
         self.lab.write("n", 1.0)

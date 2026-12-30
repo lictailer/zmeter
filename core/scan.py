@@ -163,7 +163,8 @@ def scan_setting_payload(info):
     payload = copy.deepcopy(info)
     payload["data"] = {}
     payload["scan_log"] = []
-    payload.pop("setup", None)
+    for run_only in ("setup", "shift_compensation", "artificial_channels"):
+        payload.pop(run_only, None)
     questionnaire = payload.pop("questionnaire", None)
     if isinstance(questionnaire, dict) and questionnaire.get("enabled"):
         payload["questionnaire"] = {"enabled": True, "record": None}
@@ -459,7 +460,7 @@ class Scan(QtWidgets.QWidget):
 
         self._start_new_scan_after_stop = False
         self._start_cancel_requested = False
-        self._artificial_record = []  # of the running scan, for its file
+        self._artificial_record = None  # of this window's last run; None: no run
         self._shutdown_requested = False
         self._queue_configuration_locked = False
         self._queue_configuration_widget_states = ()
@@ -974,11 +975,7 @@ class Scan(QtWidgets.QWidget):
         self.info["comments"] = self.comments_textEdit.toPlainText()
         self.info["plots_per_page"] = self.PlotsPerPage.currentText()
         self._sync_scan_log_to_info()
-        json_payload = copy.deepcopy(self.info)
-        self._add_shift_compensation_record(json_payload)
-        if self._artificial_record:
-            json_payload["artificial_channels"] = copy.deepcopy(self._artificial_record)
-        json_payload = stamp_scan_payload(json_payload)
+        json_payload = stamp_scan_payload(self._with_run_records(copy.deepcopy(self.info)))
 
         json_name = f"{base}.json"
         json_path = None
@@ -2218,7 +2215,7 @@ class Scan(QtWidgets.QWidget):
             self._sync_scan_log_to_info()
             with open(path, "w", encoding="utf-8") as json_file:
                 json.dump(
-                    stamp_scan_payload(self.info),
+                    stamp_scan_payload(self._with_run_records(dict(self.info))),
                     json_file,
                     cls=CustomEncoder,
                     separators=(",", ":"),
@@ -2444,6 +2441,8 @@ class Scan(QtWidgets.QWidget):
     def load_info(self, loaded_info, fileName):
         """Show a scan read by read_scan_file from fileName in this window."""
         self.info = loaded_info
+        # A file with data brings the records of its own run.
+        self._shift_compensation_record = self._artificial_record = None
         # A file without measured data is a scan setting: it loads the same
         # way, but is not this scan's saved data file.
         if not self.info.get("data"):
@@ -2665,14 +2664,25 @@ class Scan(QtWidgets.QWidget):
         channels = getattr(self.main_window, "channels", None)
         if channels is None:
             return
-        used = [
-            reference.channel
-            for reference in self.channel_references_from_models(self.info["levels"], {})
-        ]
-        self._artificial_record, shared = channels.artificial_in_scan(used)
+        references = self.channel_references_from_models(self.info["levels"], {})
+        self._artificial_record, shared = channels.artificial_in_scan(
+            [reference.channel for reference in references],
+            [reference.channel for reference in references if reference.access == "set"],
+        )
         for sentence in shared:
             self._log_warning(f"[ArtificialChannel] {sentence}; the last write of a point decides.")
             self._show_message(f"In this scan {sentence}.", "WARNING")
+
+    def _with_run_records(self, json_payload):
+        """Add what this window's last run recorded about Shift Compensation
+        and its artificial channels. A loaded file that was not run again
+        keeps its own records."""
+        self._add_shift_compensation_record(json_payload)
+        if self._artificial_record is not None:
+            json_payload.pop("artificial_channels", None)  # of the loaded file
+        if self._artificial_record:
+            json_payload["artificial_channels"] = copy.deepcopy(self._artificial_record)
+        return json_payload
 
     def _add_shift_compensation_record(self, json_payload):
         """Put this run's Shift Compensation record into the output JSON only."""
@@ -2934,7 +2944,7 @@ class Scan(QtWidgets.QWidget):
         try:
             with open(fileName, 'w') as json_file:
                 json.dump(
-                    stamp_scan_payload(self.info),
+                    stamp_scan_payload(self._with_run_records(dict(self.info))),
                     json_file,
                     cls=CustomEncoder,
                     separators=(",", ":"),

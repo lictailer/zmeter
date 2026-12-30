@@ -19,6 +19,8 @@ from core.mainWindow import MainWindow
 from core.scan import Scan
 from core.scan_file_info import SCAN_FORMAT_VERSION, software_info
 from core.scan_info import ScanInfo
+from tests.fake_channel_host import FakeChannelHost
+from zcore.channels.session_channels import SessionChannels
 
 
 class _PersistenceMainWindow(QtWidgets.QWidget):
@@ -329,6 +331,42 @@ class ScanPersistenceCompatibilityTests(unittest.TestCase):
         self.main_window.update_serial_counter()
         self.assertEqual(self.main_window.scanlist.serial.value(), 0)
         self.assertFalse(missing.exists())
+
+    def test_the_records_of_a_run_are_in_every_file_and_never_go_stale(self):
+        channels = SessionChannels(FakeChannelHost({}))
+        self.addCleanup(channels.close)
+        self.main_window.channels = channels
+        channels.artificial.create("linear")  # n2 and E2 on the same outputs
+        setters = self.scan.info["levels"]["level0"]["setters"]
+        setters["setter0"]["channel"] = "artificial_channel_n"
+        setters["setter1"] = copy.deepcopy(setters["setter0"]) | {"channel": "artificial_channel_n2"}
+        self.scan.info["data"] = {"result": np.array([1.0])}
+
+        self.scan._begin_shift_compensation_record()
+        self.scan._begin_artificial_record()
+        self.assertIn("is moved by Linear and Linear 2", self.scan.message_line.message())
+        self.scan.auto_backup(True)
+        autosave = self.output_root / "autosave.json"
+        saved = json.loads(autosave.read_text(encoding="utf-8"))
+        self.assertEqual([entry["name"] for entry in saved["artificial_channels"]], ["Linear", "Linear 2"])
+        self.assertIn("equations", saved["artificial_channels"][0])
+        self.assertIn("active", saved["shift_compensation"])
+        self.assertNotIn("artificial_channels", self.scan.info)
+
+        # Loaded and saved again without a run: still its own records.
+        self._load(autosave)
+        self.scan.auto_backup(True)
+        again = json.loads(autosave.read_text(encoding="utf-8"))
+        self.assertEqual(again["artificial_channels"], saved["artificial_channels"])
+        for run_only in ("artificial_channels", "shift_compensation"):
+            self.assertNotIn(run_only, self.scan.setting_payload())
+
+        # A run without an artificial channel does not keep the old record.
+        for setter in self.scan.info["levels"]["level0"]["setters"].values():
+            setter["channel"] = "default_wait"
+        self.scan._begin_artificial_record()
+        self.scan.auto_backup(True)
+        self.assertNotIn("artificial_channels", json.loads(autosave.read_text(encoding="utf-8")))
 
     def test_autosave_is_inert_when_false_then_overwrites_one_canonical_file(self):
         self._set_name("autosave_probe")
