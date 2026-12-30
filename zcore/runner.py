@@ -1747,6 +1747,7 @@ class Runner:
             legs = {}
             for name, target in targets.items():
                 parameter = self._settable[name]
+                group.reading.add(index)
                 try:
                     start = self._ramp_start(parameter)
                 except Exception:

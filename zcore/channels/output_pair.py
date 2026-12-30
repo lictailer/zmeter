@@ -413,9 +413,11 @@ class OutputPairChannel:
         return {"skipped": False, "applied": True, "state": dict(self.state)}
 
     def _show_step(self, originals: dict[str, float]) -> None:
-        """One step of ``ramp_together`` is done."""
-        outputs = tuple(originals[name] for name in self.original_channels)
-        self.state = self._make_state(self._from_outputs(outputs), outputs)
+        """One step of ``ramp_together`` is done. An output that could not be
+        read has no value."""
+        outputs = tuple(originals.get(name, "Unknown") for name in self.original_channels)
+        values = None if "Unknown" in outputs else self._from_outputs(outputs)
+        self.state = self._make_state(values, outputs)
         self.events.publish(ArtificialStateChanged(self.state))
 
     def set_channel_value(
